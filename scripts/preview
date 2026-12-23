@@ -51,6 +51,16 @@ if [ "$built" = pass ]; then
         shot drums "Drum clip open" STEM_OPEN=0
         shot synth "Synth clip open" STEM_OPEN=1
     fi
+    # PREVIEW_IOS=1 also builds the phone app, runs it in the simulator and adds its screen.
+    if [ "${PREVIEW_IOS:-0}" = 1 ]; then
+        for o in landscape portrait; do
+            if STEM_IOS_ORIENT=$o STEM_IOS_SHOT="$run/ios-$o.png" "$ROOT/scripts/ios" >> "$run/build.txt" 2>&1 && [ -f "$run/ios-$o.png" ]; then
+                sips -Z 1400 "$run/ios-$o.png" >/dev/null 2>&1
+                shots="$shots<figure><figcaption>iPhone simulator, $o</figcaption><img loading=\"lazy\" src=\"runs/$stamp/ios-$o.png\" alt=\"iPhone simulator, $o\"></figure>"
+            fi
+        done
+        xcrun simctl shutdown "${STEM_IOS_SIM:-iPhone 17 Pro}" >/dev/null 2>&1
+    fi
 fi
 
 rev=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "no commits")

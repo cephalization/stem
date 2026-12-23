@@ -725,3 +725,7 @@ pub fn dial(mut s: State, server: str) needs { std.sys.Net } {
         "connecting to $server…"
     } catch { std.sys.IoError { .. } => "could not reach $server" }
 }
+
+/// A state for someone working alone, with nothing in the project yet. For hosts outside
+/// this package (the phone), which cannot write the struct literal.
+pub fn State.alone(name: str, client: u32) -> State { State { session: stem.client.Session.solo(name, client) } }

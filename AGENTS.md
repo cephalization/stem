@@ -19,6 +19,7 @@ the scripts log to `build/logs/` and print the tail.
 | Build or run just the desktop app | `blood build` (writes `./stem`) or `blood run`, at the repo root |
 | Run the server so other machines on the tailnet can join | `scripts/serve` (`scripts/serve stop` removes the forward) |
 | Publish screenshots, audio and test results for Tony to review | `scripts/preview "what changed"` |
+| Build the phone app and run it in the iOS Simulator (see `docs/IOS.md`) | `scripts/ios`; `PREVIEW_IOS=1 scripts/preview "..."` adds its screen to the preview |
 | Put the preview page on this machine's tailnet address (once per machine) | `scripts/preview-serve` |
 
 `docs/ARCHITECTURE.md` says what each package is. Running things:

@@ -7,6 +7,8 @@ pub struct App {
     front: Front
     player: std.sync.Mutex<stem.engine.Player>
     tick: std.sync.Atomic<u64>
+    /// Frames rendered so far, playing or not: the app's sense of time.
+    clock: std.sync.Atomic<u64>
     /// When `Msg.Tick` last ran, in the host's monotonic nanoseconds.
     ticked_ns: u64 = 0
     /// One block of interleaved stereo, reused for every render.
@@ -36,8 +38,8 @@ priv const RING: u32 = 4096
 
 priv fn new_app() -> App needs { std.sys.Host, stem.audiodev.Device } {
     let rnd = try { std.rand.below(0x7fff_ffff)? } catch { std.os.Errno { .. } => 1 }
-    let state = stem.State { session: stem.client.Session.solo("phone", 0x8000_0000u32 + rnd.to_u32()) }
-    state.session.add_starter()
+    let state = stem.State.alone("phone", 0x8000_0000u32 + rnd.to_u32())
+    state.session.add_demo()
     state.seeded = true
     let rows = stem.tracks(state.session.replica.project)
     if rows.len() > 0 { state.selected = stem.clip_at(state.session.replica.project, rows[0].id, 0) }
@@ -49,6 +51,7 @@ priv fn new_app() -> App needs { std.sys.Host, stem.audiodev.Device } {
         front: Front { state: move state }
         player: std.sync.Mutex.new(move first)
         tick: std.sync.Atomic.new(0u64)
+        clock: std.sync.Atomic.new(0u64)
         block: Vec.filled<f32>(BLOCK * 2, 0.0)
         sounding: stem.audiodev.Device.start(stem.engine.SAMPLE_RATE.to_u32(), 2, RING) == 0
     }
@@ -70,7 +73,7 @@ pub fn open(snapshot: [u8]) -> u64 {
 }
 
 priv fn discard(move app: App) {
-    let App { surface, front, player, tick, ticked_ns, block, sounding } = move app
+    let App { surface, front, player, tick, clock, ticked_ns, block, sounding } = move app
     let _ = std.sync.Mutex.into_inner(move player)
 }
 
@@ -108,6 +111,7 @@ priv fn feed(mut app: App) needs { stem.audiodev.Device } {
             p.tick()
         }
         app.tick.store(at, .Release)
+        let _ = app.clock.fetch_add(BLOCK, .Release)
         stem.audiodev.Device.write(block)
     }
     app.block = move block
@@ -134,14 +138,14 @@ priv fn step(mut app: App, h: u64, ev: ui.engine.HostEvent, reduce_motion: bool,
     if ev.t_ns - app.ticked_ns >= TICK_NS {
         app.ticked_ns = ev.t_ns
         let cmds = ui.Cmds.new<stem.Msg>()
-        stem.update(mut app.front.state, stem.Msg.Tick, mut cmds, app.player, app.tick)
+        stem.update(mut app.front.state, stem.Msg.Tick, mut cmds, app.player, app.tick, app.clock)
         app.surface.window.invalidate()
     }
     if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         // The only field is the server address, and UIKit sends the field's whole text.
         let cmds = ui.Cmds.new<stem.Msg>()
         let value = std.text.from_utf8_lossy(text)
-        stem.update(mut app.front.state, stem.Msg.ServerText { text: value }, mut cmds, app.player, app.tick)
+        stem.update(mut app.front.state, stem.Msg.ServerText { text: value }, mut cmds, app.player, app.tick, app.clock)
         app.surface.window.invalidate()
     } else {
         ui.ios.route_with(mut app.surface.window, mut app.front, ev, { f, mut v => stem.draw(f.state, mut v) }, { mut f, move msg, move cmds =>
@@ -152,7 +156,7 @@ priv fn step(mut app: App, h: u64, ev: ui.engine.HostEvent, reduce_motion: bool,
         for msg in inbox {
             if msg is stem.Msg.Connect && connect_to_port(mut app.front.state) { continue }
             let cmds = ui.dispatch_prepare(mut app.surface.window)
-            stem.update(mut app.front.state, msg.clone(), mut cmds, app.player, app.tick)
+            stem.update(mut app.front.state, msg.clone(), mut cmds, app.player, app.tick, app.clock)
             ui.dispatch_commit(mut app.surface.window, move cmds)
             app.surface.window.invalidate()
         }

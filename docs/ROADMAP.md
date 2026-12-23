@@ -10,10 +10,10 @@ Add it under the milestone it blocks.
 
 ## Next: finish milestone 1, "two Macs, one loop"
 
-2. **iOS spike.** Build the Blood static library for `ios-arm64`, host `ui.ios.Surface` in a
-   minimal Xcode project, draw the app, take a touch, connect to the server. This is the
-   largest unknown in the project and the phone is Tony's main device, so it comes early.
-   First install needs the phone plugged into Xcode once. Record every `ui` gap found.
+2. **Phone, next steps** (the spike is done; details and the list of `ui` gaps in `docs/IOS.md`):
+   install on a real phone (needs it plugged in once and a provisioning profile); a phone
+   layout (`draw` takes no size, so the desktop layout is cut off); audio on its own thread;
+   save between launches; drag gestures, which `ui` does not deliver on iOS yet.
 4. **Names from Tailscale** instead of `$USER`. Behind `scripts/serve` the server sees every
    peer as 127.0.0.1, so `tailscale whois` on the peer address will not work; the client
    would have to report its own tailnet name.
@@ -66,3 +66,4 @@ Add it under the milestone it blocks.
 - 2026-12-23: Two Macs joined one session over the tailnet through `scripts/serve` (Tony confirmed it connects; latency and glitches while both edit not yet noted).
 - 2026-12-23: Sound: five patches, new stereo drum kit, pan, reverb and delay sends, 8-bar demo loop. Not yet listened to by a person.
 - 2026-12-23: App: play from the computer keyboard, always-on capture with Keep last 1/2/4 bars, autosave and restore, undo/redo, duplicate clip, arrow-key selection. Real key presses and audio not verified by a person.
+- 2026-12-23: iOS spike: the desktop app's own state, update and draw run in the iOS Simulator through `scripts/ios`, connect to a server, and take taps (injected, not a real finger). Never run on a phone; audio not listened to.
