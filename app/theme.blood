@@ -1,0 +1,54 @@
+namespace stem
+
+/// The Slate visual language. Every colour, size and radius the UI uses comes from here;
+/// `docs/DESIGN.md` explains what each is for.
+pub const BG: u32 = 0x1a1917
+pub const SURFACE: u32 = 0x23211e
+pub const RAISED: u32 = 0x2e2b27
+pub const LINE: u32 = 0x3c3832
+pub const TEXT: u32 = 0xece8e1
+pub const MUTED: u32 = 0x989185
+/// Only for the primary action on a screen.
+pub const ACCENT: u32 = 0xe3c27a
+pub const OK: u32 = 0x8fb573
+pub const BAD: u32 = 0xcf6f66
+
+/// Fills for a track's clips and notes.
+pub const TRACK_HUES: [u32; 6] = [0xd98e4a, 0x6aa9a8, 0xb28bc4, 0x8fb573, 0xcf6f66, 0xc9b458]
+/// Outlines and marks for other people. Never used as a fill for music.
+pub const PERSON_HUES: [u32; 4] = [0xf4a7b9, 0xa9dcf5, 0xc6e59a, 0xf2c48d]
+
+pub const RADIUS: f32 = 5.0
+pub const GAP: f32 = 3.0
+/// The smallest side of anything you press.
+pub const TOUCH: f32 = 44.0
+pub const EDGE: f32 = 16.0
+
+/// Font faces: 0 is the system face, 1 is the monospaced face for numbers and note names.
+pub const SANS: u8 = 0
+pub const MONO: u8 = 1
+
+pub fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// A track keeps its colour for life: it comes from the id, not from where the track sits.
+pub fn track_hue(id: stem.model.Id) -> u32 { TRACK_HUES[((id.client + id.seq) % 6).to_u64()] }
+
+pub fn person_hue(client: u32) -> u32 { PERSON_HUES[(client % 4).to_u64()] }
+
+pub fn type_style(mut v: ui.View<Msg>, color: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, face) })
+}
+
+/// A pressable surface: `fill` at rest, a little lighter under the pointer and when pressed.
+/// The padding makes a one-line label exactly `TOUCH` tall.
+pub fn press_style(mut v: ui.View<Msg>, fill: u32, ink: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(14.0, 13.0),
+        radius: RADIUS,
+        bg: .Some(rgb(fill)),
+        hover_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.08)),
+        pressed_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.16)),
+        color: .Some(rgb(ink)),
+        font: ui.Font.sized(14.0, SANS),
+    })
+}

@@ -2,7 +2,10 @@
 # Builds every binary into build/.
 . "$(dirname -- "$0")/lib.sh"
 need_blood
-for pair in app:stem-app server:stem-server cli:stem render:stem-render; do
-    pkg=${pair%%:*}; out=${pair##*:}
-    BLOOD_TAIL=8 blood_run "build-$pkg" build "stem.$pkg.main" -o "build/$out" || { echo "FAILED: build $pkg (build/logs/build-$pkg.log)"; exit 1; }
-done
+build() { # build ENTRY OUT
+    BLOOD_TAIL=8 blood_run "build-$2" build "$1" -o "build/$2" || { echo "FAILED: build $2 (build/logs/build-$2.log)"; exit 1; }
+}
+build stem.main stem-app
+build stem.server.main stem-server
+build stem.cli.main stem-cli
+build stem.render.main stem-render

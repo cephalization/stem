@@ -66,6 +66,10 @@ $shots
 </article>
 HTML
 
+# Design mockups live in docs/design and are published alongside the runs.
+rm -rf "$ROOT/build/preview/design"
+cp -R "$ROOT/docs/design" "$ROOT/build/preview/design"
+
 # Keep the newest 40 runs, then rebuild the index from what is left.
 ls -1 "$ROOT/build/preview/runs" | sort -r | tail -n +41 | while read -r old; do rm -rf "$ROOT/build/preview/runs/$old"; done
 {
@@ -86,6 +90,7 @@ img { max-width: 100%; height: auto; border-radius: 8px; display: block; }
 audio { width: 100%; }
 </style></head><body>
 <h1>stem preview</h1>
+<p class="meta"><a href="design/">Visual directions and design mockups</a></p>
 HTML
 for d in $(ls -1 "$ROOT/build/preview/runs" | sort -r); do cat "$ROOT/build/preview/runs/$d/entry.html" 2>/dev/null; done
 echo "</body></html>"

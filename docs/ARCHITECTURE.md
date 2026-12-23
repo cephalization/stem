@@ -1,6 +1,6 @@
 # Architecture
 
-One Blood workspace; each folder is a package.
+One Blood workspace. The root is the desktop app package (sources in `app/`); every other folder is a package of its own.
 
 | Package | What it is |
 |---|---|
@@ -12,6 +12,6 @@ One Blood workspace; each folder is a package.
 | `net` | Non-blocking framed TCP connections. |
 | `server` | The hub behind a `kqueue` loop, saving to one file. |
 | `client` | `Session`: one person's replica plus its connection. |
-| `cli` | `stem`, a scripting and test client. |
-| `app` | The desktop app (`ui` package): timeline, step editor, transport, connect. |
+| `cli` | `stem-cli`, a scripting and test client. |
+| `.` (`app/`) | `stem`, the desktop app (`ui` package): timeline, step editor, transport, connect. |
 | `render` | `stem-render`: a project to a WAV file with no audio device. |

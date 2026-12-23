@@ -39,3 +39,11 @@ What Tony has decided, newest last. Each entry: the decision, then why or what i
   (`scripts/preview`), not by screen share or video.
 - **Many agents on many computers.** Process lives in the repo (`AGENTS.md`, `scripts/`,
   `docs/`) so nothing has to be explained twice.
+
+## 2026-12-23: visual language
+
+- **Calm, modern, native; dark only; one touch-sized component set for Mac and iPhone.**
+  Rules out an Ableton-density Mac UI and a separate phone component set.
+- **Track colour fills, person colour outlines.** Details in `docs/DESIGN.md`.
+- **Direction: Slate, "for now".** Warm charcoal, striped neutral clips, monospaced numbers. Open to revisiting.
+- **`blood build` at the repo root must just work.** The root is the desktop app package.

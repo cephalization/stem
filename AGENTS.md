@@ -16,6 +16,7 @@ the scripts log to `build/logs/` and print the tail.
 | Typecheck and test everything | `scripts/check` |
 | Test one package or file | `scripts/check model` |
 | Build all binaries into `build/` | `scripts/build` |
+| Build or run just the desktop app | `blood build` (writes `./stem`) or `blood run`, at the repo root |
 | Publish screenshots, audio and test results for Tony to review | `scripts/preview "what changed"` |
 | Put the preview page on this machine's tailnet address (once per machine) | `scripts/preview-serve` |
 
@@ -24,7 +25,7 @@ the scripts log to `build/logs/` and print the tail.
 ```sh
 build/stem-app [SERVER_IP]      # STEM_SERVER, STEM_NAME; STEM_OPEN=n opens track n's clip
 build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem)
-build/stem IP[:PORT] show       # also: starter | tempo BPM | watch
+build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch
 build/stem-render OUT.wav [PROJECT.stem] [PASSES]
 ```
 
@@ -48,6 +49,13 @@ build/stem-render OUT.wav [PROJECT.stem] [PASSES]
 - One roadmap item per branch, named `<milestone>-<short-name>` (`m2-capture`). Commit or
   push only when Tony asks.
 
+## Design
+
+- `docs/DESIGN.md` is the visual language. The tokens are in `app/theme.blood`; UI code
+  takes every colour, size and radius from there, never a one-off value.
+- Mockups are HTML in `docs/design/`. `scripts/preview` publishes them at `/stem/design/`.
+  To propose a look, add or edit a mockup there and send Tony that URL before building it.
+
 ## Blood
 
 Blood is pre-alpha and you will not know it from memory. Look things up.
@@ -68,6 +76,11 @@ Things that have already cost time here:
   Read before closing.
 - An `extern service` used from a forked task must be declared `shareable`.
 - New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
+- The repo root is itself a package (the desktop app, sources in `app/`, namespace `stem`),
+  listed as `"."` in `workspace.blood`. That is what makes a bare `blood build` work at the
+  root: a workspace with no root `package.blood` refuses it. A binary is named after the
+  namespace that holds `main`, so an entry `x.app.main` would try to write `./app` over the
+  `app/` folder.
 
 ## Rules of the codebase
 

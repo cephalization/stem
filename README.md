@@ -5,8 +5,8 @@ Written in [Blood](https://blood-lang.org). macOS for now; early and experimenta
 
 ```sh
 scripts/setup              # once: installs the pinned Blood toolchain
-scripts/build              # binaries into build/
-build/stem-app             # play alone with a starter loop
+blood run                  # the app, alone with a starter loop
+scripts/build              # every binary into build/
 build/stem-server          # share a project on your Tailscale address
 build/stem-app 100.x.y.z   # join it
 ```

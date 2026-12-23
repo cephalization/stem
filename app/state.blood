@@ -1,4 +1,4 @@
-namespace stem.app
+namespace stem
 
 pub const BAR: u64 = 4 * stem.model.PPQ
 pub const STEP: u64 = stem.model.PPQ / 4

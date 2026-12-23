@@ -1,7 +1,10 @@
-/// `stem`: the desktop app.
+/// `stem`: the desktop app, and the root of the workspace. Its sources are in `app/`.
+/// From here, `blood build` writes `./stem`, `blood run` launches it, and `blood check`
+/// and `blood test` cover every package in `workspace.blood`.
 Package {
-    name: "stem.app"
-    entry: "stem.app.main"
+    name: "stem"
+    entry: "stem.main"
+    src: "app"
     deps: [
         Dep { name: "stem.model" }
         Dep { name: "stem.engine", caps: [.Fs] }

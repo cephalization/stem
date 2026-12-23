@@ -23,6 +23,8 @@ Add it under the milestone it blocks.
 ## Milestone 2: getting ideas down
 
 6. Always-on capture: computer-keyboard and MIDI input into a rolling buffer; "keep that".
+6a. Finish applying Slate: other people's selection rings and the glow on a note someone
+   just changed (needs selections sent as presence), and 44-point synth cells.
 7. Free note positions and lengths, drag to move and resize, undo, track rename and gain.
 8. Samples and loops: import, sync the audio files between collaborators, a sampler track.
 9. Audio recording into a track, shared as a take.
@@ -54,3 +56,4 @@ Add it under the milestone it blocks.
   desktop app (timeline, step editors, transport, connect). Verified on one machine over
   loopback with two app windows and the CLI.
 - 2026-12-23: Offline render to audio (`stem-render`), preview page, and the scripts in `scripts/`.
+- 2026-12-23: Visual language settled (Slate) and applied to the desktop app; `blood build` works at the repo root.

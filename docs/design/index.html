@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stem visual directions</title>
+<style>
+/* Layout idea: one mock app drawn three times from three token sets; the page itself stays neutral so only the mocks differ. */
+:root {
+  color-scheme: dark;
+  --page: #101113; --page-text: #e4e5e7; --page-muted: #8d9199; --page-line: #2a2c31; --page-link: #9cc2ff;
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--page-text); font: 16px/1.5 var(--ui); }
+main { max-width: 1240px; margin: 0 auto; padding: 20px 16px 60px; display: flex; flex-direction: column; gap: 28px; }
+h1 { font-size: 22px; margin: 0; } h2 { font-size: 19px; margin: 0; } h3 { font-size: 13px; margin: 0; color: var(--page-muted); font-weight: 500; }
+p { margin: 0; max-width: 65ch; } .muted { color: var(--page-muted); font-size: 14px; }
+section.dir { border-top: 1px solid var(--page-line); padding-top: 22px; display: flex; flex-direction: column; gap: 16px; }
+.fit { width: 100%; overflow: hidden; border-radius: 12px; }
+.phones { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.phones > div { display: flex; flex-direction: column; gap: 6px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.sw { width: 68px; font: 11px/1.3 var(--mono); color: var(--page-muted); }
+.sw i { display: block; height: 34px; border-radius: 6px; border: 1px solid #ffffff14; margin-bottom: 3px; }
+ul { margin: 0; padding-left: 18px; max-width: 65ch; } li { margin: 2px 0; }
+
+/* ---------- token sets ---------- */
+.a { --bg:#17181b; --surface:#1f2125; --raised:#292c31; --line:#353940; --text:#e6e7e9; --muted:#8b9098; --accent:#8ab4ff; --r:8px; --gap:4px; --num: var(--ui);
+     --t1:#dba45c; --t2:#6faee6; --t3:#bd8ade; --t4:#7cc999; --p1:#ff9ec7; --p2:#a6f0a0; }
+.b { --bg:#0f1218; --surface:#161b24; --raised:#1f2632; --line:#2b3443; --text:#eef2f7; --muted:#7f8a9c; --accent:#6ea8fe; --r:13px; --gap:6px; --num: var(--ui);
+     --t1:#ffb02e; --t2:#3da9fc; --t3:#b47cff; --t4:#2fce91; --p1:#ff8fd0; --p2:#c8ff7a; }
+.c { --bg:#1a1917; --surface:#23211e; --raised:#2e2b27; --line:#3c3832; --text:#ece8e1; --muted:#989185; --accent:#e3c27a; --r:5px; --gap:3px; --num: var(--mono);
+     --t1:#d98e4a; --t2:#6aa9a8; --t3:#b28bc4; --t4:#8fb573; --p1:#f4a7b9; --p2:#a9dcf5; }
+
+/* ---------- the mock app ---------- */
+.app { background: var(--bg); color: var(--text); font: 14px/1.2 var(--ui); width: 1180px; padding-bottom: 18px; transform-origin: top left; }
+.app * { font-variant-numeric: tabular-nums; }
+.bar { display: flex; align-items: center; gap: 10px; padding: 10px 16px 10px 84px; position: relative; }
+.bar::before { content: ""; position: absolute; left: 16px; top: 19px; width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; box-shadow: 20px 0 #febc2e, 40px 0 #28c840; }
+.btn { height: 44px; min-width: 44px; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: var(--r); background: var(--raised); color: var(--text); font-weight: 500; }
+.btn.go { background: var(--accent); color: var(--bg); }
+.num { font-family: var(--num); font-size: 17px; }
+.dim { color: var(--muted); }
+.grow { flex: 1; }
+.who { width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; background: var(--raised); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--pc); }
+.tl { padding: 4px 16px 0; display: grid; grid-template-columns: 180px repeat(8, 1fr); gap: var(--gap); position: relative; }
+.tl .rul { font-size: 11px; color: var(--muted); padding: 0 2px 2px; }
+.head { height: 44px; display: flex; align-items: center; gap: 8px; }
+.dot { width: 10px; height: 10px; border-radius: 3px; background: var(--tc); }
+.slot { height: 44px; border-radius: var(--r); background: var(--surface); }
+.clip { height: 44px; border-radius: var(--r); background: var(--tc); color: #0008; font-size: 12px; font-weight: 600; padding: 6px 8px; position: relative; overflow: hidden; }
+.clip.sel { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
+.clip.theirs { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--p1); }
+.clip .tag { position: absolute; right: 0; top: 0; background: var(--p1); color: #000a; font-size: 10px; padding: 1px 6px; border-bottom-left-radius: 6px; }
+.clip .mini { position: absolute; left: 8px; right: 8px; bottom: 6px; height: 12px; background: repeating-linear-gradient(90deg, #0005 0 7px, transparent 7px 15px); opacity: .55; border-radius: 2px; }
+.a .clip { border: 1px solid #ffffff22; }
+.a .slot, .a .cell { border: 1px solid var(--line); background: transparent; }
+.c .clip { background: var(--raised); color: var(--text); border-top: 4px solid var(--tc); font-weight: 500; }
+.c .clip .mini { background: repeating-linear-gradient(90deg, var(--tc) 0 7px, transparent 7px 15px); }
+.ph { position: absolute; top: 14px; bottom: 0; width: 2px; background: var(--text); }
+.ph.theirs { background: var(--p1); }
+.ph.theirs::after { content: "sam"; position: absolute; top: -13px; left: -2px; font-size: 10px; font-weight: 600; color: #000a; background: var(--p1); padding: 0 5px; border-radius: 4px; }
+.ed { margin: 18px 16px 0; padding: 14px; background: var(--surface); border-radius: calc(var(--r) + 4px); }
+.a .ed { background: transparent; border: 1px solid var(--line); }
+.ed h4 { margin: 0 0 10px; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.grid { display: grid; grid-template-columns: 56px repeat(16, 1fr); gap: var(--gap); align-items: center; }
+.grid .lab { font-size: 12px; color: var(--muted); font-family: var(--num); }
+.cell { height: 30px; border-radius: calc(var(--r) * .6); background: var(--raised); }
+.cell.alt { background: color-mix(in srgb, var(--raised) 70%, var(--bg)); }
+.cell.on { background: var(--tc); border-color: transparent; }
+.cell.fresh { box-shadow: 0 0 0 2px var(--p1), 0 0 14px var(--p1); }
+
+/* ---------- phone mocks ---------- */
+.phone { background: var(--bg); color: var(--text); font: 14px/1.2 var(--ui); border-radius: 30px; border: 6px solid #000; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.phone.closed { width: 286px; height: 420px; }
+.phone.open { width: 560px; height: 420px; }
+.prow { display: flex; align-items: center; gap: 8px; }
+.pads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; flex: 1; }
+.pad { border-radius: var(--r); background: var(--raised); display: flex; align-items: flex-end; padding: 6px; font-size: 10px; color: var(--muted); min-height: 44px; }
+.a .pad { background: transparent; border: 1px solid var(--line); }
+.pad.hit { background: var(--tc); color: #0009; border-color: transparent; }
+.keep { height: 48px; border-radius: var(--r); background: color-mix(in srgb, var(--accent) 22%, var(--surface)); color: var(--text); display: flex; align-items: center; justify-content: center; font-weight: 600; gap: 8px; }
+.ptl { display: grid; grid-template-columns: 64px repeat(4, 1fr); gap: var(--gap); }
+.ptl .clip, .ptl .slot { height: 34px; padding: 4px 6px; font-size: 11px; }
+.pgrid { display: grid; grid-template-columns: repeat(16, 1fr); gap: 3px; flex: 1; }
+.pgrid .cell { height: auto; min-height: 30px; }
+</style>
+</head>
+<body>
+<main>
+  <header style="display:flex;flex-direction:column;gap:8px">
+    <h1>stem visual directions</h1>
+    <p>Three takes on what you chose: calm, native, dark only, touch-sized on every device, track colour as fill and each person's colour as an outline. Pick one, or name the parts you want from each.</p>
+    <p class="muted">Every control is at least 44 points. The white ring is your own selection; the pink ring, tag, glow and playhead are Sam's. The glowing note is one Sam just placed.</p>
+  </header>
+  <div id="dirs"></div>
+</main>
+<script>
+const DIRS = [
+  { k: "a", name: "A · Graphite", say: "Neutral grey, hairline outlines, soft pastel tracks. The quietest of the three: empty space is drawn as outlines, so colour only appears where there is music.",
+    notes: ["Empty slots and cells are outlined, not filled", "Clips are solid track colour with a faint edge", "Medium corners (8), tight 4-point gaps", "Accent: soft blue, used only for Play and capture"] },
+  { k: "b", name: "B · Ink", say: "Blue-black with brighter, more saturated tracks and rounder, roomier shapes. The most colourful and the most phone-like.",
+    notes: ["Filled surfaces, no outlines anywhere", "Clips show a small preview of their notes", "Large corners (13), 6-point gaps", "Accent: clear blue"] },
+  { k: "c", name: "C · Slate", say: "Warm charcoal, squarer shapes, monospaced numbers. Clips are neutral with a stripe of track colour, so a full arrangement stays calm and note colour carries the editor.",
+    notes: ["Clips are neutral bodies with a colour stripe", "Small corners (5), 3-point gaps: the densest", "Numbers and note names in a monospaced face", "Accent: muted gold"] },
+];
+const bass = { A2:[6], G2:[14], E2:[], D2:[11], C2:[8], A1:[0,3] };
+function app() {
+  const rows = Object.entries(bass).map(([n, on]) => `<div class="lab">${n}</div>` + Array.from({length:16}, (_, i) =>
+    `<div class="cell ${(i>>2)%2?'alt':''} ${on.includes(i)?'on':''} ${n==='D2'&&i===11?'fresh':''}"></div>`).join("")).join("");
+  const track = (name, tc, cells) => `<div class="head" style="--tc:var(${tc})"><span class="dot"></span>${name}<span class="grow"></span><span class="btn" style="height:32px;min-width:32px;padding:0 9px" >M</span></div>` +
+    cells.map(c => c ? `<div class="clip ${c.cls||''}" style="--tc:var(${tc})">${c.label||''}${c.tag?`<span class="tag">${c.tag}</span>`:''}<span class="mini"></span></div>` : `<div class="slot"></div>`).join("");
+  return `<div class="app">
+    <div class="bar">
+      <span class="btn go">▶ Play</span>
+      <span class="btn">−</span><span class="num">120</span><span class="dim">bpm</span><span class="btn">+</span>
+      <span class="num">2.3</span>
+      <span class="grow"></span>
+      <span class="who" style="--pc:var(--text)">T</span><span class="who" style="--pc:var(--p1)">S</span>
+      <span class="dim">Sam is on bar 4</span>
+      <span class="btn"><span style="width:8px;height:8px;border-radius:50%;background:#62d26f"></span>tonys-mac-mini</span>
+    </div>
+    <div class="tl">
+      <div></div>${[1,2,3,4,5,6,7,8].map(n => `<div class="rul">${n}</div>`).join("")}
+      ${track("Drums", "--t1", [{label:"Beat"},{label:"Beat"},{label:"Beat"},{label:"Fill"},0,0,0,0])}
+      ${track("Bass", "--t2", [{label:"Line", cls:"sel"},{label:"Line"},0,{label:"Climb", cls:"theirs", tag:"sam"},0,0,0,0])}
+      ${track("Keys", "--t3", [0,0,{label:"Chords"},{label:"Chords"},0,0,0,0])}
+      <div class="head"><span class="btn" style="height:36px">+ Track</span></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div>
+      <div class="ph" style="left:calc(196px + (100% - 212px) * 0.19)"></div>
+      <div class="ph theirs" style="left:calc(196px + (100% - 212px) * 0.44)"></div>
+    </div>
+    <div class="ed" style="--tc:var(--t2)">
+      <h4><span class="dot"></span>Bass · Line · bar 1 <span class="grow"></span><span class="dim" style="font-weight:400">A minor pentatonic</span></h4>
+      <div class="grid">${rows}</div>
+    </div>
+  </div>`;
+}
+function closed() {
+  const names = ["Kick","Snare","Clap","Hat","Open","Tom","Rim","Crash","","","","","","","",""];
+  return `<div class="phone closed" style="--tc:var(--t1)">
+    <div class="prow"><span class="btn go" style="min-width:52px">▶</span><span class="num">2.3</span><span class="dim">120 bpm</span><span class="grow"></span><span class="who" style="--pc:var(--p1)">S</span></div>
+    <div class="prow"><span class="dot"></span><b>Drums</b><span class="grow"></span><span class="dim">Keys ›</span></div>
+    <div class="pads">${names.map((n, i) => `<div class="pad ${i===0||i===3?'hit':''}">${n}</div>`).join("")}</div>
+    <div class="keep">⤓ Keep the last 4 bars</div>
+  </div>`;
+}
+function open() {
+  const cells = Array.from({length: 16 * 5}, (_, i) => { const r = Math.floor(i / 16), c = i % 16;
+    const on = (r===4 && [0,4,8,12].includes(c)) || (r===3 && [4,12].includes(c)) || (r===1 && c%2===0);
+    return `<div class="cell ${(c>>2)%2?'alt':''} ${on?'on':''}"></div>`; }).join("");
+  const t = (name, tc, cells) => `<div class="prow" style="--tc:var(${tc});font-size:12px"><span class="dot"></span>${name}</div>` + cells.map(c => c ? `<div class="clip ${c===2?'sel':''}" style="--tc:var(${tc})"><span class="mini" style="bottom:4px;height:8px"></span></div>` : `<div class="slot"></div>`).join("");
+  return `<div class="phone open" style="--tc:var(--t1)">
+    <div class="prow"><span class="btn go">▶ Play</span><span class="num">2.3</span><span class="dim">120 bpm</span><span class="grow"></span><span class="who" style="--pc:var(--text)">T</span><span class="who" style="--pc:var(--p1)">S</span></div>
+    <div class="ptl">${t("Drums","--t1",[2,1,1,1])}${t("Bass","--t2",[1,1,0,1])}${t("Keys","--t3",[0,0,1,1])}</div>
+    <div class="pgrid">${cells}</div>
+  </div>`;
+}
+const sw = (label, v) => `<div class="sw"><i style="background:var(${v})"></i>${label}</div>`;
+document.getElementById("dirs").innerHTML = DIRS.map(d => `
+  <section class="dir ${d.k}">
+    <h2>${d.name}</h2>
+    <p>${d.say}</p>
+    <h3>Mac</h3>
+    <div class="fit">${app()}</div>
+    <div class="phones">
+      <div><h3>iPhone Duo, folded: instrument and capture</h3>${closed()}</div>
+      <div><h3>iPhone Duo, open: reduced editor</h3>${open()}</div>
+    </div>
+    <ul>${d.notes.map(n => `<li>${n}</li>`).join("")}</ul>
+    <div class="swatches">${sw("background","--bg")}${sw("surface","--surface")}${sw("raised","--raised")}${sw("line","--line")}${sw("text","--text")}${sw("muted","--muted")}${sw("accent","--accent")}${sw("track 1","--t1")}${sw("track 2","--t2")}${sw("track 3","--t3")}${sw("track 4","--t4")}${sw("person 1","--p1")}${sw("person 2","--p2")}</div>
+  </section>`).join("");
+// Scale each 1180-point Mac mock down to the column width, and its box with it.
+function fit() {
+  document.querySelectorAll(".fit").forEach(f => { const a = f.firstElementChild; const s = Math.min(1, f.clientWidth / 1180);
+    a.style.transform = `scale(${s})`; f.style.height = a.offsetHeight * s + "px"; });
+  document.querySelectorAll(".phone.open").forEach(p => { const w = p.parentElement.parentElement.clientWidth; p.style.zoom = Math.min(1, w / 572); });
+}
+addEventListener("resize", fit); fit();
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-namespace stem.app
+namespace stem
 
 priv fn fresh() -> State {
     let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
