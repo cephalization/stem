@@ -112,6 +112,13 @@ Things that have already cost time here:
   queue the message and apply it after routing (`ios/app.blood`).
 - Test against a private server (`STEM_BIND=127.0.0.1 STEM_PORT=7911 build/stem-server`,
   `build/stem-app 127.0.0.1:7911`), never the shared session on 7836.
+- A struct with private fields cannot be built outside its package even if every field has
+  a default; give it a `pub fn T.new()`.
+- Rounded rects have a soft edge on every side, so two leave a seam; plain rects abut
+  cleanly. `v.spacer_styled` may not paint its background; use `v.rect`.
+- Nothing can wake the `ui` runner from another thread: a background thread leaves work in
+  a `Mutex` for the tick to collect (`app/midi.blood`).
+- `scripts/ios build` is a quick link check for the phone host without the simulator.
 - New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
 - The repo root is itself a package (the desktop app, sources in `app/`, namespace `stem`),
   listed as `"."` in `workspace.blood`. That is what makes a bare `blood build` work at the

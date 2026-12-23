@@ -57,6 +57,10 @@ Shapes:
 - **Someone else's selection:** a 2-point ring in their colour with their name as a small
   tag; a note they just changed gets an outline in their colour that fades in about 1.5 s.
 
+- **Note velocity** is the strength of the fill, down to `VEL_FAINT` (0.3) for the softest.
+  A long note is one bar across its cells. Drag sideways for length, up or down for velocity.
+- **Keep preview:** 16 pips for the sixteenths of the last bar that hold notes.
+
 Type sizes are tokens too: `TYPE` 14, `TYPE_SMALL` 12, `TYPE_TINY` 11, `TYPE_BIG` 17.
 
 Known gap: editor rows share the available height (synth 22 to 44 points, drums 32 to 44),

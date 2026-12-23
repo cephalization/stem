@@ -16,8 +16,8 @@ Add it under the milestone it blocks.
    install on a real phone (needs it plugged in once and a provisioning profile); a phone
    layout (`draw` takes no size, so the desktop layout is cut off); audio on its own thread;
    save between launches; drag gestures, which `ui` does not deliver on iOS yet.
-3. MIDI keyboards into the app, metronome and swing controls, long notes and velocity in
-   the editor (lead agent's worktree, in progress).
+3. Try the editor gestures by hand and on touch: the velocity drag sits in a scroll view
+   and will probably fight scrolling on the phone.
 
 ## Milestone 2: getting ideas down
 
@@ -53,6 +53,8 @@ Add it under the milestone it blocks.
   wire format change. Anything that lists tracks must keep skipping deleted ones.
 - Old and new builds cannot share a session (wire and save formats changed on 2026-12-23):
   rebuild every machine and restart the server together.
+- Long-note end caps can show a 1-pixel nib at some row heights. Dragging across drum cells
+  does not paint several hits.
 - Cmd-Z in the track name field undoes the project, not the text. Faders have no keyboard control.
 - The app's autosave (`solo.stem`) is not the server's file format; neither tool reads the other's.
 - Cmd-Z in the server address field undoes the project, not the text.
@@ -71,3 +73,4 @@ Add it under the milestone it blocks.
 - 2026-12-23: iOS spike: the desktop app's own state, update and draw run in the iOS Simulator through `scripts/ios`, connect to a server, and take taps (injected, not a real finger). Never run on a phone; audio not listened to.
 - 2026-12-23: Track strip (rename, patch, gain, pan, reverb, delay), solo, nine-piece drum editor, layout that fits, timeline to 16 bars, other people's selection rings and note glow, follow, names from Tailscale, `IP:PORT` addresses.
 - 2026-12-23: `mididev` (CoreMIDI input, hot-plug, tested with a virtual source), swing, velocity response, smoothed delay time, metronome in the engine, about a quarter less CPU.
+- 2026-12-23: MIDI keyboards play the selected track and are captured with velocity (tested with a virtual source, no hardware); Click and Swing in the top bar; drag for note length and velocity; Keep preview pips.
