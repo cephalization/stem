@@ -309,6 +309,18 @@ pub fn notes_in(p: stem.model.Project, clip: stem.model.Id) -> u64 {
     n
 }
 
+/// Which sixteenths of `clip` start a note, whatever its pitch: the clip's picture on the timeline.
+pub fn clip_steps(p: stem.model.Project, clip: stem.model.Id) -> [bool; 16] {
+    let steps: [bool; 16] = [false; 16]
+    for s in p.notes.values_view() {
+        if !s.rec.deleted && s.rec.clip == clip && s.rec.start / STEP < 16 { steps[s.rec.start / STEP] = true }
+    }
+    steps
+}
+
+/// The number of bars from the first to the end of the last clip: the slots past it are empty road.
+pub fn used_bars(p: stem.model.Project) -> u64 { loop_bars(p) }
+
 /// The first bar of `track` with nothing in it: no clip, or a clip with no notes.
 pub fn first_free_bar(p: stem.model.Project, track: stem.model.Id) -> Option<u64> {
     for bar in 0..BARS {

@@ -568,7 +568,7 @@ test "the page hears the home row, and the server field keeps what is typed in i
         assert s.session.replica.project.tempo.rec == before
 
         // A click on nothing in particular, or on a step, leaves the keys playing.
-        let .Some(cell) = w.rect_of(ui.key("root").child("editor-wrap").child("editor").child("rows").index(3).child("cells").index(9)) else { assert false; return }
+        let .Some(cell) = w.rect_of(ui.key("root").child("editor-wrap").child("editor").child("grid").child("rows").index(3).child("cells").index(9)) else { assert false; return }
         let cx = ((cell.x + 5.0) * 16.0).to_i32()
         let cy = ((cell.y + 5.0) * 16.0).to_i32()
         let last: Vec<ui.engine.HostEvent> = [
@@ -942,7 +942,7 @@ test "every editor row is on screen in the default window, and rows never shrink
     provide { std.sys.Host, ui.WindowHost } {
         let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
         s.session.add_demo()
-        let rows = ui.key("root").child("editor-wrap").child("editor").child("rows")
+        let rows = ui.key("root").child("editor-wrap").child("editor").child("grid").child("rows")
         let pluck = tracks(s.session.replica.project)[3].id
         s.armed = .Some(pluck)
         s.selected = clip_at(s.session.replica.project, pluck, 0)
@@ -1307,7 +1307,7 @@ test "dragging in the editor: length sideways, velocity up and down, each one un
         send(mut s, drag(clip, 45, 2, 2, 0, false), player)
         send(mut s, drag(clip, 45, 2, 2, 500, true), player)
         assert notes_with_vel(s.session.replica.project, clip) == [(45, 2, 4, 127)]
-        assert vel_alpha(127) == 1.0 && vel_alpha(1) < 0.4 && vel_alpha(1) > 0.25
+        assert vel_alpha(127) == 1.0 && vel_alpha(1) < 0.5 && vel_alpha(1) > 0.35
         // Dragged back from its end: shorter. Never shorter than a step.
         send(mut s, drag(clip, 45, 5, 5, 0, false), player)
         send(mut s, drag(clip, 45, 5, 3, 0, false), player)
@@ -1362,7 +1362,7 @@ test "in the real window, a drag across cells makes a long note and a drag upwar
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
 
         // The top row is G4 (67). Cells are one step wide, edge to edge.
-        let cells = ui.key("root").child("editor-wrap").child("editor").child("rows").index(0).child("cells")
+        let cells = ui.key("root").child("editor-wrap").child("editor").child("grid").child("rows").index(0).child("cells")
         let .Some(c2) = w.rect_of(cells.index(2)) else { assert false; return }
         let .Some(c6) = w.rect_of(cells.index(6)) else { assert false; return }
         let .Some(c3) = w.rect_of(cells.index(3)) else { assert false; return }
@@ -1473,4 +1473,45 @@ test "the top bar is one row when it fits and two when it does not, and nothing 
         assert c2.x + c2.w <= 900.0 - EDGE + 0.5 && r2.x + r2.w <= 900.0 - EDGE && c2.y >= r2.y + r2.h
         assert swing.w == SWING_W && swing.h == TOUCH
     }
+}
+
+test "the timeline and the editor share their edges: bar 1 over step 1, and the same right edge" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
+        s.session.add_demo()
+        open_track(mut s, 0)
+        let lane = ui.key("root").child("timeline").child("tracks").index(0)
+        let cells = ui.key("root").child("editor-wrap").child("editor").child("grid").child("rows").index(0).child("cells")
+        for width in [1180.0f32, 940.0f32] {
+            let w = laid_out(s, width, 860.0)
+            let bars = shown_bars(s.session.replica.project)
+            let .Some(first) = w.rect_of(lane.index(0)) else { assert false; return }
+            let .Some(last) = w.rect_of(lane.index(bars - 1)) else { assert false; return }
+            let .Some(c0) = w.rect_of(cells.index(0).child("top").child("fill")) else { assert false; return }
+            let .Some(c15) = w.rect_of(cells.index(15).child("top").child("fill")) else { assert false; return }
+            assert std.f32.abs(first.x - (EDGE + HEAD_W + GAP)) < 0.5 && std.f32.abs(c0.x - first.x) < 0.5
+            assert std.f32.abs(last.x + last.w - (width - EDGE)) < 0.5 && std.f32.abs(c15.x + c15.w - (width - EDGE)) < 0.5
+            // Nothing in the top bar is squeezed: it is one row here, and ends at the edge.
+            let .Some(connect) = w.rect_of(ui.key("root").child("top").child("connect")) else { assert false; return }
+            let .Some(faster) = w.rect_of(ui.key("root").child("top").child("tempo").child("faster")) else { assert false; return }
+            assert connect.x + connect.w <= width - EDGE + 0.5 && faster.w == TOUCH
+        }
+    }
+}
+
+test "a clip's picture marks the sixteenths that start a note" {
+    let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
+    s.session.add_demo()
+    let p = s.session.replica.project
+    let drums = tracks(p)[0].id
+    let .Some(clip) = clip_at(p, drums, 0) else { assert false; return }
+    let steps = clip_steps(p, clip)
+    let marked: u64 = 0
+    for i in 0..16 {
+        let any = false
+        for row in drum_rows() { if note_at(p, clip, row.0, i) is .Some(_) { any = true } }
+        assert steps[i] == any
+        if steps[i] { marked += 1 }
+    }
+    assert marked > 0 && marked <= notes_in(p, clip)
 }

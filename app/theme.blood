@@ -7,11 +7,19 @@ pub const SURFACE: u32 = 0x23211e
 pub const RAISED: u32 = 0x2e2b27
 pub const LINE: u32 = 0x3c3832
 pub const TEXT: u32 = 0xece8e1
-pub const MUTED: u32 = 0x989185
+/// Secondary text. At least 4.5:1 on every surface it is written on, `LINE` included.
+pub const MUTED: u32 = 0xa8a195
+/// Marks that should recede: the numbers of bars past the end of the loop, a lamp that is
+/// off. At least 3:1 on `BG`, `SURFACE` and `RAISED`; never the only way to read something.
+pub const FAINT: u32 = 0x7d776d
 /// Only for the primary action on a screen.
 pub const ACCENT: u32 = 0xe3c27a
 pub const OK: u32 = 0x8fb573
 pub const BAD: u32 = 0xcf6f66
+/// Empty step cells of the second and fourth beat (the first and third are `RAISED`), and
+/// an empty slot past the end of the loop (one inside it is `SURFACE`).
+pub const CELL_ALT: u32 = 0x282622
+pub const SLOT_FAR: u32 = 0x1e1d1a
 
 /// Fills for a track's clips and notes.
 pub const TRACK_HUES: [u32; 6] = [0xd98e4a, 0x6aa9a8, 0xb28bc4, 0x8fb573, 0xcf6f66, 0xc9b458]
@@ -21,56 +29,108 @@ pub const PERSON_HUES: [u32; 4] = [0xf4a7b9, 0xa9dcf5, 0xc6e59a, 0xf2c48d]
 /// The window as it opens.
 pub const WINDOW_W: f32 = 1180.0
 pub const WINDOW_H: f32 = 860.0
+
+/// The spacing scale. Every gap and padding is one of these: 4 between the parts of one
+/// control, 8 between controls of a group and between the sections of the window, 12
+/// inside a control, 16 at the window's edge, 24 between groups of controls.
+pub const SP4: f32 = 4.0
+pub const SP8: f32 = 8.0
+pub const SP12: f32 = 12.0
+pub const SP16: f32 = 16.0
+pub const SP24: f32 = 24.0
+pub const SP32: f32 = 32.0
+/// A hairline.
+pub const HAIR: f32 = 1.0
+
 pub const RADIUS: f32 = 5.0
+/// Between cells, clips and rows of the two grids: the one size off the scale, because
+/// fifteen synth rows have to fit under four tracks in the window as it opens.
 pub const GAP: f32 = 3.0
 /// The smallest side of anything you press.
 pub const TOUCH: f32 = 44.0
-pub const EDGE: f32 = 16.0
-/// Width of a track's header on the timeline, and of a row's label in the editor.
+/// The window's gutter: the left and right edge everything keeps to.
+pub const EDGE: f32 = SP16
+/// Where ink starts inside something that starts at `EDGE`: track dots, row labels, titles.
+pub const INSET: f32 = SP8
+/// Room the top bar leaves for the window's close, minimise and zoom buttons.
+pub const TRAFFIC_W: f32 = 84.0
+/// Width of a track's header on the timeline and of a row's label in the editor, so bar 1
+/// and step 1 start at the same x. In a window narrower than `NARROW_W` (a phone held
+/// upright) the editor's labels are `LABEL_W` instead.
 pub const HEAD_W: f32 = 196.0
 pub const LABEL_W: f32 = 84.0
-/// The dot that says capture is listening.
+pub const NARROW_W: f32 = 600.0
+/// The square that says which track something belongs to.
+pub const DOT: f32 = 10.0
+pub const DOT_RADIUS: f32 = 3.0
+/// The dot that says capture is listening, and the one beside the status line.
 pub const LAMP: f32 = 8.0
-/// A selection ring, a person's outline, the glow on a cell someone just changed.
+/// A selection ring, a person's outline, the glow on a cell someone just changed, the
+/// playhead's mark on a ruler, the line under a fader's level.
 pub const RING: f32 = 2.0
 /// The stripe of track colour along the top of a clip.
 pub const STRIPE: f32 = 4.0
+/// The clip's picture of its notes: a tick for each sixteenth that starts one.
+pub const MINI_H: f32 = 8.0
+/// The rulers: bar numbers over the timeline, beat numbers over the editor.
+pub const RULER_H: f32 = SP16
 /// A fader on the track strip, and the strip's name field.
 pub const FADER_W: f32 = 112.0
 pub const NAME_W: f32 = 124.0
-/// The swing fader in the top bar.
-pub const SWING_W: f32 = 100.0
+/// The swing fader in the top bar, and the server field.
+pub const SWING_W: f32 = 88.0
+pub const SERVER_W: f32 = 132.0
+/// Play and Stop are one button of one width, the position and the tempo are numbers of
+/// one width: nothing in the top bar moves when they change.
+pub const PLAY_W: f32 = 76.0
+pub const POS_W: f32 = 48.0
+pub const BPM_W: f32 = 32.0
 /// Corners of a step cell.
 pub const CELL_RADIUS: f32 = 3.0
 /// How solid the softest note is drawn (1 is the hardest): velocity is the fill's strength.
-pub const VEL_FAINT: f32 = 0.3
+pub const VEL_FAINT: f32 = 0.4
+/// How much of itself a control shows when pressing it would do nothing.
+pub const DISABLED: f32 = 0.45
+/// How much lighter a pressable surface is under the pointer, and when pressed.
+pub const HOVER: f32 = 0.08
+pub const PRESSED: f32 = 0.16
+/// How much lighter the step under the playhead is.
+pub const NOW: f32 = 0.28
 /// The marks in the capture strip that show which sixteenths of the last bar hold a note.
 pub const PIP_W: f32 = 3.0
 pub const PIP_GAP: f32 = 2.0
 /// The narrowest window in which a synth track's strip fits on one row.
 pub const STRIP_W: f32 = 1160.0
-/// The narrowest window whose top bar is one row: transport on the left, people and the
-/// connection on the right. Below it they are two rows.
-pub const TOP_W: f32 = 1100.0
-/// The level line under a track's name on the timeline.
-pub const METER_H: f32 = 2.0
-pub const METER_W: f32 = 56.0
+/// The narrowest window whose top bar is one row when nobody else is here: transport,
+/// tempo and history on the left, the connection on the right. Each person here needs
+/// the width of their pill on top of it. Below that they are two rows. With `SP16` to
+/// spare, the gaps between the groups open from 16 to 24.
+pub const TOP_W: f32 = 940.0
+/// The track list shows at least `TRACKS_MIN` tracks and at most `TRACKS_SHARE` of the
+/// window's height less `TRACKS_LESS` (the top bar); past that it scrolls.
+pub const TRACKS_MIN: f32 = 3.0
+pub const TRACKS_SHARE: f32 = 0.42
+pub const TRACKS_LESS: f32 = 60.0
 /// Editor rows share the height there is. A synth row is never shorter than `STEP_MIN`
 /// and a drum row never shorter than `DRUM_STEP_MIN`; neither is taller than `TOUCH`.
 /// When even the shortest rows do not fit, the editor scrolls.
 pub const STEP_MIN: f32 = 22.0
 pub const DRUM_STEP_MIN: f32 = 32.0
-/// Type sizes: body, small (labels, hints), tiny (bar numbers, counts, name tags), and
+/// Type sizes: body, small (labels, hints), tiny (bar numbers, key caps, name tags), and
 /// the large numbers of the transport.
 pub const TYPE: f32 = 14.0
 pub const TYPE_SMALL: f32 = 12.0
 pub const TYPE_TINY: f32 = 11.0
 pub const TYPE_BIG: f32 = 17.0
+/// What a button's label needs above and below it to make the button `TOUCH` tall.
+pub const PRESS_PAD_Y: f32 = 13.0
 
-/// Font faces: 0 is the system face; `MONO` is the monospaced face for numbers and note
+/// Font faces: 0 is the system face, `MEDIUM` the same at medium weight (the one step of
+/// emphasis, for a title); `MONO` is the monospaced face for numbers and note
 /// names. `ui` keeps slots below 16 for its own faces (1 is the system face at medium
 /// weight) and refuses to register a font there, so ours starts at 16 (`ui.FACE_USER`).
 pub const SANS: u8 = 0
+pub const MEDIUM: u8 = 1
 pub const MONO: u8 = 16
 pub const MONO_FACE: str = "Menlo"
 
@@ -85,29 +145,84 @@ pub fn type_style(mut v: ui.View<Msg>, color: u32, size: f32, face: u8) -> ui.St
     v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, face) })
 }
 
-/// A pressable surface: `fill` at rest, a little lighter under the pointer and when pressed.
-/// The padding makes a one-line label exactly `TOUCH` tall.
+/// A number that keeps its place: set in the mono face and aligned inside a box of fixed width.
+pub fn num_style(mut v: ui.View<Msg>, color: u32, size: f32, align: ui.TextAlign) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.aligned(size, MONO, align) })
+}
+
+priv fn lit(fill: u32, by: f32) -> ui.Color { ui.Color.over_srgb(rgb(fill), rgb(TEXT), by) }
+
+/// A pressable surface: `fill` at rest, a little lighter under the pointer and lighter
+/// again when pressed. The padding makes a one-line label exactly `TOUCH` tall.
+/// On is the same shape filled with `TEXT` and written in `BG`.
 pub fn press_style(mut v: ui.View<Msg>, fill: u32, ink: u32) -> ui.StyleId {
     v.style(ui.Style {
-        pad: ui.Insets.xy(14.0, 13.0),
+        pad: ui.Insets.xy(SP12, PRESS_PAD_Y),
         radius: RADIUS,
         bg: .Some(rgb(fill)),
-        hover_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.08)),
-        pressed_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.16)),
+        hover_bg: .Some(lit(fill, HOVER)),
+        pressed_bg: .Some(lit(fill, PRESSED)),
         color: .Some(rgb(ink)),
-        font: ui.Font.sized(TYPE, SANS),
+        font: ui.Font.aligned(TYPE, SANS, .Center),
     })
 }
 
-/// A small choice among a few (a patch, solo): quiet at rest, lit when it is the one chosen.
+/// A button that would do nothing now: the resting button at `DISABLED` strength, and no
+/// answer to the pointer.
+pub fn disabled_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(SP12, PRESS_PAD_Y),
+        radius: RADIUS,
+        bg: .Some(rgb(RAISED)),
+        color: .Some(rgb(TEXT)),
+        font: ui.Font.aligned(TYPE, SANS, .Center),
+        opacity: DISABLED,
+    })
+}
+
+/// A button that is part of a larger control (the tempo's minus and plus): it has the
+/// colour of what it sits `on` until the pointer is on it.
+pub fn ghost_style(mut v: ui.View<Msg>, on: u32, ink: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(SP12, PRESS_PAD_Y),
+        radius: RADIUS,
+        bg: .Some(rgb(on)),
+        hover_bg: .Some(lit(on, HOVER)),
+        pressed_bg: .Some(lit(on, PRESSED)),
+        color: .Some(rgb(ink)),
+        font: ui.Font.aligned(TYPE, SANS, .Center),
+    })
+}
+
+/// Something that deletes: an outline and quiet text at rest, so it is never the thing the
+/// eye lands on, and plainly `BAD` once the pointer is on it.
+pub fn danger_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(SP12, PRESS_PAD_Y),
+        radius: RADIUS,
+        bg: .Some(ui.Color.clear()),
+        border_w: HAIR,
+        border: .Some(rgb(LINE)),
+        hover_border: .Some(rgb(BAD)),
+        pressed_border: .Some(rgb(BAD)),
+        hover_bg: .Some(rgb(BAD)),
+        pressed_bg: .Some(ui.Color.over_srgb(rgb(BAD), rgb(BG), PRESSED)),
+        color: .Some(rgb(MUTED)),
+        hover_color: .Some(rgb(BG)),
+        pressed_color: .Some(rgb(BG)),
+        font: ui.Font.aligned(TYPE, SANS, .Center),
+    })
+}
+
+/// A small choice among a few (a patch): quiet at rest, lit when it is the one chosen.
 pub fn chip_style(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
     let fill = if on { LINE } else { RAISED }
     v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 13.0),
+        pad: ui.Insets.xy(SP12, PRESS_PAD_Y),
         radius: RADIUS,
         bg: .Some(rgb(fill)),
-        hover_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.08)),
-        pressed_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.16)),
+        hover_bg: .Some(lit(fill, HOVER)),
+        pressed_bg: .Some(lit(fill, PRESSED)),
         color: .Some(rgb(if on { TEXT } else { MUTED })),
         font: ui.Font.sized(TYPE, SANS),
     })
@@ -116,17 +231,33 @@ pub fn chip_style(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
 /// A person: an outline in their colour, never a fill. Pressable, so `TOUCH` tall.
 pub fn person_style(mut v: ui.View<Msg>, hue: u32) -> ui.StyleId {
     v.style(ui.Style {
-        pad: ui.Insets.xy(12.0, 0.0),
+        pad: ui.Insets.xy(SP12, 0.0),
         radius: TOUCH / 2.0,
         border_w: RING,
         border: .Some(rgb(hue)),
         hover_bg: .Some(rgb(SURFACE)),
+        pressed_bg: .Some(rgb(RAISED)),
     })
 }
 
 /// A text field: a sunken surface as tall as a button. A field puts its text at the top of
 /// its padding, so the padding is what centres the line, as it is for a button.
-/// `fill` is one step darker than whatever the field sits on.
-pub fn field_style(mut v: ui.View<Msg>, fill: u32) -> ui.StyleId {
-    v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(fill)), color: .Some(rgb(TEXT)), pad: ui.Insets.xy(10.0, 13.0), font: ui.Font.sized(TYPE, SANS) })
+/// `fill` is one step darker than whatever the field sits on. `id` is the field's own id:
+/// it wears the focus ring when the keyboard reaches it.
+pub fn field_style(mut v: ui.View<Msg>, fill: u32, id: ui.Id) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: RADIUS,
+        bg: .Some(rgb(fill)),
+        hover_bg: .Some(lit(fill, HOVER / 2.0)),
+        color: .Some(rgb(TEXT)),
+        caret_ink: .Some(rgb(TEXT)),
+        pad: ui.Insets.xy(SP12, PRESS_PAD_Y),
+        font: ui.Font.sized(TYPE, SANS),
+        focus_for: id,
+    })
+}
+
+/// A fader's body: a raised surface that answers the pointer like a button.
+pub fn fader_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(RAISED)), hover_bg: .Some(lit(RAISED, HOVER)), pressed_bg: .Some(lit(RAISED, PRESSED)), clip_children: true })
 }
