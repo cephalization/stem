@@ -1,0 +1,107 @@
+namespace stem.hub
+
+/// A message for one connection.
+pub struct Out { pub conn: u64, pub msg: stem.wire.Down }
+
+priv struct Member { conn: u64, client: u32, name: str }
+
+/// One project and the people connected to it. The hub is itself a replica: it merges every
+/// edit it is sent, so it can hand a newcomer the whole project and keep it while nobody is
+/// connected.
+pub struct Hub {
+    pub project: stem.model.Project
+    priv next_client: u32
+    priv members: Vec<Member>
+    /// Set when the project changed since `saved` was last called.
+    pub dirty: bool
+}
+
+pub fn Hub.new() -> Hub {
+    Hub { project: stem.model.Project.new(), next_client: 1, members: [], dirty: false }
+}
+
+pub fn Hub.member_count(h: Hub) -> u64 { h.members.len() }
+
+priv fn client_of(h: Hub, conn: u64) -> Option<u32> {
+    for m in h.members { if m.conn == conn { return .Some(m.client) } }
+    .None
+}
+
+/// Handles one message from `conn`, appending what to send to `out`. Returns `false` when
+/// the connection broke protocol and should be closed.
+pub fn Hub.on_message(mut h: Hub, conn: u64, move msg: stem.wire.Up, mut out: Vec<Out>) -> bool {
+    match move msg {
+        stem.wire.Up.Hello { name } => {
+            if client_of(h, conn) is .Some(_) { return false }
+            let client = h.next_client
+            h.next_client = h.next_client + 1
+            h.dirty = true
+            let peers: Vec<stem.wire.Peer> = [stem.wire.Peer { client: m.client, name: m.name.clone() } for m in h.members]
+            out.push(Out { conn, msg: .Welcome { client, ops: h.project.snapshot(), peers: move peers } })
+            for m in h.members {
+                out.push(Out { conn: m.conn, msg: .Joined { peer: stem.wire.Peer { client, name: name.clone() } } })
+            }
+            h.members.push(Member { conn, client, name: move name })
+            true
+        }
+        stem.wire.Up.Ops { ops } => {
+            if client_of(h, conn) is .None { return false }
+            // Relay only what was news here: anything else every member already has or will
+            // get from whoever sent it first.
+            let fresh: Vec<stem.model.Op> = []
+            for op in move ops {
+                if h.project.apply(op) { fresh.push(move op) }
+            }
+            if fresh.len() > 0 {
+                h.dirty = true
+                for m in h.members {
+                    if m.conn != conn { out.push(Out { conn: m.conn, msg: .Ops { ops: fresh.clone() } }) }
+                }
+            }
+            true
+        }
+        stem.wire.Up.Here { tick, playing } => {
+            let .Some(client) = client_of(h, conn) else { return false }
+            for m in h.members {
+                if m.conn != conn { out.push(Out { conn: m.conn, msg: .Here { client, tick, playing } }) }
+            }
+            true
+        }
+    }
+}
+
+/// Forgets `conn` and tells everyone else.
+pub fn Hub.on_close(mut h: Hub, conn: u64, mut out: Vec<Out>) {
+    let .Some(client) = client_of(h, conn) else { return }
+    h.members.retain { m => m.conn != conn }
+    for m in h.members { out.push(Out { conn: m.conn, msg: .Left { client } }) }
+}
+
+@derive(bind.Pack)
+priv struct Saved { next_client: u32, ops: Vec<stem.model.Op> }
+
+priv const MAGIC: [u8; 4] = b"STEM"
+priv const VERSION: u8 = 1
+
+/// The project as a file, and clears `dirty`.
+pub fn Hub.saved(mut h: Hub) -> Vec<u8> {
+    let out = std.buf.new<u8>()
+    for b in MAGIC { out.push(b) }
+    out.push(VERSION)
+    Saved { next_client: h.next_client, ops: h.project.snapshot() }.pack(mut out)
+    h.dirty = false
+    [b for b in out.view_of()]
+}
+
+/// Rebuilds a hub from `Hub.saved` bytes. Client ids continue from where they left off, so
+/// an id is never handed out twice for one project.
+pub fn Hub.load(bytes: [u8]) -> Hub fails { std.Malformed } {
+    let r = try { bind.reader(bytes)? } catch { bind.TooLarge { .. } => fail std.Malformed { at: 0 } }
+    bind.expect_header(bytes, mut r, MAGIC, VERSION)?
+    let s: Saved = bind.Pack.unpack(bytes, mut r)?
+    bind.finished(bytes, r)?
+    let h = Hub.new()
+    h.next_client = s.next_client
+    for op in s.ops { h.project.apply(op) }
+    h
+}

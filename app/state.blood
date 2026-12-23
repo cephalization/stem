@@ -1,0 +1,268 @@
+namespace stem.app
+
+pub const BAR: u64 = 4 * stem.model.PPQ
+pub const STEP: u64 = stem.model.PPQ / 4
+/// Bars shown on the timeline.
+pub const BARS: u64 = 8
+
+@derive(Eq)
+pub enum Msg {
+    Tick,
+    TogglePlay,
+    Tempo { up: bool },
+    AddTrack { kind: stem.model.TrackKind },
+    DeleteTrack { id: stem.model.Id },
+    ToggleMute { id: stem.model.Id },
+    /// Selects the clip at this bar of the track, creating it if the bar is empty.
+    Bar { track: stem.model.Id, bar: u64 },
+    DeleteClip { id: stem.model.Id },
+    ToggleStep { clip: stem.model.Id, pitch: u8, step: u64 },
+    NoteOff { track: stem.model.Id, pitch: u8 },
+    ServerText { text: str },
+    Connect,
+}
+
+/// Another person's playhead, as last heard.
+@derive(Copy)
+pub struct Other { pub client: u32, pub tick: u64, pub playing: bool }
+
+pub struct State {
+    pub session: stem.client.Session
+    pub playing: bool = false
+    pub tick: u64 = 0
+    pub selected: Option<stem.model.Id> = .None
+    pub server: str = ""
+    pub status: str = "working alone"
+    pub others: Vec<Other> = []
+    pub frames: u64 = 0
+    /// Set once this session has put starter content into an empty project.
+    pub seeded: bool = false
+}
+
+/// A live track, for drawing.
+pub struct TrackRow { pub id: stem.model.Id, pub name: str, pub kind: stem.model.TrackKind, pub order: u32, pub mute: bool }
+
+pub fn tracks(p: stem.model.Project) -> Vec<TrackRow> {
+    let rows: Vec<TrackRow> = []
+    for id in p.tracks.keys_view() {
+        if p.tracks.get_view(id) is .Some(s) {
+            if !s.rec.deleted {
+                rows.push(TrackRow { id, name: s.rec.name.clone(), kind: s.rec.kind, order: s.rec.order, mute: p.mix(id).mute })
+            }
+        }
+    }
+    rows.sort_by { a, b => if a.order == b.order { a.id.cmp(b.id) } else { a.order.cmp(b.order) } }
+    rows
+}
+
+/// The live clip that starts at `bar` on `track`. If several people made one there at the
+/// same moment, everyone picks the same one.
+pub fn clip_at(p: stem.model.Project, track: stem.model.Id, bar: u64) -> Option<stem.model.Id> {
+    let found: Option<stem.model.Id> = .None
+    for id in p.clips.keys_view() {
+        if p.clips.get_view(id) is .Some(s) {
+            if !s.rec.deleted && s.rec.track == track && s.rec.start == bar * BAR {
+                found = match found {
+                    .Some(f) => if id < f { .Some(id) } else { .Some(f) },
+                    .None => .Some(id),
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The live note at `pitch` and `step` in `clip`.
+pub fn note_at(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u64) -> Option<stem.model.Id> {
+    for id in p.notes.keys_view() {
+        if p.notes.get_view(id) is .Some(s) {
+            if !s.rec.deleted && s.rec.clip == clip && s.rec.pitch == pitch && s.rec.start == step * STEP { return .Some(id) }
+        }
+    }
+    .None
+}
+
+/// Bars the loop should cover: up to the end of the last clip, and at least one.
+priv fn loop_bars(p: stem.model.Project) -> u64 {
+    let end: u64 = BAR
+    for c in p.clips.values_view() {
+        if c.rec.deleted { continue }
+        if p.tracks.get_view(c.rec.track) is .Some(t) {
+            if !t.rec.deleted && c.rec.start + c.rec.len > end { end = c.rec.start + c.rec.len }
+        }
+    }
+    (end + BAR - 1) / BAR
+}
+
+/// Hands the engine the project as it now stands.
+priv fn resync(s: State, player: std.sync.Mutex<stem.engine.Player>) {
+    let a = stem.engine.arrange(s.session.replica.project)
+    let bars = loop_bars(s.session.replica.project)
+    player.with { mut p =>
+        p.set_arrangement(a)
+        p.set_loop(0, bars * BAR)
+    }
+}
+
+priv fn next_order(p: stem.model.Project) -> u32 {
+    let top: u32 = 0
+    for t in p.tracks.values_view() { if !t.rec.deleted && t.rec.order >= top { top = t.rec.order + 1 } }
+    top
+}
+
+priv fn kind_of(p: stem.model.Project, track: stem.model.Id) -> stem.model.TrackKind {
+    match p.tracks.get_view(track) {
+        .Some(t) => t.rec.kind,
+        .None => .Synth,
+    }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>) needs { std.sys.Net } {
+    match move msg {
+        Msg.Tick => {
+            s.frames += 1
+            s.tick = tick.load(.Acquire)
+            let events: Vec<stem.client.Event> = []
+            s.session.pump(mut events)
+            let changed = false
+            for e in events {
+                match e {
+                    stem.client.Event.Joined => {
+                        s.status = "connected to ${s.server}"
+                        if tracks(s.session.replica.project).len() == 0 && !s.seeded {
+                            s.session.add_starter()
+                            s.seeded = true
+                        }
+                        changed = true
+                    }
+                    stem.client.Event.Changed => changed = true,
+                    stem.client.Event.Peers => {
+                        let here: Vec<Other> = []
+                        for o in s.others {
+                            for p in s.session.peers { if p.client == o.client { here.push(o) } }
+                        }
+                        s.others = move here
+                    }
+                    stem.client.Event.Here { client, tick, playing } => {
+                        let known = false
+                        for o in mut s.others {
+                            if o.client == client {
+                                o.tick = tick
+                                o.playing = playing
+                                known = true
+                            }
+                        }
+                        if !known { s.others.push(Other { client, tick, playing }) }
+                    }
+                    stem.client.Event.Lost => {
+                        s.status = "connection lost; working alone"
+                        s.others.clear()
+                    }
+                }
+            }
+            if changed {
+                // Someone may have deleted what we had selected.
+                if s.selected is .Some(id) {
+                    let gone = match s.session.replica.project.clips.get_view(id) {
+                        .Some(c) => c.rec.deleted,
+                        .None => true,
+                    }
+                    if gone { s.selected = .None }
+                }
+                resync(s, player)
+            }
+            if s.frames % 6 == 0 { s.session.here(s.tick, s.playing) }
+        }
+        Msg.TogglePlay => {
+            s.playing = !s.playing
+            let on = s.playing
+            player.with { mut p => if on { p.play() } else { p.stop() } }
+        }
+        Msg.Tempo { up } => {
+            let now = s.session.replica.project.tempo.rec
+            let next = if up { std.num.min(now + 2000, 240_000) } else { std.num.max(now, 42_000) - 2000 }
+            s.session.edit(.Tempo { milli_bpm: next })
+            resync(s, player)
+        }
+        Msg.AddTrack { kind } => {
+            let order = next_order(s.session.replica.project)
+            let id = s.session.replica.fresh_id()
+            let name = match kind {
+                .Drums => "Drums",
+                .Synth => "Synth",
+            }
+            s.session.edit(.Track { id, rec: stem.model.TrackRec { name, kind, order } })
+            let clip = s.session.replica.fresh_id()
+            s.session.edit(.Clip { id: clip, rec: stem.model.ClipRec { track: id, start: 0, len: BAR } })
+            s.selected = .Some(clip)
+            resync(s, player)
+        }
+        Msg.DeleteTrack { id } => {
+            if s.session.replica.project.tracks.get_view(id) is .Some(t) {
+                let rec = stem.model.TrackRec { name: t.rec.name.clone(), kind: t.rec.kind, order: t.rec.order, deleted: true }
+                s.session.edit(.Track { id, rec })
+            }
+            if s.selected is .Some(c) {
+                if s.session.replica.project.clips.get_view(c) is .Some(clip) {
+                    if clip.rec.track == id { s.selected = .None }
+                }
+            }
+            resync(s, player)
+        }
+        Msg.ToggleMute { id } => {
+            let mix = s.session.replica.project.mix(id)
+            s.session.edit(.Mix { id, rec: stem.model.MixRec { gain_milli: mix.gain_milli, mute: !mix.mute } })
+            resync(s, player)
+        }
+        Msg.Bar { track, bar } => {
+            match clip_at(s.session.replica.project, track, bar) {
+                .Some(id) => s.selected = .Some(id),
+                .None => {
+                    let id = s.session.replica.fresh_id()
+                    s.session.edit(.Clip { id, rec: stem.model.ClipRec { track, start: bar * BAR, len: BAR } })
+                    s.selected = .Some(id)
+                    resync(s, player)
+                }
+            }
+        }
+        Msg.DeleteClip { id } => {
+            if s.session.replica.project.clips.get_view(id) is .Some(c) {
+                let rec = stem.model.ClipRec { track: c.rec.track, start: c.rec.start, len: c.rec.len, deleted: true }
+                s.session.edit(.Clip { id, rec })
+            }
+            s.selected = .None
+            resync(s, player)
+        }
+        Msg.ToggleStep { clip, pitch, step } => {
+            let .Some(c) = s.session.replica.project.clips.get_view(clip) else { return }
+            let track = c.rec.track
+            let kind = kind_of(s.session.replica.project, track)
+            match note_at(s.session.replica.project, clip, pitch, step) {
+                .Some(id) => {
+                    if s.session.replica.project.notes.get_view(id) is .Some(n) {
+                        let rec = stem.model.NoteRec { clip, pitch, vel: n.rec.vel, start: n.rec.start, len: n.rec.len, deleted: true }
+                        s.session.edit(.Note { id, rec })
+                    }
+                }
+                .None => {
+                    let id = s.session.replica.fresh_id()
+                    let len = if kind is .Drums { STEP / 2 } else { STEP }
+                    s.session.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel: 104, start: step * STEP, len } })
+                    // Hear what you just placed.
+                    player.with { mut p => p.note_on(track, kind, pitch, 104) }
+                    if kind is .Synth { cmds.after(std.time.millis(180), Msg.NoteOff { track, pitch }) }
+                }
+            }
+            resync(s, player)
+        }
+        Msg.NoteOff { track, pitch } => player.with { mut p => p.note_off(track, pitch) },
+        Msg.ServerText { text } => s.server = move text,
+        Msg.Connect => {
+            let ip = s.server.trim()
+            s.status = try {
+                s.session.connect(ip, stem.wire.PORT)?
+                "connecting to $ip…"
+            } catch { std.sys.IoError { .. } => "could not reach $ip" }
+        }
+    }
+}

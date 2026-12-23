@@ -1,0 +1,13 @@
+/// `stem-render`: plays a project into a WAV file with no audio device, so a change can be
+/// heard from anywhere (the preview page, a test, another machine).
+Package {
+    name: "stem.render"
+    entry: "stem.render.main"
+    caps: [.Fs, .Env, .Stdio, .Net]
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "stem.engine", caps: [.Fs] }
+        Dep { name: "stem.hub" }
+        Dep { name: "stem.client", caps: [.Net] }
+    ]
+}

@@ -1,0 +1,41 @@
+# Decisions
+
+What Tony has decided, newest last. Each entry: the decision, then why or what it rules out.
+
+## 2026-12-23: product
+
+- **For ideation and fun first.** Tony is a long-time Ableton user who wants to make music
+  with friends. When a choice trades polish or depth for speed of getting an idea down, take speed.
+- **Live and async on one persistent project.** It works with one person or five in it.
+- **Anyone edits anything**, merged per note and per parameter. No locks, no track ownership.
+- **Each person has their own transport** and hears their own local render. Following
+  someone else's playhead is optional. No networked real-time jamming.
+- **Timeline first**, not a clip-launch grid.
+- **Sound: built-in instruments, samples and loops, audio recording.** No VST/AU hosting.
+- **Ideation features to build around:** always-on capture (pull the last few bars you
+  played into the timeline after the fact), takes and variations (alternates instead of
+  overwriting), private sketch space (try things unheard, then publish).
+- **iPhone (Duo, 7.6" open / 5.4" closed):** open, a reduced editor; closed, an instrument,
+  a transport and mixer remote, and an idea recorder. Deep editing stays on the Mac.
+
+## 2026-12-23: technology
+
+- **Blood wherever possible** (https://blood-lang.org). Known cost: pre-alpha, no
+  compatibility promise, and its maintainers do not take outside pull requests.
+- **PsychoScript for plugins and scripting** (https://psychoscript.com), for control and
+  composition only: note generators, automation, patches wired from built-in DSP, editor
+  tools. It is a garbage-collected VM, so it never runs on the audio thread. Use its
+  pure-Blood implementation.
+- **Blood's `ui` package on both macOS and iOS**, as native as that allows. Tony wants to
+  fix its iOS gaps rather than write a second UI in Swift.
+- **Hosting: a standalone server, and later hosting from the desktop app.** Identity and
+  access come from Tailscale; stem has no accounts.
+- **Milestone 1 is "two Macs, one loop":** a thin slice through every layer before depth in any.
+
+## 2026-12-23: how we work
+
+- **Tony mostly works from his phone** over a terminal, sometimes at the desk. Progress is
+  reviewed on a tailnet-only preview page of screenshots and rendered audio
+  (`scripts/preview`), not by screen share or video.
+- **Many agents on many computers.** Process lives in the repo (`AGENTS.md`, `scripts/`,
+  `docs/`) so nothing has to be explained twice.

@@ -1,0 +1,81 @@
+# Working in this repo
+
+stem is a multiplayer DAW written in Blood. Tony directs the work, mostly from his phone
+over a terminal, with several agents on several computers. Everything an agent needs to
+repeat a task belongs in this repo, not in a conversation. If you had to work something
+out that the next agent would also need, write it down here or in `docs/` before you finish.
+
+## Commands
+
+Use the scripts. Do not call `blood` in a pipeline (`blood test | tail` has hung shells);
+the scripts log to `build/logs/` and print the tail.
+
+| Do this | With |
+|---|---|
+| Prepare a machine (installs the Blood version in `.blood-version`) | `scripts/setup` |
+| Typecheck and test everything | `scripts/check` |
+| Test one package or file | `scripts/check model` |
+| Build all binaries into `build/` | `scripts/build` |
+| Publish screenshots, audio and test results for Tony to review | `scripts/preview "what changed"` |
+| Put the preview page on this machine's tailnet address (once per machine) | `scripts/preview-serve` |
+
+`docs/ARCHITECTURE.md` says what each package is. Running things:
+
+```sh
+build/stem-app [SERVER_IP]      # STEM_SERVER, STEM_NAME; STEM_OPEN=n opens track n's clip
+build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem)
+build/stem IP[:PORT] show       # also: starter | tempo BPM | watch
+build/stem-render OUT.wav [PROJECT.stem] [PASSES]
+```
+
+## Before you say something is done
+
+1. `scripts/check` passes. New behaviour has a test; a bug fix has a test that failed before it.
+2. If the change can be seen or heard, run `scripts/preview "what changed"` and give Tony
+   the URL it prints. He reviews on a phone: the page is how he sees and hears the work.
+   Look at the screenshots yourself first (`build/preview/runs/<latest>/*.png`).
+3. `docs/ROADMAP.md` matches reality: move the item, and add anything you found but did not fix.
+4. Say plainly what you did not verify (for example: not run on two machines, not listened to).
+
+## Planning
+
+- `docs/ROADMAP.md` is the plan: milestones, what is in progress and who has it, what is next.
+  Take the top unclaimed item unless Tony says otherwise. Claim it by writing your branch
+  name next to it, in the same commit that starts the work.
+- `docs/DECISIONS.md` is the record of what Tony decided and why. Read it before proposing
+  a design. Do not reopen a decision; if one looks wrong, say so to Tony and let him choose.
+  Add an entry when he decides something new.
+- One roadmap item per branch, named `<milestone>-<short-name>` (`m2-capture`). Commit or
+  push only when Tony asks.
+
+## Blood
+
+Blood is pre-alpha and you will not know it from memory. Look things up.
+
+- `blood guide list`, then `blood guide <topic>`: language, ownership, effects, ffi, ui, traps.
+- Exact signatures: `~/.blood/toolchains/v*/share/skill/std.sig` and `pkg.sig`. Grep them
+  instead of guessing an API. Examples are in `share/skill/examples/`.
+- Sources of fetched packages (`audio`, `ui`): `.blood/pkgs/*/`.
+
+Things that have already cost time here:
+
+- `if opt is .Some(c) { c.change() }` compiles, but the change does not reach `opt`. Take
+  the value out with `std.mem.take(mut opt)`, change it, and put it back.
+- `std.os.args()` does not include the program name.
+- A dependency that uses a capability needs it on the `Dep` (`caps: [.Net]`), and
+  `blood pkg lock` after any manifest change.
+- A peer that sends and closes at once arrives as readable and hung-up in one poll event.
+  Read before closing.
+- An `extern service` used from a forked task must be declared `shareable`.
+- New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
+
+## Rules of the codebase
+
+- The audio thread never allocates, locks for long, or runs script code. `engine` has a
+  test that fails if rendering allocates; keep it passing.
+- All shared state changes go through `stem.model` ops. Nothing else is sent between
+  collaborators except playhead positions.
+- `model`, `engine`, `wire` and `hub` do no I/O. Keep sockets, files and devices in `net`,
+  `server`, `audiodev` and the apps, so the logic stays testable without them.
+- Access control is Tailscale. Do not add accounts or passwords, and do not bind the server
+  to a non-tailnet address by default.

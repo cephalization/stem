@@ -1,0 +1,12 @@
+/// `stem.audiodev`: the default audio output. A C shim owns the CoreAudio unit; its
+/// real-time callback only copies from a lock-free ring that Blood fills.
+Package {
+    name: "stem.audiodev"
+    ffi: Ffi {
+        symbols: ["stem_audio_*"]
+        macos: Link {
+            c_sources: ["coreaudio.c"]
+            frameworks: ["AudioToolbox", "CoreAudio"]
+        }
+    }
+}

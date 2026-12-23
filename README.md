@@ -1,0 +1,17 @@
+# stem
+
+A multiplayer DAW for making music with friends, built for ideas and fun first.
+Written in [Blood](https://blood-lang.org). macOS for now; early and experimental.
+
+```sh
+scripts/setup              # once: installs the pinned Blood toolchain
+scripts/build              # binaries into build/
+build/stem-app             # play alone with a starter loop
+build/stem-server          # share a project on your Tailscale address
+build/stem-app 100.x.y.z   # join it
+```
+
+Access is whoever can reach the server on your tailnet; there are no accounts.
+
+More: [AGENTS.md](AGENTS.md) (how to work here), [architecture](docs/ARCHITECTURE.md),
+[roadmap](docs/ROADMAP.md), [decisions](docs/DECISIONS.md).

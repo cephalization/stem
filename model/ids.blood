@@ -1,0 +1,17 @@
+namespace stem.model
+
+
+/// Globally unique entity id: the replica that made it plus that replica's counter.
+@derive(Copy, Eq, Hash, Ord, bind.Pack)
+pub struct Id { pub client: u32, pub seq: u32 }
+
+/// Lamport stamp. Later stamps win; ties break on the client id, so every replica picks the same winner.
+@derive(Copy, Eq, Ord, bind.Pack)
+pub struct Stamp { pub time: u64, pub client: u32 }
+
+pub fn Stamp.zero() -> Stamp { Stamp { time: 0, client: 0 } }
+
+test "stamps order by time, then client" {
+    assert Stamp { time: 2, client: 0 } > Stamp { time: 1, client: 9 }
+    assert Stamp { time: 2, client: 3 } > Stamp { time: 2, client: 1 }
+}

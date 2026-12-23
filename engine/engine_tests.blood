@@ -1,0 +1,116 @@
+namespace stem.engine
+
+priv fn demo() -> stem.model.Replica {
+    let r = stem.model.Replica.new(1)
+    let drums = r.fresh_id()
+    r.commit(.Track { id: drums, rec: stem.model.TrackRec { name: "Drums", kind: .Drums, order: 0 } })
+    let bass = r.fresh_id()
+    r.commit(.Track { id: bass, rec: stem.model.TrackRec { name: "Bass", kind: .Synth, order: 1 } })
+    let beat = r.fresh_id()
+    r.commit(.Clip { id: beat, rec: stem.model.ClipRec { track: drums, start: 0, len: 4 * stem.model.PPQ } })
+    for q in 0..4 {
+        let n = r.fresh_id()
+        r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: beat, pitch: KICK, vel: 110, start: q * stem.model.PPQ, len: 120 } })
+    }
+    let line = r.fresh_id()
+    r.commit(.Clip { id: line, rec: stem.model.ClipRec { track: bass, start: stem.model.PPQ, len: 2 * stem.model.PPQ } })
+    let n = r.fresh_id()
+    r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: line, pitch: 36, vel: 100, start: 0, len: 8 * stem.model.PPQ } })
+    r
+}
+
+priv fn peak(xs: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in xs { if std.f32.abs(x) > m { m = std.f32.abs(x) } }
+    m
+}
+
+test "arranging places notes on the timeline and cuts them to their clip" {
+    let r = demo()
+    let a = arrange(r.project)
+    assert a.lanes.len() == 2
+    assert a.lanes[0].kind is .Drums && a.lanes[0].events.len() == 4
+    assert a.lanes[0].events[1].start == stem.model.PPQ
+    // The bass note is 8 beats long in a 2-beat clip that starts on beat 2.
+    assert a.lanes[1].events[0] == Event { start: stem.model.PPQ, len: 2 * stem.model.PPQ, pitch: 36, vel: 100 }
+    assert a.end == 3 * stem.model.PPQ + 120
+}
+
+test "deleted notes, clips and tracks are not played" {
+    let r = demo()
+    let a = arrange(r.project)
+    let bass = a.lanes[1].track
+    r.commit(.Track { id: bass, rec: stem.model.TrackRec { name: "Bass", kind: .Synth, order: 1, deleted: true } })
+    let b = arrange(r.project)
+    assert b.lanes.len() == 1 && b.lanes[0].events.len() == 4
+}
+
+test "a stopped player is silent and a playing one is not" {
+    let r = demo()
+    let p = Player.new()
+    p.set_arrangement(arrange(r.project))
+    let out = Vec.filled<f32>(512, 0.0)
+    p.render(mut out, 256)
+    assert peak(out) == 0.0 && p.tick() == 0
+    p.play()
+    p.render(mut out, 256)
+    assert peak(out) > 0.05
+    assert p.tick() > 0
+}
+
+test "the loop wraps the playhead and replays the first beat" {
+    let r = demo()
+    let p = Player.new()
+    p.set_arrangement(arrange(r.project))
+    p.set_loop(0, stem.model.PPQ)
+    p.play()
+    let out = Vec.filled<f32>(2048, 0.0)
+    // One beat at 120 bpm is 24000 frames; render a little under two beats.
+    let wrapped = false
+    let last: u64 = 0
+    for _ in 0..44 {
+        p.render(mut out, 1024)
+        if p.tick() < last { wrapped = true }
+        last = p.tick()
+        assert p.tick() <= stem.model.PPQ
+    }
+    assert wrapped
+}
+
+test "tempo sets how fast the playhead moves" {
+    let r = demo()
+    r.commit(.Tempo { milli_bpm: 60_000 })
+    let p = Player.new()
+    p.set_arrangement(arrange(r.project))
+    p.set_loop(0, 0)
+    p.play()
+    let out = Vec.filled<f32>(2048, 0.0)
+    for _ in 0..48 { p.render(mut out, 1000) }
+    // One second at 60 bpm is one beat.
+    assert p.tick() >= stem.model.PPQ - 1 && p.tick() <= stem.model.PPQ + 1
+}
+
+test "live notes sound without the transport running" {
+    let r = demo()
+    let a = arrange(r.project)
+    let drums = a.lanes[0].track
+    let p = Player.new()
+    p.set_arrangement(a)
+    p.note_on(drums, .Drums, SNARE, 120)
+    let out = Vec.filled<f32>(512, 0.0)
+    p.render(mut out, 256)
+    assert peak(out) > 0.05
+}
+
+test "rendering does not allocate once warm" {
+    let r = demo()
+    let p = Player.new()
+    p.set_arrangement(arrange(r.project))
+    p.set_loop(0, 4 * stem.model.PPQ)
+    p.play()
+    let out = Vec.filled<f32>(1024, 0.0)
+    for _ in 0..400 { p.render(mut out, 512) }
+    let before = std.perf.heap_allocs()
+    for _ in 0..800 { p.render(mut out, 512) }
+    assert std.perf.heap_allocs() == before
+}

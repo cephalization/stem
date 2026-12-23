@@ -1,0 +1,170 @@
+namespace stem.app
+
+priv const DRUM_ROWS: [u8; 5] = [46, 42, 39, 38, 36]
+priv const DRUM_NAMES: [str; 5] = ["Open hat", "Hat", "Clap", "Snare", "Kick"]
+/// A minor pentatonic over three octaves, highest first: every cell sounds fine with every other.
+priv const SYNTH_ROWS: [u8; 15] = [67, 64, 62, 60, 57, 55, 52, 50, 48, 45, 43, 40, 38, 36, 33]
+priv const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+priv const INK: u32 = 0xe8e6e3
+priv const DIM: u32 = 0x8a8f98
+priv const PANEL: u32 = 0x1d1f24
+priv const CELL: u32 = 0x2a2d34
+priv const CELL_ALT: u32 = 0x31353d
+priv const DRUM_HUE: u32 = 0xf2a33a
+priv const SYNTH_HUE: u32 = 0x4cc2ff
+priv const PLAY_HUE: u32 = 0x7ee787
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+priv fn hue(kind: stem.model.TrackKind) -> u32 {
+    match kind {
+        .Drums => DRUM_HUE,
+        .Synth => SYNTH_HUE,
+    }
+}
+
+priv fn text_style(mut v: ui.View<Msg>, color: u32, size: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, 0) })
+}
+
+priv fn chip(mut v: ui.View<Msg>, bg: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 5.0),
+        radius: 6.0,
+        bg: .Some(rgb(bg)),
+        hover_bg: .Some(ui.Color.over_srgb(rgb(bg), rgb(INK), 0.10)),
+        pressed_bg: .Some(ui.Color.over_srgb(rgb(bg), rgb(INK), 0.20)),
+        color: .Some(rgb(INK)),
+    })
+}
+
+priv fn top_bar(s: State, mut v: ui.View<Msg>) {
+    let p = s.session.replica.project
+    v.row("top", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 84.0, top: 10.0, right: 14.0, bottom: 10.0, specified: true } }) { mut v =>
+        let play = chip(mut v, if s.playing { 0x2f6f3a } else { CELL_ALT })
+        v.button_styled("play", if s.playing { "■ Stop" } else { "▶ Play" }, play, Msg.TogglePlay)
+        let small = chip(mut v, CELL)
+        v.button_styled("slower", "−", small, Msg.Tempo { up: false })
+        v.text("bpm", "${p.tempo.rec / 1000} bpm", text_style(mut v, INK, 14.0))
+        v.button_styled("faster", "+", small, Msg.Tempo { up: true })
+        let bar = s.tick / BAR + 1
+        let beat = (s.tick % BAR) / stem.model.PPQ + 1
+        v.text("pos", "$bar.$beat", text_style(mut v, if s.playing { PLAY_HUE } else { DIM }, 14.0))
+        v.space()
+        for o in s.others {
+            for peer in s.session.peers {
+                if peer.client == o.client {
+                    let where = if o.playing { "${peer.name} ▶ bar ${o.tick / BAR + 1}" } else { peer.name.clone() }
+                    v.text("peer${o.client}", where, text_style(mut v, SYNTH_HUE, 13.0))
+                }
+            }
+        }
+        v.text("status", s.status, text_style(mut v, DIM, 13.0))
+        v.field("server", "Server address", s.server, ui.FieldSpec { w: .Fixed(150.0), h: .Fixed(28.0) }) { move t => Msg.ServerText { text: move t } }
+        v.button_styled("connect", if s.session.is_online() { "Reconnect" } else { "Connect" }, small, Msg.Connect)
+    }
+}
+
+priv fn timeline(s: State, mut v: ui.View<Msg>) {
+    let p = s.session.replica.project
+    let now_bar = s.tick / BAR
+    v.col("timeline", ui.Box { gap: 4.0, pad: ui.Insets.xy(14.0, 6.0) }) { mut v =>
+        v.row("ruler", ui.Box { gap: 4.0 }) { mut v =>
+            v.spacer("gutter", .Fixed(190.0), .Fixed(16.0))
+            for bar in 0..BARS {
+                let lit = s.playing && bar == now_bar
+                v.col_ix(bar, ui.Box { h: .Fixed(16.0) }) { mut v =>
+                    v.text("n", "${bar + 1}", text_style(mut v, if lit { PLAY_HUE } else { DIM }, 11.0))
+                }
+            }
+        }
+        let rows = tracks(p)
+        for i in 0..rows.len() {
+            let t = rows[i]
+            v.row_ix(i, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                v.row("head", ui.Box { w: .Fixed(190.0), gap: 6.0, align: .Center }) { mut v =>
+                    v.text("name", t.name, text_style(mut v, hue(t.kind), 14.0))
+                    v.space()
+                    let m = chip(mut v, if t.mute { 0x7a3b3b } else { CELL })
+                    v.button_styled("mute", "M", m, Msg.ToggleMute { id: t.id })
+                    let x = chip(mut v, CELL)
+                    v.button_styled("del", "×", x, Msg.DeleteTrack { id: t.id })
+                }
+                for bar in 0..BARS {
+                    let clip = clip_at(p, t.id, bar)
+                    let picked = clip is .Some(c) && s.selected is .Some(sel) && sel == c
+                    let fill = if clip is .Some(_) { ui.Color.from_rgb(hue(t.kind), if t.mute { 0.25 } else if picked { 0.95 } else { 0.55 }) } else { rgb(PANEL) }
+                    let style = v.style(ui.Style {
+                        radius: 5.0,
+                        bg: .Some(fill),
+                        hover_bg: .Some(ui.Color.over_srgb(fill, rgb(INK), 0.12)),
+                        border_w: if picked { 2.0 } else { 0.0 },
+                        border: .Some(rgb(INK)),
+                    })
+                    v.col_ix(bar, ui.Box { h: .Fixed(40.0), style }) { mut v =>
+                        v.on_click(Msg.Bar { track: t.id, bar })
+                    }
+                }
+            }
+        }
+        v.row("add", ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+            let add = chip(mut v, CELL)
+            v.button_styled("drums", "+ Drums", add, Msg.AddTrack { kind: .Drums })
+            v.button_styled("synth", "+ Synth", add, Msg.AddTrack { kind: .Synth })
+        }
+    }
+}
+
+priv fn pitch_name(pitch: u8) -> str { "${NOTE_NAMES[(pitch % 12).to_u64()]}${pitch / 12 - 1}" }
+
+priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, clip_bar: u64, kind: stem.model.TrackKind, pitch: u8, label: str) {
+    let p = s.session.replica.project
+    let now_step = (s.tick % BAR) / STEP
+    let here = s.playing && s.tick / BAR == clip_bar
+    v.row_ix(ix, ui.Box { gap: 3.0, align: .Center }) { mut v =>
+        v.row("label", ui.Box { w: .Fixed(76.0) }) { mut v => v.text("t", label, text_style(mut v, DIM, 12.0)) }
+        for step in 0..16 {
+            let on = note_at(p, clip, pitch, step) is .Some(_)
+            let base = if on { rgb(hue(kind)) } else if (step / 4) % 2 == 0 { rgb(CELL) } else { rgb(CELL_ALT) }
+            let fill = if here && step == now_step { ui.Color.over_srgb(base, rgb(INK), 0.30) } else { base }
+            let style = v.style(ui.Style { radius: 3.0, bg: .Some(fill), hover_bg: .Some(ui.Color.over_srgb(fill, rgb(INK), 0.18)) })
+            v.col_ix(step, ui.Box { h: .Fixed(if kind is .Drums { 30.0 } else { 20.0 }), style }) { mut v =>
+                v.on_click(Msg.ToggleStep { clip, pitch, step })
+            }
+        }
+    }
+}
+
+priv fn editor(s: State, mut v: ui.View<Msg>) {
+    let p = s.session.replica.project
+    v.col("editor", ui.Box { gap: 3.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        let .Some(clip) = s.selected else {
+            v.text("hint", "Click a bar on a track to make or open a clip.", text_style(mut v, DIM, 13.0))
+            return
+        }
+        let .Some(c) = p.clips.get_view(clip) else { return }
+        let .Some(t) = p.tracks.get_view(c.rec.track) else { return }
+        let kind = t.rec.kind
+        let clip_bar = c.rec.start / BAR
+        v.row("title", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            v.text("what", "${t.rec.name} · bar ${clip_bar + 1}", text_style(mut v, hue(kind), 14.0))
+            v.space()
+            let x = chip(mut v, CELL)
+            v.button_styled("del", "Delete clip", x, Msg.DeleteClip { id: clip })
+        }
+        match kind {
+            .Drums => for i in 0..DRUM_ROWS.len() { step_row(s, mut v, i, clip, clip_bar, kind, DRUM_ROWS[i], DRUM_NAMES[i]) },
+            .Synth => for i in 0..SYNTH_ROWS.len() { step_row(s, mut v, i, clip, clip_bar, kind, SYNTH_ROWS[i], pitch_name(SYNTH_ROWS[i])) },
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        top_bar(s, mut v)
+        timeline(s, mut v)
+        editor(s, mut v)
+    }
+    v.key(ui.KeyIn.Space, ui.Mods {}, Msg.TogglePlay)
+}

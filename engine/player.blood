@@ -1,0 +1,245 @@
+namespace stem.engine
+
+pub const SAMPLE_RATE: u64 = 48_000
+/// Most frames `Player.render` handles per call.
+pub const MAX_BLOCK: u64 = 1024
+
+/// Position is kept in ticks with 32 fractional bits, so tempo changes and long sessions
+/// never drift.
+priv const FRAC: u64 = 32
+
+@derive(Copy)
+priv struct Held { pitch: u8, off: u64 }
+
+/// One track's instruments. Both are kept so a track can change kind without reallocating.
+priv struct Rig {
+    track: stem.model.Id
+    drums: DrumKit
+    synth: audio.AnalogPolySynth
+}
+
+priv struct Play {
+    rig: u64
+    kind: stem.model.TrackKind
+    gain: f32
+    mute: bool
+    events: Vec<Event>
+    /// Index of the next event to start.
+    cursor: u64
+    /// Sounding synth notes and when each ends.
+    held: Vec<Held>
+}
+
+/// Plays an `Arrangement` with its own transport. Not shared between collaborators: each
+/// person's app has one, so everyone can loop, stop and audition independently.
+pub struct Player {
+    priv rigs: Vec<Rig>
+    priv plays: Vec<Play>
+    priv milli_bpm: u32
+    priv pos: u64
+    priv playing: bool
+    priv loop_on: bool
+    priv loop_start: u64
+    priv loop_end: u64
+    priv scratch: Vec<f32>
+}
+
+pub fn Player.new() -> Player {
+    Player {
+        rigs: Vec.with_capacity<Rig>(16),
+        plays: [],
+        milli_bpm: 120_000,
+        pos: 0,
+        playing: false,
+        loop_on: true,
+        loop_start: 0,
+        loop_end: 4 * 4 * stem.model.PPQ,
+        scratch: Vec.filled<f32>(MAX_BLOCK * 2, 0.0),
+    }
+}
+
+pub fn Player.is_playing(p: Player) -> bool { p.playing }
+
+/// Playhead position in ticks.
+pub fn Player.tick(p: Player) -> u64 { p.pos >> FRAC }
+
+priv fn rig_for(mut rigs: Vec<Rig>, track: stem.model.Id) -> u64 {
+    for i in 0..rigs.len() {
+        if rigs[i].track == track { return i }
+    }
+    let sr = SAMPLE_RATE.to_f32()
+    rigs.push(Rig {
+        track,
+        drums: DrumKit.new(sr),
+        synth: audio.AnalogPolySynth.with_config(audio.AnalogPatch.moog_lead_or_bass(), 12, sr, 1 + rigs.len()),
+    })
+    rigs.len() - 1
+}
+
+priv fn first_at_or_after(events: Vec<Event>, tick: u64) -> u64 {
+    let i: u64 = 0
+    while i < events.len() && events[i].start < tick { i += 1 }
+    i
+}
+
+/// Swaps in a new arrangement without interrupting playback. Notes already sounding ring
+/// out; the next note to start is found from the current position.
+pub fn Player.set_arrangement(mut p: Player, a: Arrangement) {
+    for play in mut p.plays {
+        for h in play.held { p.rigs[play.rig].synth.note_off_midi(h.pitch.to_f32()) }
+    }
+    let tick = p.pos >> FRAC
+    let plays: Vec<Play> = Vec.with_capacity<Play>(a.lanes.len())
+    for lane in a.lanes {
+        let rig = rig_for(mut p.rigs, lane.track)
+        plays.push(Play {
+            rig,
+            kind: lane.kind,
+            gain: lane.gain,
+            mute: lane.mute,
+            events: lane.events.clone(),
+            cursor: first_at_or_after(lane.events, tick),
+            held: Vec.with_capacity<Held>(64),
+        })
+    }
+    p.plays = move plays
+    p.milli_bpm = a.milli_bpm
+}
+
+priv fn release_all(mut p: Player) {
+    for play in mut p.plays {
+        for h in play.held { p.rigs[play.rig].synth.note_off_midi(h.pitch.to_f32()) }
+        play.held.clear()
+    }
+}
+
+priv fn locate(mut p: Player, tick: u64) {
+    release_all(mut p)
+    p.pos = tick << FRAC
+    for play in mut p.plays { play.cursor = first_at_or_after(play.events, tick) }
+}
+
+pub fn Player.play(mut p: Player) { p.playing = true }
+
+pub fn Player.stop(mut p: Player) {
+    p.playing = false
+    release_all(mut p)
+}
+
+pub fn Player.seek(mut p: Player, tick: u64) { locate(mut p, tick) }
+
+/// Loops `[start, end)`. A zero-length range turns looping off.
+pub fn Player.set_loop(mut p: Player, start: u64, end: u64) {
+    p.loop_on = end > start
+    p.loop_start = start
+    p.loop_end = end
+}
+
+/// Plays a note right now on a track, outside the timeline: for keys, pads and auditioning.
+pub fn Player.note_on(mut p: Player, track: stem.model.Id, kind: stem.model.TrackKind, pitch: u8, vel: u8) {
+    let rig = rig_for(mut p.rigs, track)
+    let v = vel.to_f32() / 127.0
+    match kind {
+        .Drums => p.rigs[rig].drums.trigger(pitch, v),
+        .Synth => p.rigs[rig].synth.note_on_midi(pitch.to_f32(), v),
+    }
+}
+
+pub fn Player.note_off(mut p: Player, track: stem.model.Id, pitch: u8) {
+    let rig = rig_for(mut p.rigs, track)
+    p.rigs[rig].synth.note_off_midi(pitch.to_f32())
+}
+
+/// Ticks advanced per frame, with `FRAC` fractional bits.
+priv fn step_of(milli_bpm: u32) -> u64 {
+    (milli_bpm.to_u64() * stem.model.PPQ << FRAC) / (60_000 * SAMPLE_RATE)
+}
+
+/// Starts and ends every note due at the current position. Returns the tick of the next
+/// thing that will need attention, or `u64.MAX` if nothing is scheduled.
+priv fn fire(mut p: Player) -> u64 {
+    let tick = p.pos >> FRAC
+    let next: u64 = std.u64.MAX
+    for play in mut p.plays {
+        let i: u64 = 0
+        while i < play.held.len() {
+            if play.held[i].off <= tick {
+                p.rigs[play.rig].synth.note_off_midi(play.held[i].pitch.to_f32())
+                let last = play.held.len() - 1
+                play.held.swap(i, last)
+                play.held.truncate(last)
+            } else {
+                if play.held[i].off < next { next = play.held[i].off }
+                i += 1
+            }
+        }
+        while play.cursor < play.events.len() && play.events[play.cursor].start <= tick {
+            let e = play.events[play.cursor]
+            play.cursor += 1
+            if play.mute { continue }
+            let v = e.vel.to_f32() / 127.0
+            match play.kind {
+                .Drums => p.rigs[play.rig].drums.trigger(e.pitch, v),
+                .Synth => {
+                    p.rigs[play.rig].synth.note_on_midi(e.pitch.to_f32(), v)
+                    if play.held.len() < 64 {
+                        play.held.push(Held { pitch: e.pitch, off: e.start + e.len })
+                        if e.start + e.len < next { next = e.start + e.len }
+                    }
+                }
+            }
+        }
+        if play.cursor < play.events.len() && play.events[play.cursor].start < next {
+            next = play.events[play.cursor].start
+        }
+    }
+    next
+}
+
+/// Renders every instrument for `frames` frames and mixes it into `out` at frame `at`.
+priv fn mix(mut p: Player, mut out: [f32], at: u64, frames: u64) {
+    for r in 0..p.rigs.len() {
+        let gain: f32 = 0.8
+        for play in p.plays {
+            if play.rig == r { gain = play.gain }
+        }
+        for i in 0..frames * 2 { p.scratch[i] = 0.0 }
+        p.rigs[r].synth.render_stereo_add(mut p.scratch.slice_mut(0, frames * 2), frames)
+        for i in 0..frames {
+            let d = p.rigs[r].drums.step()
+            out[(at + i) * 2] = out[(at + i) * 2] + (p.scratch[i * 2] * 0.5 + d) * gain
+            out[(at + i) * 2 + 1] = out[(at + i) * 2 + 1] + (p.scratch[i * 2 + 1] * 0.5 + d) * gain
+        }
+    }
+}
+
+/// Fills `out` with `frames` interleaved stereo frames and advances the transport.
+pub fn Player.render(mut p: Player, mut out: [f32], frames: u64) requires frames <= MAX_BLOCK && out.len() >= frames * 2 {
+    for i in 0..frames * 2 { out[i] = 0.0 }
+    let step = step_of(p.milli_bpm)
+    let done: u64 = 0
+    while done < frames {
+        let n = frames - done
+        if p.playing && step > 0 {
+            if p.loop_on && (p.pos >> FRAC) >= p.loop_end { locate(mut p, p.loop_start) }
+            let next = fire(mut p)
+            if p.loop_on && p.loop_end < next { next = p.loop_end }
+            if next != std.u64.MAX {
+                // Frames until the playhead reaches `next`, rounded up, and at least one.
+                let gap = (next << FRAC) - p.pos
+                let until = (gap + step - 1) / step
+                if until < n { n = std.num.max(until, 1) }
+            }
+            mix(mut p, mut out, done, n)
+            p.pos = p.pos + step * n
+        } else {
+            mix(mut p, mut out, done, n)
+        }
+        done += n
+    }
+    // Soft limit so stacked tracks saturate instead of wrapping.
+    for i in 0..frames * 2 {
+        let x = out[i]
+        out[i] = x / (1.0 + std.f32.abs(x) * 0.5)
+    }
+}

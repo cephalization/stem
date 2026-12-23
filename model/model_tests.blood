@@ -1,0 +1,132 @@
+namespace stem.model
+
+priv fn note(clip: Id, pitch: u8, start: u64) -> NoteRec {
+    NoteRec { clip, pitch, vel: 100, start, len: 240 }
+}
+
+priv fn encode(ops: Vec<Op>) -> buf<u8> {
+    let out = std.buf.new<u8>()
+    for op in ops { op.pack(mut out) }
+    out
+}
+
+priv fn same(a: Project, b: Project) -> bool {
+    let x = encode(a.snapshot())
+    let y = encode(b.snapshot())
+    x.view_of() == y.view_of()
+}
+
+test "a later edit wins whichever order they arrive in" {
+    let id = Id { client: 1, seq: 1 }
+    let clip = Id { client: 1, seq: 2 }
+    let old = Op { stamp: Stamp { time: 1, client: 1 }, body: .Note { id, rec: note(clip, 60, 0) } }
+    let new = Op { stamp: Stamp { time: 2, client: 2 }, body: .Note { id, rec: note(clip, 67, 0) } }
+    let a = Project.new()
+    assert a.apply(old) && a.apply(new)
+    let b = Project.new()
+    assert b.apply(new) && !b.apply(old)
+    assert same(a, b)
+    assert a.notes.get_view(id) is .Some(s) && s.rec.pitch == 67
+}
+
+test "applying an edit twice changes nothing" {
+    let op = Op { stamp: Stamp { time: 5, client: 3 }, body: .Tempo { milli_bpm: 90_000 } }
+    let p = Project.new()
+    assert p.apply(op)
+    assert !p.apply(op)
+    assert p.tempo.rec == 90_000
+}
+
+test "concurrent edits with the same time resolve by client id" {
+    let lo = Op { stamp: Stamp { time: 4, client: 1 }, body: .Tempo { milli_bpm: 100_000 } }
+    let hi = Op { stamp: Stamp { time: 4, client: 2 }, body: .Tempo { milli_bpm: 140_000 } }
+    let a = Project.new()
+    a.apply(lo)
+    a.apply(hi)
+    let b = Project.new()
+    b.apply(hi)
+    b.apply(lo)
+    assert a.tempo.rec == 140_000 && b.tempo.rec == 140_000
+}
+
+test "a replica stamps its edits after everything it has seen" {
+    let a = Replica.new(1)
+    let b = Replica.new(2)
+    let t = a.fresh_id()
+    let first = a.commit(.Track { id: t, rec: TrackRec { name: "Drums", kind: .Drums, order: 0 } })
+    b.receive(first)
+    let rename = b.commit(.Track { id: t, rec: TrackRec { name: "Kit", kind: .Drums, order: 0 } })
+    assert rename.stamp > first.stamp
+    assert a.receive(rename)
+    assert same(a.project, b.project)
+    assert a.project.tracks.get_view(t) is .Some(s) && s.rec.name == "Kit"
+}
+
+test "a snapshot rebuilds the project and survives the wire format" {
+    let r = Replica.new(7)
+    let t = r.fresh_id()
+    r.commit(.Track { id: t, rec: TrackRec { name: "Bass", kind: .Synth, order: 1 } })
+    r.commit(.Mix { id: t, rec: MixRec { gain_milli: 500, mute: true } })
+    let c = r.fresh_id()
+    r.commit(.Clip { id: c, rec: ClipRec { track: t, start: 0, len: 4 * PPQ } })
+    let n = r.fresh_id()
+    r.commit(.Note { id: n, rec: note(c, 36, 480) })
+    r.commit(.Tempo { milli_bpm: 128_000 })
+
+    let bytes = encode(r.project.snapshot())
+    let copy = Project.new()
+    let rd = bind.reader(bytes.view_of())?
+    for _ in 0..5 {
+        let op: Op = bind.Pack.unpack(bytes.view_of(), mut rd)?
+        assert copy.apply(op)
+    }
+    bind.finished(bytes.view_of(), rd)?
+    assert same(r.project, copy)
+    assert copy.mix(t).mute && copy.mix(t).gain_milli == 500
+    assert copy.latest() == 5
+}
+
+priv fn draw_op(mut t: std.Tape) -> Op {
+    let id = Id { client: t.pick(3).to_u32(), seq: t.pick(4).to_u32() }
+    let other = Id { client: t.pick(3).to_u32(), seq: t.pick(4).to_u32() }
+    let stamp = Stamp { time: 1 + t.pick(6), client: t.pick(3).to_u32() }
+    let x = t.pick(200)
+    let gone = t.pick(4) == 0
+    let body = match t.pick(5) {
+        0 => Body.Tempo { milli_bpm: 60_000 + x.to_u32() * 500 },
+        1 => Body.Track { id, rec: TrackRec { name: "t$x", kind: if x % 2 == 0 { .Drums } else { .Synth }, order: x.to_u32(), deleted: gone } },
+        2 => Body.Mix { id, rec: MixRec { gain_milli: x.to_u32() * 5, mute: gone } },
+        3 => Body.Clip { id, rec: ClipRec { track: other, start: x * 10, len: 960, deleted: gone } },
+        _ => Body.Note { id, rec: NoteRec { clip: other, pitch: x.to_u8() % 128, vel: 90, start: x, len: 120, deleted: gone } },
+    }
+    Op { stamp, body }
+}
+
+test "replicas converge on any delivery order, with duplicates" {
+    verify.property(seed: 11, trials: 300) { mut t =>
+        let ops: Vec<Op> = []
+        let n = 1 + t.pick(24)
+        for _ in 0..n { ops.push(draw_op(mut t)) }
+        // Two edits that share a stamp must be the same edit: a real replica never reuses one.
+        let seen: Vec<Stamp> = []
+        let uniq: Vec<Op> = []
+        for op in ops {
+            if !seen.contains(op.stamp) {
+                seen.push(op.stamp)
+                uniq.push(op.clone())
+            }
+        }
+        let a = Project.new()
+        for op in uniq { a.apply(op) }
+        let b = Project.new()
+        let left = uniq.len()
+        let order: Vec<u64> = [i for i in 0..left]
+        while order.len() > 0 {
+            let k = t.pick(order.len())
+            let i = order[k]
+            b.apply(uniq[i])
+            if t.pick(3) == 0 { b.apply(uniq[t.pick(left)]) } else { order.swap(k, order.len() - 1); order.truncate(order.len() - 1) }
+        }
+        same(a, b)
+    }
+}

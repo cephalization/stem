@@ -1,0 +1,104 @@
+namespace stem.net
+
+/// What one socket call did.
+pub enum Step {
+    Moved { n: u64 }
+    Blocked
+    Ended
+    Failed
+}
+
+priv fn step_of(err: std.sys.IoError) -> Step {
+    match err.kind {
+        .WouldBlock => .Blocked,
+        .Other(code) => if code == std.os.EINTR { .Blocked } else { .Failed },
+        _ => .Failed,
+    }
+}
+
+/// One non-blocking socket with the bytes received but not yet decoded, and the bytes queued
+/// but not yet sent. Held by raw descriptor so connections can live in a `Map`.
+pub struct Conn {
+    pub fd: i32
+    pub inbox: std.bytes.Bytes
+    pub outbox: std.bytes.Bytes
+}
+
+pub fn Conn.new(fd: i32) -> Conn {
+    Conn { fd, inbox: std.bytes.Bytes.with_capacity(8192), outbox: std.bytes.Bytes.with_capacity(8192) }
+}
+
+pub fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+priv fn read_some(fd: i32, mut into: std.bytes.Bytes) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let got: Step = try {
+        let n = std.sys.Net.recv_upto(f, mut into, 65536)?
+        if n == 0 { .Ended } else { .Moved(n) }
+    } catch { err => step_of(err) }
+    let _ = std.os.into_raw(move f)
+    got
+}
+
+priv fn write_some(fd: i32, tx: std.bytes.Bytes, from: u64) -> Step needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    let put: Step = try {
+        .Moved(std.sys.Net.send_from(f, tx, from)?)
+    } catch { err => step_of(err) }
+    let _ = std.os.into_raw(move f)
+    put
+}
+
+/// Reads everything the socket has ready into `inbox`. Returns `false` once the peer has
+/// closed or the socket failed.
+pub fn Conn.fill(mut c: Conn) -> bool needs { std.sys.Net } {
+    loop {
+        match read_some(c.fd, mut c.inbox) {
+            .Moved(_) => continue,
+            .Blocked => break true,
+            _ => break false,
+        }
+    }
+}
+
+/// Sends as much of `outbox` as the socket takes now. Returns `false` if the socket failed.
+pub fn Conn.drain(mut c: Conn) -> bool needs { std.sys.Net } {
+    let sent: Option<u64> = loop (at: u64 = 0) {
+        if at == c.outbox.len() { break .Some(at) }
+        match write_some(c.fd, c.outbox, at) {
+            .Moved(n) => continue(at + n),
+            .Blocked => break .Some(at),
+            _ => break .None,
+        }
+    }
+    match sent {
+        .Some(n) => {
+            c.outbox.consume(n)
+            true
+        }
+        .None => false,
+    }
+}
+
+/// Queues one message.
+pub fn Conn.send<T: bind.Pack>(mut c: Conn, msg: T) { stem.wire.put(mut c.outbox, msg) }
+
+/// Connects to `ip:port` (an IPv4 address such as a tailnet `100.x.y.z`) and returns a
+/// non-blocking connection.
+pub fn dial(ip: str, port: u16) -> Conn needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = try { std.sys.Ipv4Addr.parse(ip)? } catch { std.Malformed { .. } => fail std.sys.io(std.sys.IoKind.Invalid, ip) }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(addr, port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    let ok: Option<std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        .None
+    } catch { err => .Some(err) }
+    let raw = std.os.into_raw(move fd)
+    if ok is .Some(err) {
+        close_fd(raw)
+        fail err
+    }
+    Conn.new(raw)
+}

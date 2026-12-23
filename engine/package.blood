@@ -1,0 +1,10 @@
+/// `stem.engine`: turns a project into sound. Pure rendering into caller-owned buffers;
+/// the audio device lives in `stem.audiodev`.
+Package {
+    name: "stem.engine"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+    ]
+}

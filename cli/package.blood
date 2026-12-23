@@ -1,0 +1,11 @@
+/// `stem`: a command-line client, for scripting and for testing a server without the app.
+Package {
+    name: "stem.cli"
+    entry: "stem.cli.main"
+    caps: [.Net, .Env, .Stdio, .Clock, .Random]
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "stem.wire" }
+        Dep { name: "stem.client", caps: [.Net] }
+    ]
+}

@@ -1,0 +1,14 @@
+/// `stem`: the desktop app.
+Package {
+    name: "stem.app"
+    entry: "stem.app.main"
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "stem.engine", caps: [.Fs] }
+        Dep { name: "stem.wire" }
+        Dep { name: "stem.client", caps: [.Net] }
+        Dep { name: "stem.audiodev", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

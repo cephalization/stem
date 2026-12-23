@@ -1,0 +1,102 @@
+#!/bin/sh
+# Publishes what the project looks and sounds like right now to the preview page:
+# test results, screenshots of the app, and the loop rendered to audio.
+#
+# usage: scripts/preview ["what changed"]
+#   STEM_FILE=path.stem   also render that saved project (for example the server's)
+#   PREVIEW_SHOTS=0       skip screenshots (no logged-in screen, or no Screen Recording permission)
+#
+# Output goes to build/preview/, one folder per run, newest first on the index page.
+# scripts/preview-serve puts that page on the tailnet.
+. "$(dirname -- "$0")/lib.sh"
+need_blood
+note=${1:-}
+stamp=$(date +%Y%m%d-%H%M%S)
+run="$ROOT/build/preview/runs/$stamp"
+mkdir -p "$run"
+
+esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+"$ROOT/scripts/check" > "$run/check.txt" 2>&1 && checked=pass || checked=FAIL
+tests=$(tail -n 1 "$run/check.txt")
+"$ROOT/scripts/build" > "$run/build.txt" 2>&1 && built=pass || built=FAIL
+
+audio=""
+render() { # render NAME LABEL [PROJECT]
+    if "$ROOT/build/stem-render" "$run/$1.wav" "${3:-}" 2 2>> "$run/build.txt" </dev/null &&
+       afconvert -f m4af -d aac -b 128000 "$run/$1.wav" "$run/$1.m4a" 2>> "$run/build.txt"; then
+        rm -f "$run/$1.wav"
+        audio="$audio<figure><figcaption>$2</figcaption><audio controls preload=\"none\" src=\"runs/$stamp/$1.m4a\"></audio></figure>"
+    fi
+}
+shots=""
+shot() { # shot NAME LABEL [ENV=VALUE...]: launches the app alone, captures its window, closes it
+    name=$1; label=$2; shift 2
+    env "$@" "$ROOT/build/stem-app" > /dev/null 2>&1 </dev/null &
+    pid=$!
+    sleep 2
+    win=$(perl -e 'alarm 20; exec @ARGV' "$ROOT/build/winid" $pid 2>/dev/null)
+    if [ -n "$win" ] && perl -e 'alarm 15; exec @ARGV' screencapture -x -o -l "$win" "$run/$name.png" 2>/dev/null; then
+        sips -Z 1400 "$run/$name.png" >/dev/null 2>&1
+        shots="$shots<figure><figcaption>$label</figcaption><img loading=\"lazy\" src=\"runs/$stamp/$name.png\" alt=\"$label\"></figure>"
+    fi
+    kill $pid 2>/dev/null
+    wait $pid 2>/dev/null
+}
+if [ "$built" = pass ]; then
+    render starter "Starter loop, twice through"
+    [ -n "${STEM_FILE:-}" ] && [ -f "$STEM_FILE" ] && render project "$(esc "$(basename "$STEM_FILE")"), twice through" "$STEM_FILE"
+    if [ "${PREVIEW_SHOTS:-1}" = 1 ] && [ "$(uname -s)" = Darwin ]; then
+        [ -x "$ROOT/build/winid" ] && [ "$ROOT/build/winid" -nt "$ROOT/scripts/winid.swift" ] || swiftc -O -o "$ROOT/build/winid" "$ROOT/scripts/winid.swift" 2>> "$run/build.txt"
+        shot drums "Drum clip open" STEM_OPEN=0
+        shot synth "Synth clip open" STEM_OPEN=1
+    fi
+fi
+
+rev=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "no commits")
+branch=$(git -C "$ROOT" symbolic-ref --short HEAD 2>/dev/null || echo "-")
+dirty=$([ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && echo " + uncommitted changes" || true)
+cat > "$run/entry.html" <<HTML
+<article>
+<h2>$(esc "${note:-Preview}")</h2>
+<p class="meta">$(date '+%Y-%m-%d %H:%M') · $(esc "$(hostname -s)") · $(esc "$branch") @ $(esc "$rev")$dirty</p>
+<p class="meta"><span class="$checked">tests: $checked</span> · <span class="$built">build: $built</span> · $(esc "$tests") · <a href="runs/$stamp/check.txt">test log</a> · <a href="runs/$stamp/build.txt">build log</a></p>
+$audio
+$shots
+</article>
+HTML
+
+# Keep the newest 40 runs, then rebuild the index from what is left.
+ls -1 "$ROOT/build/preview/runs" | sort -r | tail -n +41 | while read -r old; do rm -rf "$ROOT/build/preview/runs/$old"; done
+{
+cat <<'HTML'
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stem preview</title>
+<style>
+:root { color-scheme: dark; }
+body { margin: 0 auto; max-width: 900px; padding: 16px; background: #141518; color: #e8e6e3; font: 16px/1.45 -apple-system, system-ui, sans-serif; }
+h1 { font-size: 20px; } h2 { font-size: 18px; margin: 0 0 4px; }
+article { border-top: 1px solid #2a2d34; padding: 18px 0; }
+.meta { margin: 2px 0; color: #8a8f98; font-size: 13px; overflow-wrap: anywhere; }
+.pass { color: #7ee787; } .FAIL { color: #ff7b72; font-weight: 600; }
+a { color: #4cc2ff; }
+figure { margin: 14px 0 0; } figcaption { color: #8a8f98; font-size: 13px; margin-bottom: 4px; }
+img { max-width: 100%; height: auto; border-radius: 8px; display: block; }
+audio { width: 100%; }
+</style></head><body>
+<h1>stem preview</h1>
+HTML
+for d in $(ls -1 "$ROOT/build/preview/runs" | sort -r); do cat "$ROOT/build/preview/runs/$d/entry.html" 2>/dev/null; done
+echo "</body></html>"
+} > "$ROOT/build/preview/index.html"
+
+echo "preview $stamp: tests $checked, build $built, $(ls "$run" | grep -c '\.png$') screenshots, $(ls "$run" | grep -c '\.m4a$') audio"
+if [ -f "$ROOT/build/preview/url" ]; then
+    # Restart the file server if a reboot took it down.
+    "$ROOT/scripts/preview-serve" > /dev/null 2>&1
+    echo "see it at $(cat "$ROOT/build/preview/url")"
+else
+    echo "run scripts/preview-serve once to put it on the tailnet"
+fi
+[ "$checked" = pass ] && [ "$built" = pass ]

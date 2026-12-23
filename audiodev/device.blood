@@ -1,0 +1,17 @@
+namespace stem.audiodev
+
+pub shareable extern service Device {
+    /// Opens the default output. `ring_frames` bounds how far ahead audio may be queued,
+    /// and so the latency. Returns 0, or a negative step number on failure.
+    fn start(sample_rate: u32, channels: u32, ring_frames: u32) -> i32 = "stem_audio_start"
+    /// Frames that can be written without overwriting unplayed audio.
+    fn space() -> u64 = "stem_audio_space"
+    /// Queues interleaved samples; returns how many were taken.
+    fn write(samples: [f32]) -> u64 = "stem_audio_write"
+    /// Times the device ran dry since `start`.
+    fn underruns() -> u64 = "stem_audio_underruns"
+    /// Frames the device has played since `start`.
+    fn played() -> u64 = "stem_audio_played"
+    fn sleep_us(us: u32) = "stem_audio_sleep_us"
+    fn stop() = "stem_audio_stop"
+}

@@ -1,0 +1,96 @@
+namespace stem.render
+
+priv const BAR: u64 = 4 * stem.model.PPQ
+
+/// 16-bit stereo WAV bytes for interleaved float samples.
+pub fn wav(samples: Vec<f32>, sample_rate: u64) -> Vec<u8> {
+    let data = samples.len() * 2
+    let out = std.bytes.Bytes.with_capacity(44 + data)
+    out.push_str("RIFF")
+    out.push_u32_le((36 + data).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(2)
+    out.push_u32_le(sample_rate.to_u32())
+    out.push_u32_le((sample_rate * 4).to_u32())
+    out.push_u16_le(4)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(data.to_u32())
+    for x in samples {
+        let v = (std.f32.clamp(x, -1.0, 1.0) * 32767.0).to_i64()
+        out.push_u16_le((if v < 0 { v + 65536 } else { v }).to_u16())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The end of the last live clip, rounded up to a bar; at least one bar.
+pub fn length(p: stem.model.Project) -> u64 {
+    let end: u64 = BAR
+    for c in p.clips.values_view() {
+        if c.rec.deleted { continue }
+        if p.tracks.get_view(c.rec.track) is .Some(t) {
+            if !t.rec.deleted && c.rec.start + c.rec.len > end { end = c.rec.start + c.rec.len }
+        }
+    }
+    (end + BAR - 1) / BAR * BAR
+}
+
+/// Plays the project's loop `passes` times from the top and returns interleaved stereo.
+pub fn render(p: stem.model.Project, passes: u64) -> Vec<f32> {
+    let ticks = length(p) * passes
+    let frames = ticks * 60_000 * stem.engine.SAMPLE_RATE / (p.tempo.rec.to_u64() * stem.model.PPQ)
+    let player = stem.engine.Player.new()
+    player.set_arrangement(stem.engine.arrange(p))
+    player.set_loop(0, length(p))
+    player.play()
+    let out: Vec<f32> = Vec.with_capacity<f32>(frames * 2)
+    let block = Vec.filled<f32>(1024, 0.0)
+    let done: u64 = 0
+    while done < frames {
+        let n = std.num.min(512, frames - done)
+        player.render(mut block, n)
+        for i in 0..n * 2 { out.push(block[i]) }
+        done += n
+    }
+    out
+}
+
+/// `stem-render OUT.wav [PROJECT.stem] [PASSES]`. With no project file, renders the starter loop.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() < 1 {
+        std.sys.Stdio.eprintln("usage: stem-render OUT.wav [PROJECT.stem] [PASSES]")
+        return 2
+    }
+    let passes = if args.len() > 2 { try { std.num.parse_u64(args[2])? } catch { std.Malformed { .. } => 2, std.Overflow {} => 2 } } else { 2 }
+    let project = if args.len() > 1 && !args[1].is_empty() {
+        let bytes = try { std.sys.Fs.read(args[1])? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("stem-render: cannot read ${args[1]}")
+                return 1
+            }
+        }
+        let hub = try { stem.hub.Hub.load(bytes)? } catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("stem-render: ${args[1]} is not a stem project")
+                return 1
+            }
+        }
+        let h = move hub
+        std.mem.replace(mut h.project, stem.model.Project.new())
+    } else {
+        let s = stem.client.Session.solo("render", 0x8000_0001)
+        s.add_starter()
+        std.mem.replace(mut s.replica.project, stem.model.Project.new())
+    }
+    let samples = render(project, std.num.clamp(passes, 1, 64))
+    try { std.sys.Fs.write(args[0], wav(samples, stem.engine.SAMPLE_RATE))? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("stem-render: cannot write ${args[0]}")
+            return 1
+        }
+    }
+    0
+}

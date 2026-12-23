@@ -1,0 +1,54 @@
+namespace stem.app
+
+/// `stem-app [SERVER_IP]`, or `STEM_SERVER=ip`: connect to that server at launch. With
+/// neither, starts alone with a starter loop; connect later from the top bar.
+/// `STEM_NAME` sets the name others see.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, stem.audiodev.Device, std.tasks.PoolTasks } {
+        if stem.audiodev.Device.start(stem.engine.SAMPLE_RATE.to_u32(), 2, 1024) != 0 { return 3 }
+        let name = std.sys.Env.var("STEM_NAME") ?? (std.sys.Env.var("USER") ?? "someone")
+        let rnd = try { std.rand.below(0x7fff_ffff)? } catch { std.os.Errno { .. } => 1 }
+        let args = std.os.args()
+        let server = if args.len() > 0 { args[0].clone() } else { std.sys.Env.var("STEM_SERVER") ?? "" }
+
+        let state = State { session: stem.client.Session.solo(name, 0x8000_0000u32 + rnd.to_u32()), server: server.clone() }
+        if server.is_empty() {
+            state.session.add_starter()
+            state.seeded = true
+            // `STEM_OPEN=n` opens track n's first clip at launch, for screenshots.
+            let rows = tracks(state.session.replica.project)
+            let want = try { std.num.parse_u64(std.sys.Env.var("STEM_OPEN") ?? "0")? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
+            state.selected = clip_at(state.session.replica.project, rows[std.num.min(want, rows.len() - 1)].id, 0)
+        }
+        if !server.is_empty() {
+            state.status = try {
+                state.session.connect(server, stem.wire.PORT)?
+                "connecting to $server…"
+            } catch { std.sys.IoError { .. } => "could not reach $server" }
+        }
+        let first = stem.engine.Player.new()
+        first.set_arrangement(stem.engine.arrange(state.session.replica.project))
+        first.set_loop(0, BAR)
+        let player = std.sync.Mutex.new(move first)
+        let quit = std.sync.Atomic.new(false)
+        let tick = std.sync.Atomic.new(0u64)
+        let code = scope {
+            let t = fork { audio_loop(player, quit, tick) }
+            let r = ui.app.Runner.open<u8, Msg>()
+            // A steady clock pumps the network and moves the playhead whether or not anyone
+            // is touching the window.
+            while r.next(mut state, { _s, mut sh =>
+                sh.window(0u8, "stem", 1180.0, 720.0)
+                sh.every("tick", std.time.millis(33), Msg.Tick)
+            }, { _id, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds, player, tick) }) {}
+            r.close()
+            let code: u8 = 0
+            quit.store(true, .Release)
+            std.tasks.Task.join_ok(move t)
+            code
+        }
+        stem.audiodev.Device.stop()
+        let _ = std.sync.Mutex.into_inner(move player)
+        code
+    }
+}

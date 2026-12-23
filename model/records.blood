@@ -1,0 +1,68 @@
+namespace stem.model
+
+/// Ticks per quarter note. Every position and length in a project is in ticks.
+pub const PPQ: u64 = 960
+
+@derive(Copy, Eq, bind.Pack)
+pub enum TrackKind { Drums, Synth }
+
+/// What a track is. `order` sorts tracks top to bottom; ties fall back to the id.
+@derive(Eq, bind.Pack)
+pub struct TrackRec {
+    pub name: str
+    pub kind: TrackKind
+    pub order: u32
+    pub deleted: bool = false
+}
+
+/// A track's mixer settings, merged separately from `TrackRec` so that one person riding a
+/// fader never undoes another person's rename.
+@derive(Copy, Eq, bind.Pack)
+pub struct MixRec {
+    pub gain_milli: u32 = 800
+    pub mute: bool = false
+}
+
+/// A region on a track's timeline. Notes inside it are positioned relative to `start`.
+@derive(Copy, Eq, bind.Pack)
+pub struct ClipRec {
+    pub track: Id
+    pub start: u64
+    pub len: u64
+    pub deleted: bool = false
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub struct NoteRec {
+    pub clip: Id
+    pub pitch: u8
+    pub vel: u8
+    pub start: u64
+    pub len: u64
+    pub deleted: bool = false
+}
+
+/// One edit. Each body overwrites one slot of the project; deleting is writing a record
+/// with `deleted: true`, so a delete can lose to a later edit and nothing is ever orphaned.
+@derive(Eq, bind.Pack)
+pub enum Body {
+    Tempo { milli_bpm: u32 },
+    Track { id: Id, rec: TrackRec },
+    Mix { id: Id, rec: MixRec },
+    Clip { id: Id, rec: ClipRec },
+    Note { id: Id, rec: NoteRec },
+}
+
+@derive(Eq, bind.Pack)
+pub struct Op { pub stamp: Stamp, pub body: Body }
+
+/// The entity this edit writes, if it writes one.
+pub fn Body.entity(b: Body) -> Option<Id> {
+    match b {
+        Body.Tempo { .. } => .None,
+        Body.Track { id, .. } => .Some(id),
+        Body.Mix { id, .. } => .Some(id),
+        Body.Clip { id, .. } => .Some(id),
+        Body.Note { id, .. } => .Some(id),
+    }
+}

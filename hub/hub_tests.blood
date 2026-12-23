@@ -1,0 +1,85 @@
+namespace stem.hub
+
+priv fn tempo(time: u64, client: u32, bpm: u32) -> stem.model.Op {
+    stem.model.Op { stamp: stem.model.Stamp { time, client }, body: .Tempo { milli_bpm: bpm * 1000 } }
+}
+
+test "a newcomer gets an id, the project, and the people already here" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    assert h.on_message(1, .Hello { name: "tony" }, mut out)
+    assert h.on_message(1, .Ops { ops: [tempo(1, 1, 90)] }, mut out)
+    out.clear()
+
+    assert h.on_message(2, .Hello { name: "sam" }, mut out)
+    assert out.len() == 2
+    assert out[0].conn == 2
+    assert out[0].msg == stem.wire.Down.Welcome { client: 2, ops: [tempo(1, 1, 90)], peers: [stem.wire.Peer { client: 1, name: "tony" }] }
+    assert out[1].conn == 1
+    assert out[1].msg == stem.wire.Down.Joined { peer: stem.wire.Peer { client: 2, name: "sam" } }
+}
+
+test "edits are merged and relayed to everyone else, once" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    h.on_message(1, .Hello { name: "a" }, mut out)
+    h.on_message(2, .Hello { name: "b" }, mut out)
+    h.on_message(3, .Hello { name: "c" }, mut out)
+    out.clear()
+
+    assert h.on_message(2, .Ops { ops: [tempo(5, 2, 140)] }, mut out)
+    assert out.len() == 2 && out[0].conn == 1 && out[1].conn == 3
+    assert out[0].msg == stem.wire.Down.Ops { ops: [tempo(5, 2, 140)] }
+    assert h.project.tempo.rec == 140_000
+
+    // A stale or repeated edit changes nothing and is not relayed.
+    out.clear()
+    assert h.on_message(1, .Ops { ops: [tempo(5, 2, 140), tempo(4, 1, 100)] }, mut out)
+    assert out.len() == 0 && h.project.tempo.rec == 140_000
+}
+
+test "playheads are relayed but not stored, and leaving is announced" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    h.on_message(1, .Hello { name: "a" }, mut out)
+    h.on_message(2, .Hello { name: "b" }, mut out)
+    h.saved()
+    out.clear()
+
+    h.on_message(1, .Here { tick: 960, playing: true }, mut out)
+    assert out.len() == 1 && out[0].conn == 2
+    assert out[0].msg == stem.wire.Down.Here { client: 1, tick: 960, playing: true }
+    assert !h.dirty
+
+    out.clear()
+    h.on_close(1, mut out)
+    assert out.len() == 1 && out[0].msg == stem.wire.Down.Left { client: 1 }
+    assert h.member_count() == 1
+}
+
+test "speaking before hello, or saying hello twice, ends the connection" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    assert !h.on_message(9, .Ops { ops: [] }, mut out)
+    assert h.on_message(9, .Hello { name: "x" }, mut out)
+    assert !h.on_message(9, .Hello { name: "x" }, mut out)
+}
+
+test "a saved project reloads and never reuses a client id" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    h.on_message(1, .Hello { name: "a" }, mut out)
+    h.on_message(1, .Ops { ops: [tempo(2, 1, 77)] }, mut out)
+    assert h.dirty
+    let bytes = h.saved()
+    assert !h.dirty
+
+    let again = Hub.load(bytes)?
+    assert again.project.tempo.rec == 77_000
+    out.clear()
+    again.on_message(4, .Hello { name: "b" }, mut out)
+    assert out[0].msg == stem.wire.Down.Welcome { client: 2, ops: [tempo(2, 1, 77)], peers: [] }
+
+    let bad = try { Hub.load(b"nope")?; false } catch { std.Malformed { .. } => true }
+    assert bad
+}

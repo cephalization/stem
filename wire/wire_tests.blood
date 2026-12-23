@@ -1,0 +1,35 @@
+namespace stem.wire
+
+test "frames round-trip and wait for missing bytes" {
+    let op = stem.model.Op { stamp: stem.model.Stamp { time: 3, client: 2 }, body: .Tempo { milli_bpm: 98_000 } }
+    let out = std.bytes.Bytes.new()
+    put(mut out, Up.Hello { name: "tony" })
+    put(mut out, Up.Ops { ops: [op.clone()] })
+
+    let inbox = std.bytes.Bytes.new()
+    let all = out.view_of()
+    // Deliver one byte at a time: nothing decodes until a frame is whole.
+    let got: Vec<Up> = []
+    for i in 0..all.len() {
+        inbox.push_byte(all[i])
+        if take<Up>(mut inbox)? is .Some(m) { got.push(move m) }
+    }
+    assert got.len() == 2
+    assert got[0] == Up.Hello { name: "tony" }
+    assert got[1] == Up.Ops { ops: [op] }
+    assert inbox.len() == 0
+}
+
+test "an oversized or corrupt frame is refused" {
+    let inbox = std.bytes.Bytes.new()
+    inbox.push_u32_be(0xffff_ffff)
+    let bad = try { take<Up>(mut inbox)?; false } catch { std.Malformed { .. } => true }
+    assert bad
+
+    let junk = std.bytes.Bytes.new()
+    junk.push_u32_be(2)
+    junk.push_byte(250)
+    junk.push_byte(250)
+    let bad2 = try { take<Down>(mut junk)?; false } catch { std.Malformed { .. } => true }
+    assert bad2
+}

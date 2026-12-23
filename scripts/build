@@ -1,0 +1,8 @@
+#!/bin/sh
+# Builds every binary into build/.
+. "$(dirname -- "$0")/lib.sh"
+need_blood
+for pair in app:stem-app server:stem-server cli:stem render:stem-render; do
+    pkg=${pair%%:*}; out=${pair##*:}
+    BLOOD_TAIL=8 blood_run "build-$pkg" build "stem.$pkg.main" -o "build/$out" || { echo "FAILED: build $pkg (build/logs/build-$pkg.log)"; exit 1; }
+done

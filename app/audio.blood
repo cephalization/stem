@@ -1,0 +1,22 @@
+namespace stem.app
+
+priv const BLOCK: u64 = 256
+
+/// Keeps the audio device fed from `player` until `quit` is set. Runs on its own thread.
+/// The lock is held for one block at a time, so the UI thread never waits longer than that
+/// to change what is playing.
+pub fn audio_loop(player: std.sync.Mutex<stem.engine.Player>, quit: std.sync.Atomic<bool>, tick: std.sync.Atomic<u64>) needs { stem.audiodev.Device } {
+    let block = Vec.filled<f32>(BLOCK * 2, 0.0)
+    while !quit.load(.Acquire) {
+        if stem.audiodev.Device.space() < BLOCK {
+            stem.audiodev.Device.sleep_us(1000)
+            continue
+        }
+        let at = player.with { mut p =>
+            p.render(mut block, BLOCK)
+            p.tick()
+        }
+        tick.store(at, .Release)
+        stem.audiodev.Device.write(block)
+    }
+}

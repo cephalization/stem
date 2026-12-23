@@ -1,0 +1,101 @@
+namespace stem.engine
+
+pub const KICK: u8 = 36
+pub const SNARE: u8 = 38
+pub const CLAP: u8 = 39
+pub const HAT: u8 = 42
+pub const OPEN_HAT: u8 = 46
+
+@derive(Copy)
+priv struct Hit { env: f32 = 0.0, aux: f32 = 0.0, phase: f32 = 0.0, age: u32 = 0 }
+
+/// A small synthesized drum machine: kick, snare, clap, closed and open hat. One voice per
+/// sound, fixed state, so triggering and stepping never allocate.
+@derive(Copy)
+pub struct DrumKit {
+    priv kick: Hit = Hit {}
+    priv snare: Hit = Hit {}
+    priv clap: Hit = Hit {}
+    priv hat: Hit = Hit {}
+    priv open: Hit = Hit {}
+    priv rng: u32 = 0x9e37_79b9
+    priv last: f32 = 0.0
+    priv band: f32 = 0.0
+    priv sr: f32 = 48000.0
+}
+
+pub fn DrumKit.new(sr_hz: f32) -> DrumKit { DrumKit { sr: sr_hz } }
+
+pub fn DrumKit.trigger(mut k: DrumKit, pitch: u8, vel: f32) {
+    let h = Hit { env: vel, aux: 1.0 }
+    if pitch == KICK { k.kick = h }
+    else if pitch == SNARE { k.snare = h }
+    else if pitch == CLAP { k.clap = h }
+    else if pitch == HAT { k.hat = h; k.open.env = 0.0 }
+    else if pitch == OPEN_HAT { k.open = h }
+}
+
+pub fn DrumKit.silence(mut k: DrumKit) {
+    k.kick.env = 0.0
+    k.snare.env = 0.0
+    k.clap.env = 0.0
+    k.hat.env = 0.0
+    k.open.env = 0.0
+}
+
+@overflow(wrap)
+priv fn next_noise(mut k: DrumKit) -> f32 {
+    let x = k.rng
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    k.rng = x
+    (x >> 8).to_f32() / 8_388_608.0 - 1.0
+}
+
+/// Per-sample decay factor for an envelope that falls by `e` every `1 / rate` seconds.
+priv fn fall(rate: f32, sr: f32) -> f32 { std.f32.exp(0.0 - rate / sr) }
+
+/// One mono sample.
+pub fn DrumKit.step(mut k: DrumKit) -> f32 {
+    let quiet: f32 = 0.0004
+    let out: f32 = 0.0
+    let n = next_noise(mut k)
+    let bright = n - k.last
+    k.last = n
+    k.band = k.band + 0.35 * (n - k.band)
+    let mid = n - k.band
+
+    if k.kick.env > quiet {
+        let hz = 46.0 + 150.0 * k.kick.aux
+        k.kick.phase = k.kick.phase + std.f32.TAU * hz / k.sr
+        if k.kick.phase > std.f32.TAU { k.kick.phase = k.kick.phase - std.f32.TAU }
+        out = out + std.f32.sin(k.kick.phase) * k.kick.env * 0.95
+        k.kick.aux = k.kick.aux * fall(42.0, k.sr)
+        k.kick.env = k.kick.env * fall(6.5, k.sr)
+    }
+    if k.snare.env > quiet {
+        k.snare.phase = k.snare.phase + std.f32.TAU * 188.0 / k.sr
+        if k.snare.phase > std.f32.TAU { k.snare.phase = k.snare.phase - std.f32.TAU }
+        out = out + (mid * 0.55 + std.f32.sin(k.snare.phase) * 0.45 * k.snare.aux) * k.snare.env
+        k.snare.aux = k.snare.aux * fall(30.0, k.sr)
+        k.snare.env = k.snare.env * fall(17.0, k.sr)
+    }
+    if k.clap.env > quiet {
+        // Three quick bursts, then the tail.
+        let age = k.clap.age
+        let burst: f32 = if age < 1400 && (age % 480) > 300 { 0.25 } else { 1.0 }
+        out = out + mid * k.clap.env * burst * 0.6
+        k.clap.age = age + 1
+        k.clap.env = k.clap.env * fall(if age < 1400 { 4.0 } else { 26.0 }, k.sr)
+    }
+    if k.hat.env > quiet {
+        out = out + bright * k.hat.env * 0.3
+        k.hat.env = k.hat.env * fall(80.0, k.sr)
+    }
+    if k.open.env > quiet {
+        out = out + bright * k.open.env * 0.28
+        k.open.env = k.open.env * fall(9.0, k.sr)
+    }
+    out
+}

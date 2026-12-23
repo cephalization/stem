@@ -1,0 +1,7 @@
+#!/bin/sh
+# Typechecks and tests the whole workspace. This is the bar every change has to clear.
+# usage: scripts/check [TARGET...]   (a package folder or file narrows the test run)
+. "$(dirname -- "$0")/lib.sh"
+need_blood
+blood_run check check || { echo "FAILED: check (build/logs/check.log)"; exit 1; }
+blood_run test test "$@" || { echo "FAILED: test (build/logs/test.log)"; exit 1; }

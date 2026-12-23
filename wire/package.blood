@@ -1,0 +1,7 @@
+/// `stem.wire`: the messages collaborators and the server exchange, and how they are framed
+/// on a byte stream. Pure: no sockets.
+Package {
+    name: "stem.wire"
+    caps: []
+    deps: [Dep { name: "stem.model" }]
+}

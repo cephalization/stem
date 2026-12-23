@@ -1,0 +1,10 @@
+/// `stem.hub`: what a server does with messages, with no sockets or files in it, so the
+/// standalone server and a session hosted from the desktop app share one implementation.
+Package {
+    name: "stem.hub"
+    caps: []
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "stem.wire" }
+    ]
+}

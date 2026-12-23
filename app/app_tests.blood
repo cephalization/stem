@@ -1,0 +1,76 @@
+namespace stem.app
+
+priv fn fresh() -> State {
+    let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
+    s.session.add_starter()
+    s
+}
+
+priv fn send(mut s: State, move msg: Msg, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net } {
+    let cmds = ui.Cmds.new<Msg>()
+    let tick = std.sync.Atomic.new(0u64)
+    update(mut s, move msg, mut cmds, player, tick)
+    let _ = std.sync.Atomic.into_inner(move tick)
+}
+
+test "clicking a step adds a note and clicking it again removes it" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let p = s.session.replica.project
+        let drums = tracks(p)[0].id
+        let .Some(clip) = clip_at(p, drums, 0) else { assert false; return }
+        assert note_at(s.session.replica.project, clip, 39, 3) is .None
+
+        send(mut s, .ToggleStep { clip, pitch: 39, step: 3 }, player)
+        assert note_at(s.session.replica.project, clip, 39, 3) is .Some(_)
+        send(mut s, .ToggleStep { clip, pitch: 39, step: 3 }, player)
+        assert note_at(s.session.replica.project, clip, 39, 3) is .None
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "clicking an empty bar makes a clip there, selects it, and extends the loop" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let bass = tracks(s.session.replica.project)[1].id
+        assert clip_at(s.session.replica.project, bass, 2) is .None
+        send(mut s, .Bar { track: bass, bar: 2 }, player)
+        let made = clip_at(s.session.replica.project, bass, 2)
+        assert made is .Some(_) && s.selected == made
+        // Clicking it again selects the same clip instead of stacking another.
+        send(mut s, .Bar { track: bass, bar: 2 }, player)
+        assert clip_at(s.session.replica.project, bass, 2) == made
+
+        send(mut s, .TogglePlay, player)
+        assert s.playing
+        // Three bars at 120 bpm are 288000 frames: the playhead passes bar 2 and wraps before bar 4.
+        let out = Vec.filled<f32>(2048, 0.0)
+        let furthest: u64 = 0
+        for _ in 0..300 {
+            let at = player.with { mut p =>
+                p.render(mut out, 1024)
+                p.tick()
+            }
+            if at > furthest { furthest = at }
+        }
+        assert furthest > 2 * BAR && furthest <= 3 * BAR
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "deleting a track removes it from view and clears a selection inside it" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(s.session.replica.project)[0].id
+        send(mut s, .Bar { track: drums, bar: 0 }, player)
+        assert s.selected is .Some(_)
+        send(mut s, .DeleteTrack { id: drums }, player)
+        assert tracks(s.session.replica.project).len() == 1 && s.selected is .None
+        send(mut s, .Tempo { up: true }, player)
+        assert s.session.replica.project.tempo.rec == 122_000
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}

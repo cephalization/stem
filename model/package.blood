@@ -1,0 +1,7 @@
+/// `stem.model`: the shared project and the rules that merge edits from every collaborator.
+/// Pure data and logic: no I/O, no clock, no audio.
+Package {
+    name: "stem.model"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

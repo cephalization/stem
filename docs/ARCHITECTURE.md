@@ -1,0 +1,17 @@
+# Architecture
+
+One Blood workspace; each folder is a package.
+
+| Package | What it is |
+|---|---|
+| `model` | The project (tracks, clips, notes, tempo) and the merge rules. Every edit overwrites one slot and carries a Lamport stamp; the highest stamp wins, so replicas agree whatever order edits arrive in. |
+| `engine` | Flattens a project into an arrangement and renders it: transport, loop, drum machine, analog synth. Allocation-free once warm. |
+| `audiodev` | CoreAudio output. A C shim owns the device; its callback reads a lock-free ring that Blood fills. |
+| `wire` | Messages and framing (4-byte length + `bind.Pack`). |
+| `hub` | Server behaviour with no sockets in it: join, merge, relay, save. |
+| `net` | Non-blocking framed TCP connections. |
+| `server` | The hub behind a `kqueue` loop, saving to one file. |
+| `client` | `Session`: one person's replica plus its connection. |
+| `cli` | `stem`, a scripting and test client. |
+| `app` | The desktop app (`ui` package): timeline, step editor, transport, connect. |
+| `render` | `stem-render`: a project to a WAV file with no audio device. |

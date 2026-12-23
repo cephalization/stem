@@ -1,0 +1,6 @@
+/// `stem.net`: non-blocking framed TCP connections, shared by the server and the apps.
+Package {
+    name: "stem.net"
+    caps: [.Net]
+    deps: [Dep { name: "stem.wire" }, Dep { name: "stem.model" }]
+}

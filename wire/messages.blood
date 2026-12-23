@@ -1,0 +1,59 @@
+namespace stem.wire
+
+/// Default TCP port. Reach it over the tailnet; there is no other authentication.
+pub const PORT: u16 = 7836
+
+/// Largest frame either side accepts.
+pub const MAX_FRAME: u64 = 16 * 1024 * 1024
+
+@derive(Eq, bind.Pack)
+pub struct Peer { pub client: u32, pub name: str }
+
+/// Client to server.
+@derive(Eq, bind.Pack)
+pub enum Up {
+    /// First message on a connection.
+    Hello { name: str },
+    /// Edits this client made.
+    Ops { ops: Vec<stem.model.Op> },
+    /// Where this client's own playhead is. Not stored; only relayed.
+    Here { tick: u64, playing: bool },
+}
+
+/// Server to client.
+@derive(Eq, bind.Pack)
+pub enum Down {
+    /// Reply to `Hello`: the id to author edits under, the whole project, and who is here.
+    Welcome { client: u32, ops: Vec<stem.model.Op>, peers: Vec<Peer> },
+    /// Edits from other clients.
+    Ops { ops: Vec<stem.model.Op> },
+    Joined { peer: Peer },
+    Left { client: u32 },
+    Here { client: u32, tick: u64, playing: bool },
+}
+
+/// Appends `msg` to `out` as one frame: a 4-byte big-endian length, then the packed message.
+pub fn put<T: bind.Pack>(mut out: std.bytes.Bytes, msg: T) {
+    let body = std.buf.new<u8>()
+    msg.pack(mut body)
+    out.push_u32_be(body.len().to_u32())
+    out.push_bytes(body.view_of())
+}
+
+/// Takes one whole frame off the front of `inbox`. `.None` means more bytes are needed.
+pub fn take<T: bind.Pack>(mut inbox: std.bytes.Bytes) -> Option<T> fails { std.Malformed } {
+    if inbox.len() < 4 { return .None }
+    let head = inbox.view_range(0, 4)
+    let len = (head[0].to_u64() << 24) | (head[1].to_u64() << 16) | (head[2].to_u64() << 8) | head[3].to_u64()
+    if len > MAX_FRAME { fail std.Malformed { at: 0 } }
+    if inbox.len() < 4 + len { return .None }
+    let msg: T = {
+        let body = inbox.view_range(4, 4 + len)
+        let r = try { bind.reader(body)? } catch { bind.TooLarge { .. } => fail std.Malformed { at: 0 } }
+        let m: T = bind.Pack.unpack(body, mut r)?
+        bind.finished(body, r)?
+        m
+    }
+    inbox.consume(4 + len)
+    .Some(msg)
+}

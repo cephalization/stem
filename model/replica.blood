@@ -1,0 +1,38 @@
+namespace stem.model
+
+/// One participant's copy of a project, plus what it needs to author edits of its own:
+/// its client id, a Lamport clock, and a counter for fresh entity ids.
+pub struct Replica {
+    pub client: u32
+    pub clock: u64
+    pub next_seq: u32
+    pub project: Project
+}
+
+pub fn Replica.new(client: u32) -> Replica {
+    Replica { client, clock: 0, next_seq: 1, project: Project.new() }
+}
+
+pub fn Replica.fresh_id(mut r: Replica) -> Id {
+    let id = Id { client: r.client, seq: r.next_seq }
+    r.next_seq = r.next_seq + 1
+    id
+}
+
+/// Makes a local edit: stamps it later than everything this replica has seen, applies it,
+/// and returns the op to send to the other replicas.
+pub fn Replica.commit(mut r: Replica, move body: Body) -> Op {
+    r.clock = r.clock + 1
+    let op = Op { stamp: Stamp { time: r.clock, client: r.client }, body: move body }
+    r.project.apply(op)
+    op
+}
+
+/// Merges an edit from another replica. Returns whether the project changed.
+pub fn Replica.receive(mut r: Replica, op: Op) -> bool {
+    if op.stamp.time > r.clock { r.clock = op.stamp.time }
+    if op.body.entity() is .Some(id) {
+        if id.client == r.client && id.seq >= r.next_seq { r.next_seq = id.seq + 1 }
+    }
+    r.project.apply(op)
+}

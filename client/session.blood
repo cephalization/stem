@@ -1,0 +1,123 @@
+namespace stem.client
+
+/// Something a `Session.pump` noticed, for the UI to react to.
+@derive(Eq)
+pub enum Event {
+    /// The server accepted us; the project now includes everything it had.
+    Joined,
+    /// Someone else's edits changed the project.
+    Changed,
+    /// The list of people here changed.
+    Peers,
+    /// Another person's playhead moved.
+    Here { client: u32, tick: u64, playing: bool },
+    /// The connection is gone. The project stays editable; nothing is sent until reconnected.
+    Lost,
+}
+
+pub struct Session {
+    pub replica: stem.model.Replica
+    pub peers: Vec<stem.wire.Peer>
+    pub name: str
+    priv conn: Option<stem.net.Conn>
+    priv joined: bool
+}
+
+/// A session with no server. `client` should be random and at least 2^31, so that work
+/// started alone never collides with ids a server hands out when it is shared later.
+pub fn Session.solo(name: str, client: u32) -> Session {
+    Session { replica: stem.model.Replica.new(client), peers: [], name: name.clone(), conn: .None, joined: false }
+}
+
+pub fn Session.is_online(s: Session) -> bool { s.joined }
+
+/// Connects to a server. Whatever this session already holds is merged into the server's
+/// project once it answers, so starting alone and sharing later loses nothing.
+pub fn Session.connect(mut s: Session, ip: str, port: u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    s.disconnect()
+    let c = stem.net.dial(ip, port)?
+    c.send(stem.wire.Up.Hello { name: s.name.clone() })
+    s.conn = .Some(move c)
+}
+
+pub fn Session.disconnect(mut s: Session) needs { std.sys.Net } {
+    if std.mem.take(mut s.conn) is .Some(c) { stem.net.close_fd(c.fd) }
+    s.joined = false
+    s.peers.clear()
+}
+
+/// Makes an edit: applied here at once, and sent if we are connected.
+pub fn Session.edit(mut s: Session, move body: stem.model.Body) {
+    let op = s.replica.commit(move body)
+    send_up(mut s, .Ops { ops: [move op] })
+}
+
+/// Queues a message if we are connected and welcomed; otherwise drops it.
+priv fn send_up(mut s: Session, move msg: stem.wire.Up) {
+    if !s.joined { return }
+    let .Some(c) = std.mem.take(mut s.conn) else { return }
+    c.send(msg)
+    s.conn = .Some(move c)
+}
+
+/// Tells the others where our playhead is.
+pub fn Session.here(mut s: Session, tick: u64, playing: bool) {
+    send_up(mut s, .Here { tick, playing })
+}
+
+priv fn on_down(mut s: Session, mut c: stem.net.Conn, move msg: stem.wire.Down, mut events: Vec<Event>) {
+    match move msg {
+        stem.wire.Down.Welcome { client, ops, peers } => {
+            // What we made before joining, to merge into the server's copy.
+            let mine = s.replica.project.snapshot()
+            for op in ops { s.replica.receive(op) }
+            s.replica.client = client
+            s.replica.next_seq = 1
+            s.peers = move peers
+            s.joined = true
+            if mine.len() > 0 { c.send(stem.wire.Up.Ops { ops: move mine }) }
+            events.push(.Joined)
+        }
+        stem.wire.Down.Ops { ops } => {
+            let changed = false
+            for op in ops { if s.replica.receive(op) { changed = true } }
+            if changed { events.push(.Changed) }
+        }
+        stem.wire.Down.Joined { peer } => {
+            s.peers.push(move peer)
+            events.push(.Peers)
+        }
+        stem.wire.Down.Left { client } => {
+            s.peers.retain { p => p.client != client }
+            events.push(.Peers)
+        }
+        stem.wire.Down.Here { client, tick, playing } => events.push(.Here { client, tick, playing }),
+    }
+}
+
+/// Moves bytes both ways and applies whatever arrived. Call it often; it never blocks.
+pub fn Session.pump(mut s: Session, mut events: Vec<Event>) needs { std.sys.Net } {
+    let .Some(c) = std.mem.take(mut s.conn) else { return }
+    let open = c.fill()
+    let ok = loop {
+        let msg: Option<stem.wire.Down> = try { stem.wire.take<stem.wire.Down>(mut c.inbox)? } catch { std.Malformed { .. } => break false }
+        let .Some(m) = move msg else { break true }
+        on_down(mut s, mut c, move m, mut events)
+    }
+    if open && ok && c.drain() {
+        s.conn = .Some(move c)
+    } else {
+        stem.net.close_fd(c.fd)
+        s.joined = false
+        s.peers.clear()
+        events.push(.Lost)
+    }
+}
+
+/// Whether everything queued has been sent.
+pub fn Session.is_flushed(s: Session) -> bool {
+    match s.conn {
+        .Some(c) => c.outbox.len() == 0,
+        .None => true,
+    }
+}

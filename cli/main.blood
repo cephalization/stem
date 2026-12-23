@@ -1,0 +1,96 @@
+namespace stem.cli
+
+priv fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: stem IP[:PORT] show | starter | tempo BPM | watch")
+}
+
+/// Pumps until `done` says so or `ms` milliseconds pass. Returns whether `done` was reached.
+priv fn pump_until(mut s: stem.client.Session, ms: u64, done: |stem.client.Session| -> bool) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let events: Vec<stem.client.Event> = []
+    for _ in 0..ms / 5 {
+        s.pump(mut events)
+        if events.contains(stem.client.Event.Lost) { return false }
+        if done(s) { return true }
+        std.time.sleep(std.time.millis(5))
+    }
+    false
+}
+
+priv fn show(s: stem.client.Session) needs { std.sys.Stdio } {
+    let p = s.replica.project
+    let live_notes: u64 = 0
+    for n in p.notes.values_view() { if !n.rec.deleted { live_notes += 1 } }
+    let out = "tempo ${p.tempo.rec / 1000} bpm, ${live_notes} notes\n"
+    for op in p.snapshot() {
+        if op.body is .Track { id, rec } {
+            if !rec.deleted { out.push("track ${id.client}.${id.seq} ${rec.name}\n") }
+        }
+    }
+    for peer in s.peers { out.push("here: ${peer.name}\n") }
+    std.sys.Stdio.write_out(out) ?? ()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        usage()
+        return 2
+    }
+    let target = args[0].clone()
+    let ip = target.clone()
+    let port: u64 = stem.wire.PORT.to_u64()
+    if target.split(":").len() == 2 {
+        let parts = target.split(":")
+        ip = parts[0].clone()
+        port = try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
+    }
+    if port == 0 || port > 65535 {
+        usage()
+        return 2
+    }
+    let rnd = try { std.rand.below(0x7fff_ffff)? } catch { std.os.Errno { .. } => 1 }
+    let name = std.sys.Env.var("USER") ?? "someone"
+    let s = stem.client.Session.solo(name, 0x8000_0000u32 + rnd.to_u32())
+    try { s.connect(ip, port.to_u16())? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("stem: could not connect to $ip:$port")
+            return 1
+        }
+    }
+    let joined = pump_until(mut s, 5000) { s => s.is_online() }
+    if !joined {
+        std.sys.Stdio.eprintln("stem: no answer from $ip:$port")
+        return 1
+    }
+    let cmd = args[1].clone()
+    if cmd == "show" {
+        show(s)
+    } else if cmd == "starter" {
+        s.add_starter()
+    } else if cmd == "tempo" && args.len() == 3 {
+        let bpm = try { std.num.parse_u64(args[2])? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
+        if bpm < 20 || bpm > 400 {
+            usage()
+            return 2
+        }
+        s.edit(.Tempo { milli_bpm: bpm.to_u32() * 1000 })
+    } else if cmd == "watch" {
+        // Prints the project every time someone changes it, until the server goes away.
+        show(s)
+        let events: Vec<stem.client.Event> = []
+        while !events.contains(stem.client.Event.Lost) {
+            events.clear()
+            s.pump(mut events)
+            if events.contains(stem.client.Event.Changed) || events.contains(stem.client.Event.Peers) { show(s) }
+            std.time.sleep(std.time.millis(20))
+        }
+        return 0
+    } else {
+        usage()
+        return 2
+    }
+    let sent = pump_until(mut s, 5000) { s => s.is_flushed() }
+    if !sent { return 1 }
+    s.disconnect()
+    0
+}

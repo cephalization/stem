@@ -1,0 +1,21 @@
+namespace stem.render
+
+test "the starter loop renders to the right length and is not silent" {
+    let s = stem.client.Session.solo("t", 0x8000_0001)
+    s.add_starter()
+    let out = render(s.replica.project, 2)
+    // Two passes of one bar at 120 bpm: four seconds of stereo.
+    assert out.len() == 4 * stem.engine.SAMPLE_RATE * 2
+    let peak: f32 = 0.0
+    for x in out { if std.f32.abs(x) > peak { peak = std.f32.abs(x) } }
+    assert peak > 0.2 && peak <= 1.0
+}
+
+test "a wav has a 44-byte header and two bytes per sample" {
+    let bytes = wav([0.0, 1.0, -1.0, 0.5], 48_000)
+    assert bytes.len() == 44 + 8
+    assert bytes[0] == 'R' && bytes[8] == 'W' && bytes[36] == 'd'
+    // Full scale positive, then full scale negative, little-endian.
+    assert bytes[46] == 0xff && bytes[47] == 0x7f
+    assert bytes[48] == 0x01 && bytes[49] == 0x80
+}

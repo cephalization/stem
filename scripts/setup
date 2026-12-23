@@ -1,0 +1,21 @@
+#!/bin/sh
+# Prepares a machine to build stem: installs the pinned Blood toolchain into ~/.blood if it
+# is missing or a different version, checks for Apple's command line tools, and fetches the
+# locked dependencies. Safe to run again.
+set -eu
+. "$(dirname -- "$0")/lib.sh"
+
+have=$(blood --version 2>/dev/null </dev/null | awk 'NR==1 {print $2}' || true)
+if [ "$have" != "$BLOOD_VERSION" ]; then
+    echo "installing blood $BLOOD_VERSION (found '${have:-none}')"
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/stem-setup.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    curl -fsSL --proto '=https' -o "$tmp/install.sh" https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+    sh "$tmp/install.sh" --version "$BLOOD_VERSION"
+fi
+if [ "$(uname -s)" = "Darwin" ] && ! xcode-select -p >/dev/null 2>&1; then
+    echo "error: install Apple's command line tools: xcode-select --install" >&2
+    exit 1
+fi
+blood_run fetch pkg fetch
+echo "ready: blood $BLOOD_VERSION. Add to your shell profile: export PATH=\"\$HOME/.blood/bin:\$PATH\""

@@ -1,0 +1,11 @@
+/// `stem.client`: one person's live copy of a project and its connection to a server.
+/// The apps and the command-line tool are thin layers over `Session`.
+Package {
+    name: "stem.client"
+    caps: [.Net]
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "stem.wire" }
+        Dep { name: "stem.net", caps: [.Net] }
+    ]
+}

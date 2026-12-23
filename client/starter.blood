@@ -1,0 +1,32 @@
+namespace stem.client
+
+priv fn hit(mut s: Session, clip: stem.model.Id, pitch: u8, vel: u8, sixteenth: u64, len: u64) {
+    let id = s.replica.fresh_id()
+    s.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel, start: sixteenth * stem.model.PPQ / 4, len } })
+}
+
+/// Fills an empty project with a drum track and a bass track holding a one-bar idea each,
+/// so a new session starts with something playing instead of a blank timeline.
+pub fn Session.add_starter(mut s: Session) {
+    let bar = 4 * stem.model.PPQ
+    let drums = s.replica.fresh_id()
+    s.edit(.Track { id: drums, rec: stem.model.TrackRec { name: "Drums", kind: .Drums, order: 0 } })
+    let beat = s.replica.fresh_id()
+    s.edit(.Clip { id: beat, rec: stem.model.ClipRec { track: drums, start: 0, len: bar } })
+    for q in 0..4 { hit(mut s, beat, 36, 118, q * 4, 120) }
+    hit(mut s, beat, 38, 105, 4, 120)
+    hit(mut s, beat, 38, 105, 12, 120)
+    for e in 0..8 { hit(mut s, beat, 42, if e % 2 == 0 { 70 } else { 95 }, e * 2, 60) }
+    hit(mut s, beat, 46, 80, 14, 120)
+
+    let bass = s.replica.fresh_id()
+    s.edit(.Track { id: bass, rec: stem.model.TrackRec { name: "Bass", kind: .Synth, order: 1 } })
+    let line = s.replica.fresh_id()
+    s.edit(.Clip { id: line, rec: stem.model.ClipRec { track: bass, start: 0, len: bar } })
+    hit(mut s, line, 33, 110, 0, 300)
+    hit(mut s, line, 33, 90, 3, 200)
+    hit(mut s, line, 45, 100, 6, 200)
+    hit(mut s, line, 36, 105, 8, 300)
+    hit(mut s, line, 38, 100, 11, 200)
+    hit(mut s, line, 43, 95, 14, 200)
+}

@@ -1,0 +1,65 @@
+namespace stem.engine
+
+/// A note at an absolute timeline position, in ticks.
+@derive(Copy, Eq)
+pub struct Event { pub start: u64, pub len: u64, pub pitch: u8, pub vel: u8 }
+
+/// Everything one track plays, sorted by start.
+pub struct Lane {
+    pub track: stem.model.Id
+    pub kind: stem.model.TrackKind
+    pub order: u32
+    pub gain: f32
+    pub mute: bool
+    pub events: Vec<Event>
+}
+
+/// A project flattened for playback: live tracks top to bottom, each with its notes placed
+/// on the timeline and cut to the clip that holds them.
+pub struct Arrangement {
+    pub milli_bpm: u32
+    pub lanes: Vec<Lane>
+    /// Where the last note ends.
+    pub end: u64
+}
+
+pub fn Arrangement.empty() -> Arrangement { Arrangement { milli_bpm: 120_000, lanes: [], end: 0 } }
+
+pub fn arrange(p: stem.model.Project) -> Arrangement {
+    let lanes: Vec<Lane> = []
+    for id in p.tracks.keys_view() {
+        if p.tracks.get_view(id) is .Some(s) {
+            if !s.rec.deleted {
+                let mix = p.mix(id)
+                lanes.push(Lane {
+                    track: id,
+                    kind: s.rec.kind,
+                    order: s.rec.order,
+                    gain: mix.gain_milli.to_f32() / 1000.0,
+                    mute: mix.mute,
+                    events: [],
+                })
+            }
+        }
+    }
+    lanes.sort_by { a, b => if a.order == b.order { a.track.cmp(b.track) } else { a.order.cmp(b.order) } }
+
+    let end: u64 = 0
+    for n in p.notes.values_view() {
+        if n.rec.deleted { continue }
+        let .Some(c) = p.clips.get_view(n.rec.clip) else { continue }
+        if c.rec.deleted || n.rec.start >= c.rec.len { continue }
+        let len = std.num.min(n.rec.len, c.rec.len - n.rec.start)
+        let start = c.rec.start + n.rec.start
+        for lane in mut lanes {
+            if lane.track == c.rec.track {
+                lane.events.push(Event { start, len, pitch: n.rec.pitch, vel: n.rec.vel })
+                if start + len > end { end = start + len }
+            }
+        }
+    }
+    for lane in mut lanes {
+        lane.events.sort_by { a, b => if a.start == b.start { a.pitch.cmp(b.pitch) } else { a.start.cmp(b.start) } }
+    }
+    Arrangement { milli_bpm: p.tempo.rec, lanes: move lanes, end }
+}

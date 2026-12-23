@@ -1,0 +1,105 @@
+namespace stem.model
+
+/// A value plus the stamp of the edit that wrote it.
+pub struct Slot<T> { pub stamp: Stamp, pub rec: T }
+
+/// The merged state of a project. Every slot keeps the value with the highest stamp it has
+/// seen, so replicas that have seen the same edits hold the same project, in whatever order
+/// the edits arrived and however many times each was delivered.
+pub struct Project {
+    pub tempo: Slot<u32>
+    pub tracks: Map<Id, Slot<TrackRec>>
+    pub mixes: Map<Id, Slot<MixRec>>
+    pub clips: Map<Id, Slot<ClipRec>>
+    pub notes: Map<Id, Slot<NoteRec>>
+}
+
+pub fn Project.new() -> Project {
+    Project {
+        tempo: Slot { stamp: Stamp.zero(), rec: 120_000u32 },
+        tracks: Map.new<Id, Slot<TrackRec>>(),
+        mixes: Map.new<Id, Slot<MixRec>>(),
+        clips: Map.new<Id, Slot<ClipRec>>(),
+        notes: Map.new<Id, Slot<NoteRec>>(),
+    }
+}
+
+priv fn wins<T>(m: Map<Id, Slot<T>>, id: Id, stamp: Stamp) -> bool {
+    match m.get_view(id) {
+        .Some(s) => stamp > s.stamp,
+        .None => true,
+    }
+}
+
+/// Merges one edit. Returns whether the project changed.
+pub fn Project.apply(mut p: Project, op: Op) -> bool {
+    let stamp = op.stamp
+    match op.body {
+        Body.Tempo { milli_bpm } => {
+            if !(stamp > p.tempo.stamp) { return false }
+            p.tempo = Slot { stamp, rec: milli_bpm }
+        }
+        Body.Track { id, rec } => {
+            if !wins(p.tracks, id, stamp) { return false }
+            p.tracks.insert(id, Slot { stamp, rec: rec.clone() })
+        }
+        Body.Mix { id, rec } => {
+            if !wins(p.mixes, id, stamp) { return false }
+            p.mixes.insert(id, Slot { stamp, rec })
+        }
+        Body.Clip { id, rec } => {
+            if !wins(p.clips, id, stamp) { return false }
+            p.clips.insert(id, Slot { stamp, rec })
+        }
+        Body.Note { id, rec } => {
+            if !wins(p.notes, id, stamp) { return false }
+            p.notes.insert(id, Slot { stamp, rec })
+        }
+    }
+    true
+}
+
+priv fn sorted_ids<T>(m: Map<Id, Slot<T>>) -> Vec<Id> {
+    let ids: Vec<Id> = [k for k in m.keys_view()]
+    ids.sort()
+    ids
+}
+
+/// The whole project as edits, in a fixed order. Applying them to an empty project rebuilds
+/// this one, so this is both the save format and what a joining collaborator is sent.
+pub fn Project.snapshot(p: Project) -> Vec<Op> {
+    let out: Vec<Op> = []
+    if p.tempo.stamp > Stamp.zero() {
+        out.push(Op { stamp: p.tempo.stamp, body: .Tempo { milli_bpm: p.tempo.rec } })
+    }
+    for id in sorted_ids(p.tracks) {
+        if p.tracks.get_view(id) is .Some(s) { out.push(Op { stamp: s.stamp, body: .Track { id, rec: s.rec.clone() } }) }
+    }
+    for id in sorted_ids(p.mixes) {
+        if p.mixes.get_view(id) is .Some(s) { out.push(Op { stamp: s.stamp, body: .Mix { id, rec: s.rec } }) }
+    }
+    for id in sorted_ids(p.clips) {
+        if p.clips.get_view(id) is .Some(s) { out.push(Op { stamp: s.stamp, body: .Clip { id, rec: s.rec } }) }
+    }
+    for id in sorted_ids(p.notes) {
+        if p.notes.get_view(id) is .Some(s) { out.push(Op { stamp: s.stamp, body: .Note { id, rec: s.rec } }) }
+    }
+    out
+}
+
+/// The highest stamp time anywhere in the project.
+pub fn Project.latest(p: Project) -> u64 {
+    let t = p.tempo.stamp.time
+    for s in p.tracks.values_view() { if s.stamp.time > t { t = s.stamp.time } }
+    for s in p.mixes.values_view() { if s.stamp.time > t { t = s.stamp.time } }
+    for s in p.clips.values_view() { if s.stamp.time > t { t = s.stamp.time } }
+    for s in p.notes.values_view() { if s.stamp.time > t { t = s.stamp.time } }
+    t
+}
+
+pub fn Project.mix(p: Project, track: Id) -> MixRec {
+    match p.mixes.get_view(track) {
+        .Some(s) => s.rec,
+        .None => MixRec {},
+    }
+}

@@ -1,0 +1,12 @@
+/// `stem-server`: keeps one project and relays edits between everyone connected to it.
+Package {
+    name: "stem.server"
+    entry: "stem.server.main"
+    caps: [.Net, .Fs, .Env, .Stdio, .Process]
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "stem.wire" }
+        Dep { name: "stem.hub" }
+        Dep { name: "stem.net", caps: [.Net] }
+    ]
+}
