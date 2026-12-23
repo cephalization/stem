@@ -38,8 +38,20 @@ pub const STRIPE: f32 = 4.0
 /// A fader on the track strip, and the strip's name field.
 pub const FADER_W: f32 = 112.0
 pub const NAME_W: f32 = 124.0
+/// The swing fader in the top bar.
+pub const SWING_W: f32 = 100.0
+/// Corners of a step cell.
+pub const CELL_RADIUS: f32 = 3.0
+/// How solid the softest note is drawn (1 is the hardest): velocity is the fill's strength.
+pub const VEL_FAINT: f32 = 0.3
+/// The marks in the capture strip that show which sixteenths of the last bar hold a note.
+pub const PIP_W: f32 = 3.0
+pub const PIP_GAP: f32 = 2.0
 /// The narrowest window in which a synth track's strip fits on one row.
 pub const STRIP_W: f32 = 1160.0
+/// The narrowest window whose top bar is one row: transport on the left, people and the
+/// connection on the right. Below it they are two rows.
+pub const TOP_W: f32 = 1100.0
 /// The level line under a track's name on the timeline.
 pub const METER_H: f32 = 2.0
 pub const METER_W: f32 = 56.0

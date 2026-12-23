@@ -55,7 +55,8 @@ priv const CAPTURE_MOST: u64 = 2048
 
 priv fn round_step(at: u64) -> u64 { (at + STEP / 2) / STEP * STEP }
 
-pub fn Capture.note_on(mut c: Capture, track: stem.model.Id, kind: stem.model.TrackKind, pitch: u8, key: u32, lin: u64, playhead: Option<u64>) {
+/// `vel` is how hard it was played, 1 to 127: it is what a kept note is written with.
+pub fn Capture.note_on(mut c: Capture, track: stem.model.Id, kind: stem.model.TrackKind, pitch: u8, vel: u8, key: u32, lin: u64, playhead: Option<u64>) {
     let rolling = playhead is .Some(_)
     if !c.going || c.rolling != rolling || (!rolling && lin > c.last + PHRASE_GAP) {
         c.phrase += 1
@@ -64,7 +65,7 @@ pub fn Capture.note_on(mut c: Capture, track: stem.model.Id, kind: stem.model.Tr
         c.origin = lin
     }
     let at = playhead ?? (lin - std.num.min(c.origin, lin))
-    c.played.push(Played { track, kind, pitch, vel: 104, lin, at, key, phrase: c.phrase, rolling })
+    c.played.push(Played { track, kind, pitch, vel, lin, at, key, phrase: c.phrase, rolling })
     c.last = lin
     // Roll: drop what is too old to keep, oldest first.
     let drop: u64 = 0

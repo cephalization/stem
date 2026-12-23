@@ -47,13 +47,40 @@ priv fn my_name() -> str needs { std.sys.Env, std.sys.Process } {
     stem.client.pick_name(given, tailnet, std.sys.Env.var("USER"))
 }
 
+/// Reads every MIDI device until `quit` is set and plays what they send. Runs on its own
+/// thread, so a note sounds within a millisecond or two of the key, whatever the window is
+/// doing. Without MIDI (no MIDI server to talk to), it ends at once and the app goes on.
+priv fn midi_loop(desk: std.sync.Mutex<MidiDesk>, player: std.sync.Mutex<stem.engine.Player>, quit: std.sync.Atomic<bool>, clock: std.sync.Atomic<u64>) needs { stem.mididev.Midi } {
+    if stem.mididev.Midi.start() != 0 { return }
+    let turn: u64 = 0
+    while !quit.load(.Acquire) {
+        loop {
+            let .Some(e) = stem.mididev.next() else { break }
+            let now = clock.load(.Acquire)
+            desk.with { mut d => d.take(e, now, player) }
+        }
+        // Count the devices four times a second. One that has gone never sends its key-ups.
+        if turn % 250 == 0 {
+            let count = stem.mididev.Midi.sources()
+            let now = clock.load(.Acquire)
+            desk.with { mut d =>
+                if count < d.sources { d.all_off(now, player) }
+                d.sources = count
+            }
+        }
+        turn += 1
+        stem.mididev.Midi.sleep_us(1000)
+    }
+    stem.mididev.Midi.stop()
+}
+
 /// `stem-app [SERVER_IP[:PORT]]`, or `STEM_SERVER=ip`: connect to that server at launch. With
 /// neither, opens the project made alone, as it was left: it is saved a moment after every
 /// change to `solo.stem` in `$STEM_HOME` (default `~/Library/Application Support/stem`).
 /// The first time, that is a starter loop. Connect later from the top bar.
 /// `STEM_NAME` sets the name others see; without it, it is this machine's Tailscale name.
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, stem.audiodev.Device, std.tasks.PoolTasks } {
+    provide { std.sys.Host, ui.WindowHost, stem.audiodev.Device, stem.mididev.Midi, std.tasks.PoolTasks } {
         if stem.audiodev.Device.start(stem.engine.SAMPLE_RATE.to_u32(), 2, 1024) != 0 { return 3 }
         let name = my_name()
         let rnd = try { std.rand.below(0x7fff_ffff)? } catch { std.os.Errno { .. } => 1 }
@@ -98,8 +125,11 @@ pub fn main() -> u8 {
         let quit = std.sync.Atomic.new(false)
         let tick = std.sync.Atomic.new(0u64)
         let clock = std.sync.Atomic.new(0u64)
+        let desk = std.sync.Mutex.new(MidiDesk.new())
+        midi_aim(state, desk)
         let code = scope {
             let t = fork { audio_loop(player, quit, tick, clock) }
+            let m = fork { midi_loop(desk, player, quit, clock) }
             let r = ui.app.Runner.open<u8, Msg>()
             r.font(MONO, MONO_FACE)
             // A steady clock pumps the network and moves the playhead whether or not anyone
@@ -108,13 +138,17 @@ pub fn main() -> u8 {
                 sh.window(0u8, "stem", size.0, size.1)
                 sh.every("tick", std.time.millis(33), Msg.Tick)
             }, { _id, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds =>
+                // What MIDI keys have played since the last tick is captured before it.
+                if msg is Msg.Tick { midi_in(mut s, mut cmds, desk, player, tick, clock) }
                 update(mut s, move msg, mut cmds, player, tick, clock)
+                midi_aim(s, desk)
                 autosave(mut s, dir)
             }) {}
             r.close()
             let code: u8 = 0
             quit.store(true, .Release)
             std.tasks.Task.join_ok(move t)
+            std.tasks.Task.join_ok(move m)
             code
         }
         // Whatever changed in the last moment before quitting.
@@ -122,6 +156,7 @@ pub fn main() -> u8 {
         autosave(mut state, dir)
         stem.audiodev.Device.stop()
         let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
         code
     }
 }
