@@ -17,6 +17,7 @@ the scripts log to `build/logs/` and print the tail.
 | Test one package or file | `scripts/check model` |
 | Build all binaries into `build/` | `scripts/build` |
 | Build or run just the desktop app | `blood build` (writes `./stem`) or `blood run`, at the repo root |
+| Run the server so other machines on the tailnet can join | `scripts/serve` (`scripts/serve stop` removes the forward) |
 | Publish screenshots, audio and test results for Tony to review | `scripts/preview "what changed"` |
 | Put the preview page on this machine's tailnet address (once per machine) | `scripts/preview-serve` |
 
@@ -75,6 +76,10 @@ Things that have already cost time here:
 - A peer that sends and closes at once arrives as readable and hung-up in one poll event.
   Read before closing.
 - An `extern service` used from a forked task must be declared `shareable`.
+- On a Mac, a listener bound to the Tailscale address (or to 0.0.0.0 and dialled through it)
+  never gets a connection. Bind to 127.0.0.1 and forward with `tailscale serve --tcp`, which
+  is what `scripts/serve` does. A leftover server bound to the Tailscale address on the same
+  port swallows dials made from the same machine, so stop it before testing locally.
 - New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
 - The repo root is itself a package (the desktop app, sources in `app/`, namespace `stem`),
   listed as `"."` in `workspace.blood`. That is what makes a bare `blood build` work at the
