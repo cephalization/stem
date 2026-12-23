@@ -23,10 +23,18 @@ pub const GAP: f32 = 3.0
 /// The smallest side of anything you press.
 pub const TOUCH: f32 = 44.0
 pub const EDGE: f32 = 16.0
+/// Width of a track's header on the timeline, and of a row's label in the editor.
+pub const HEAD_W: f32 = 180.0
+pub const LABEL_W: f32 = 84.0
+/// The dot that says capture is listening.
+pub const LAMP: f32 = 8.0
 
-/// Font faces: 0 is the system face, 1 is the monospaced face for numbers and note names.
+/// Font faces: 0 is the system face; `MONO` is the monospaced face for numbers and note
+/// names. `ui` keeps slots below 16 for its own faces (1 is the system face at medium
+/// weight) and refuses to register a font there, so ours starts at 16 (`ui.FACE_USER`).
 pub const SANS: u8 = 0
-pub const MONO: u8 = 1
+pub const MONO: u8 = 16
+pub const MONO_FACE: str = "Menlo"
 
 pub fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
 
@@ -51,4 +59,10 @@ pub fn press_style(mut v: ui.View<Msg>, fill: u32, ink: u32) -> ui.StyleId {
         color: .Some(rgb(ink)),
         font: ui.Font.sized(14.0, SANS),
     })
+}
+
+/// A text field: a sunken surface as tall as a button. A field puts its text at the top of
+/// its padding, so the padding is what centres the line, as it is for a button.
+pub fn field_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(SURFACE)), color: .Some(rgb(TEXT)), pad: ui.Insets.xy(10.0, 13.0), font: ui.Font.sized(14.0, SANS) })
 }

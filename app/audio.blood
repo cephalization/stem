@@ -4,8 +4,9 @@ priv const BLOCK: u64 = 256
 
 /// Keeps the audio device fed from `player` until `quit` is set. Runs on its own thread.
 /// The lock is held for one block at a time, so the UI thread never waits longer than that
-/// to change what is playing.
-pub fn audio_loop(player: std.sync.Mutex<stem.engine.Player>, quit: std.sync.Atomic<bool>, tick: std.sync.Atomic<u64>) needs { stem.audiodev.Device } {
+/// to change what is playing. `tick` is kept at the playhead; `clock` counts every frame
+/// rendered, playing or not, and is the app's sense of time.
+pub fn audio_loop(player: std.sync.Mutex<stem.engine.Player>, quit: std.sync.Atomic<bool>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { stem.audiodev.Device } {
     let block = Vec.filled<f32>(BLOCK * 2, 0.0)
     while !quit.load(.Acquire) {
         if stem.audiodev.Device.space() < BLOCK {
@@ -17,6 +18,7 @@ pub fn audio_loop(player: std.sync.Mutex<stem.engine.Player>, quit: std.sync.Ato
             p.tick()
         }
         tick.store(at, .Release)
+        let _ = clock.fetch_add(BLOCK, .Release)
         stem.audiodev.Device.write(block)
     }
 }

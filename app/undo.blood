@@ -1,0 +1,77 @@
+namespace stem
+
+/// One slot of the project, before and after an edit of ours.
+pub struct Change { pub before: stem.model.Body, pub after: stem.model.Body }
+
+/// What we did, newest last, and what we undid. One entry is one action as the player saw
+/// it: a note, a whole captured phrase, a track with its first clip.
+pub struct History {
+    pub done: Vec<Vec<Change>> = []
+    pub undone: Vec<Vec<Change>> = []
+}
+
+priv const HISTORY_MOST: u64 = 200
+
+/// What the project holds now in the slot `like` writes, as an edit that would write it back.
+/// A slot nothing has written yet reads as `like` deleted, so undoing a creation deletes it.
+pub fn slot_now(p: stem.model.Project, like: stem.model.Body) -> stem.model.Body {
+    match like {
+        stem.model.Body.Tempo { .. } => .Tempo { milli_bpm: p.tempo.rec },
+        stem.model.Body.Track { id, rec } => match p.tracks.get_view(id) {
+            .Some(s) => .Track { id, rec: s.rec.clone() },
+            .None => .Track { id, rec: stem.model.TrackRec { deleted: true, ..rec.clone() } },
+        },
+        stem.model.Body.Mix { id, .. } => .Mix { id, rec: p.mix(id) },
+        stem.model.Body.Clip { id, rec } => match p.clips.get_view(id) {
+            .Some(s) => .Clip { id, rec: s.rec },
+            .None => .Clip { id, rec: stem.model.ClipRec { deleted: true, ..rec } },
+        },
+        stem.model.Body.Note { id, rec } => match p.notes.get_view(id) {
+            .Some(s) => .Note { id, rec: s.rec },
+            .None => .Note { id, rec: stem.model.NoteRec { deleted: true, ..rec } },
+        },
+    }
+}
+
+pub fn History.record(mut h: History, move group: Vec<Change>) {
+    if group.len() == 0 { return }
+    h.done.push(move group)
+    h.undone.clear()
+    if h.done.len() > HISTORY_MOST {
+        let keep: Vec<Vec<Change>> = []
+        let all = std.mem.take(mut h.done)
+        let skip = all.len() - HISTORY_MOST
+        let i: u64 = 0
+        for g in move all {
+            if i >= skip { keep.push(move g) }
+            i += 1
+        }
+        h.done = move keep
+    }
+}
+
+/// The edits that take the newest action back. Undo is itself new edits, stamped now, so it
+/// merges like anything else. A slot someone has written since is left alone: their edit is
+/// newer than ours and undoing ours must not erase it.
+pub fn History.undo(mut h: History, p: stem.model.Project) -> Vec<stem.model.Body> {
+    let out: Vec<stem.model.Body> = []
+    let group = try { h.done.pop()? } catch { std.NotFound {} => return out }
+    let i = group.len()
+    while i > 0 {
+        i -= 1
+        if slot_now(p, group[i].after) == group[i].after { out.push(group[i].before.clone()) }
+    }
+    h.undone.push(move group)
+    out
+}
+
+/// The edits that put the last undone action back.
+pub fn History.redo(mut h: History, p: stem.model.Project) -> Vec<stem.model.Body> {
+    let out: Vec<stem.model.Body> = []
+    let group = try { h.undone.pop()? } catch { std.NotFound {} => return out }
+    for c in group {
+        if slot_now(p, c.before) == c.before { out.push(c.after.clone()) }
+    }
+    h.done.push(move group)
+    out
+}

@@ -52,6 +52,15 @@ pub fn Session.edit(mut s: Session, move body: stem.model.Body) {
     send_up(mut s, .Ops { ops: [move op] })
 }
 
+/// Makes several edits as one message, so the others get all of them or none: a captured
+/// phrase, or an undo that touches many notes.
+pub fn Session.edit_all(mut s: Session, move bodies: Vec<stem.model.Body>) {
+    if bodies.len() == 0 { return }
+    let ops: Vec<stem.model.Op> = []
+    for body in move bodies { ops.push(s.replica.commit(move body)) }
+    send_up(mut s, .Ops { ops: move ops })
+}
+
 /// Queues a message if we are connected and welcomed; otherwise drops it.
 priv fn send_up(mut s: Session, move msg: stem.wire.Up) {
     if !s.joined { return }
