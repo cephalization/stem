@@ -38,7 +38,7 @@ test "edits are merged and relayed to everyone else, once" {
     assert out.len() == 0 && h.project.tempo.rec == 140_000
 }
 
-test "playheads are relayed but not stored, and leaving is announced" {
+test "playheads and selections are relayed but not stored, and leaving is announced" {
     let h = Hub.new()
     let out: Vec<Out> = []
     h.on_message(1, .Hello { name: "a" }, mut out)
@@ -46,10 +46,21 @@ test "playheads are relayed but not stored, and leaving is announced" {
     h.saved()
     out.clear()
 
-    h.on_message(1, .Here { tick: 960, playing: true }, mut out)
+    h.on_message(1, .Here { at: stem.wire.Presence { tick: 960, playing: true } }, mut out)
     assert out.len() == 1 && out[0].conn == 2
-    assert out[0].msg == stem.wire.Down.Here { client: 1, tick: 960, playing: true }
+    assert out[0].msg == stem.wire.Down.Here { client: 1, at: stem.wire.Presence { tick: 960, playing: true } }
     assert !h.dirty
+
+    // The selection goes to everyone else exactly as sent, and is not kept either.
+    out.clear()
+    let clip = stem.model.Id { client: 2, seq: 9 }
+    let track = stem.model.Id { client: 1, seq: 1 }
+    let at = stem.wire.Presence { tick: 0, playing: false, clip: .Some(clip), track: .Some(track) }
+    h.on_message(2, .Here { at }, mut out)
+    assert out.len() == 1 && out[0].conn == 1
+    assert out[0].msg == stem.wire.Down.Here { client: 2, at }
+    assert !h.dirty
+    assert !h.on_message(7, .Here { at }, mut out)
 
     out.clear()
     h.on_close(1, mut out)

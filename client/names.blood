@@ -1,0 +1,66 @@
+namespace stem.client
+
+/// The longest name sent to the others, in bytes.
+priv const NAME_MOST: u64 = 24
+
+/// This machine's name on the tailnet, from the text `tailscale status --json` prints:
+/// `Self.HostName`, or failing that the display name of the login that owns the machine.
+/// Nothing else in that text is read, and nothing but the name leaves this function.
+pub fn tailnet_name(json: str) -> Option<str> {
+    let bytes: [u8] = json
+    try {
+        let me = std.json.Cursor.new(bytes).field("Self")?
+        let host = (me.opt_str("HostName")? ?? "").trim()
+        if !host.is_empty() { return .Some(host) }
+        let .Some(user) = me.opt_u64("UserID")? else { return .None }
+        let .Some(users) = std.json.Cursor.new(bytes).opt_field("User")? else { return .None }
+        let .Some(login) = users.opt_field("$user")? else { return .None }
+        let shown = (login.opt_str("DisplayName")? ?? "").trim()
+        if shown.is_empty() { .None } else { .Some(shown) }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Cuts a name to `NAME_MOST` bytes without splitting a character.
+priv fn short(name: str) -> str {
+    let b: [u8] = name
+    if b.len() <= NAME_MOST { return name.clone() }
+    let end = NAME_MOST
+    // Bytes 0x80 to 0xbf continue a character begun earlier.
+    while end > 0 && b[end] >= 128 && b[end] < 192 { end -= 1 }
+    try { std.Vec.to_str([x for x in b[0..end]])? } catch { std.Malformed { .. } => "someone" }
+}
+
+/// The name the others see: the one asked for (`STEM_NAME`), else the tailnet's name for
+/// this machine, else the login name here, else "someone".
+pub fn pick_name(given: Option<str>, tailnet: Option<str>, user: Option<str>) -> str {
+    if usable(given) is .Some(n) { return n }
+    if usable(tailnet) is .Some(n) { return n }
+    usable(user) ?? "someone"
+}
+
+priv fn usable(choice: Option<str>) -> Option<str> {
+    let .Some(name) = choice else { return .None }
+    let n = name.trim()
+    if n.is_empty() { .None } else { .Some(short(n)) }
+}
+
+test "the name comes from the tailnet's machine name, then its login, and nothing else is read" {
+    let status = "{\"Version\":\"1.80\",\"TailscaleIPs\":[\"100.64.0.1\"],\"Self\":{\"ID\":\"n1\",\"HostName\":\"saria\",\"DNSName\":\"saria.tail1234.ts.net.\",\"UserID\":42},\"User\":{\"42\":{\"ID\":42,\"LoginName\":\"tony@example.com\",\"DisplayName\":\"Tony P\"}}}"
+    assert tailnet_name(status) == .Some("saria")
+    let unnamed = "{\"Self\":{\"HostName\":\"\",\"UserID\":42},\"User\":{\"7\":{\"DisplayName\":\"Sam\"},\"42\":{\"LoginName\":\"tony@example.com\",\"DisplayName\":\"Tony P\"}}}"
+    assert tailnet_name(unnamed) == .Some("Tony P")
+    assert tailnet_name("{\"Self\":{\"UserID\":9},\"User\":{}}") is .None
+    assert tailnet_name("{\"BackendState\":\"Stopped\"}") is .None
+    assert tailnet_name("not json") is .None
+    assert tailnet_name("") is .None
+}
+
+test "STEM_NAME wins, then the tailnet, then the login; long names are cut" {
+    assert pick_name(.Some("tp"), .Some("saria"), .Some("tony")) == "tp"
+    assert pick_name(.None, .Some("saria"), .Some("tony")) == "saria"
+    assert pick_name(.Some("  "), .None, .Some("tony")) == "tony"
+    assert pick_name(.None, .None, .None) == "someone"
+    assert pick_name(.None, .Some("Tonys-MacBook-Pro-16-inch-2026"), .None) == "Tonys-MacBook-Pro-16-inc"
+    // A cut never lands inside a character.
+    assert pick_name(.Some("aaaaaaaaaaaaaaaaaaaaaaaé"), .None, .None) == "aaaaaaaaaaaaaaaaaaaaaaa"
+}

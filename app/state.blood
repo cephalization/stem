@@ -2,11 +2,15 @@ namespace stem
 
 pub const BAR: u64 = 4 * stem.model.PPQ
 pub const STEP: u64 = stem.model.PPQ / 4
-/// Bars shown on the timeline.
-pub const BARS: u64 = 8
+/// The most bars a timeline holds. It shows 8, 12 or all 16 of them: see `shown_bars`.
+pub const BARS: u64 = 16
 
 @derive(Copy, Eq)
 pub enum Dir { Left, Right, Up, Down }
+
+/// A fader on a track's strip.
+@derive(Copy, Eq)
+pub enum Knob { Gain, Pan, Reverb, Delay }
 
 @derive(Eq)
 pub enum Msg {
@@ -16,6 +20,19 @@ pub enum Msg {
     AddTrack { kind: stem.model.TrackKind },
     DeleteTrack { id: stem.model.Id },
     ToggleMute { id: stem.model.Id },
+    /// Hear only the soloed tracks. Solo is yours alone: it is not shared and not saved.
+    ToggleSolo { id: stem.model.Id },
+    /// A fader moved to `value` (in the mix record's own units). `done` is false while it is
+    /// being dragged and true when it is let go: one drag is one undo step.
+    Knob { track: stem.model.Id, knob: Knob, value: i32, done: bool },
+    /// Picks a synth track's sound: an index into `stem.model.PATCH_NAMES`.
+    SetPatch { track: stem.model.Id, patch: u8 },
+    /// The name field of a track's strip changed. The name is written when typing stops,
+    /// on Enter, or at the next press of anything else.
+    NameText { track: stem.model.Id, text: str },
+    NameDone,
+    /// Locks our transport to this person's, or lets go if it already is.
+    Follow { client: u32 },
     /// Makes this the track the keys play and capture keeps to.
     SelectTrack { id: stem.model.Id },
     /// Selects the clip at this bar of the track, creating it if the bar is empty.
@@ -40,9 +57,27 @@ pub enum Msg {
     Connect,
 }
 
-/// Another person's playhead, as last heard.
+/// Another person's playhead and selection, as last heard.
 @derive(Copy)
-pub struct Other { pub client: u32, pub tick: u64, pub playing: bool }
+pub struct Other {
+    pub client: u32
+    pub tick: u64
+    pub playing: bool
+    pub clip: Option<stem.model.Id> = .None
+    pub track: Option<stem.model.Id> = .None
+}
+
+/// A cell someone else just changed: it is outlined in their colour until frame `until`.
+@derive(Copy, Eq)
+pub struct Glow { pub client: u32, pub clip: stem.model.Id, pub pitch: u8, pub step: u64, pub until: u64 }
+
+/// A fader in the middle of a drag: the mix as it was before, what the drag has reached,
+/// and when that was last written to the project.
+@derive(Copy)
+pub struct KnobDrag { pub track: stem.model.Id, pub before: stem.model.MixRec, pub now: stem.model.MixRec, pub sent_at: u64, pub unsent: bool }
+
+/// A track name being typed, not yet written to the project.
+pub struct Rename { pub track: stem.model.Id, pub text: str, pub at: u64 }
 
 /// A key that is down and what it is sounding.
 @derive(Copy)
@@ -66,6 +101,15 @@ pub struct State {
     pub held: Vec<HeldKey> = []
     pub capture: Capture = Capture {}
     pub history: History = History {}
+    /// Tracks soloed here. Local only.
+    pub solo: Vec<stem.model.Id> = []
+    /// The person whose transport ours is locked to.
+    pub follow: Option<u32> = .None
+    pub glows: Vec<Glow> = []
+    pub drag: Option<KnobDrag> = .None
+    pub rename: Option<Rename> = .None
+    /// A track to open as soon as a server has sent its project (`STEM_OPEN`, for screenshots).
+    pub open_at_join: Option<u64> = .None
     /// Edits made by the message being handled; they become one undo step.
     priv pending: Vec<Change> = []
     /// Ticks at the project tempo since launch, in millionths, on a clock that never stops,
@@ -93,16 +137,35 @@ priv const LAG_FRAMES: u64 = 1024
 priv const HOLD_MOST_FRAMES: u64 = 8 * stem.engine.SAMPLE_RATE
 /// Frames (of the 33 ms tick) between a change and the write that saves it.
 priv const SAVE_AFTER: u64 = 30
+/// Frames a cell stays outlined after someone else changes it: about a second and a half.
+pub const GLOW_FRAMES: u64 = 45
+priv const GLOWS_MOST: u64 = 96
+/// A dragged fader writes to the project (and so to the network) at most once in this many
+/// frames: about ten times a second.
+pub const KNOB_EVERY: u64 = 3
+/// Frames after the last keystroke before a typed track name is written.
+pub const NAME_AFTER: u64 = 45
+/// How far, in ticks, our playhead may sit from the one we follow before we jump to it.
+pub const FOLLOW_SLACK: u64 = stem.model.PPQ / 4
 
 /// A live track, for drawing.
-pub struct TrackRow { pub id: stem.model.Id, pub name: str, pub kind: stem.model.TrackKind, pub order: u32, pub mute: bool }
+pub struct TrackRow {
+    pub id: stem.model.Id
+    pub name: str
+    pub kind: stem.model.TrackKind
+    pub order: u32
+    pub mute: bool
+    pub patch: u8 = 0
+    pub mix: stem.model.MixRec = stem.model.MixRec {}
+}
 
 pub fn tracks(p: stem.model.Project) -> Vec<TrackRow> {
     let rows: Vec<TrackRow> = []
     for id in p.tracks.keys_view() {
         if p.tracks.get_view(id) is .Some(s) {
             if !s.rec.deleted {
-                rows.push(TrackRow { id, name: s.rec.name.clone(), kind: s.rec.kind, order: s.rec.order, mute: p.mix(id).mute })
+                let mix = p.mix(id)
+                rows.push(TrackRow { id, name: s.rec.name.clone(), kind: s.rec.kind, order: s.rec.order, mute: mix.mute, patch: s.rec.patch, mix })
             }
         }
     }
@@ -149,9 +212,26 @@ priv fn loop_bars(p: stem.model.Project) -> u64 {
     (end + BAR - 1) / BAR
 }
 
-/// Hands the engine the project as it now stands.
+/// Bars the timeline shows: eight, and four more each time the last bar shown is taken.
+pub fn shown_bars(p: stem.model.Project) -> u64 {
+    let used = loop_bars(p)
+    if used < 8 { 8 } else { std.num.min(BARS, (used / 4 + 1) * 4) }
+}
+
+/// Whether a solo somewhere else is keeping this track quiet.
+pub fn solo_silences(s: State, track: stem.model.Id) -> bool {
+    let any = false
+    for id in s.solo {
+        if id == track { return false }
+        if s.session.replica.project.tracks.get_view(id) is .Some(t) { if !t.rec.deleted { any = true } }
+    }
+    any
+}
+
+/// Hands the engine the project as it now stands, less whatever a solo of ours silences.
 pub fn resync(s: State, player: std.sync.Mutex<stem.engine.Player>) {
     let a = stem.engine.arrange(s.session.replica.project)
+    for lane in mut a.lanes { if solo_silences(s, lane.track) { lane.mute = true } }
     let bars = loop_bars(s.session.replica.project)
     player.with { mut p =>
         p.set_arrangement(a)
@@ -495,11 +575,236 @@ priv fn arrow(mut s: State, dir: Dir) {
     }
 }
 
+priv fn clamp_i32(v: i32, low: i32, high: i32) -> i32 { if v < low { low } else if v > high { high } else { v } }
+
+/// What a fader reads, in the mix record's own units.
+pub fn knob_value(mix: stem.model.MixRec, knob: Knob) -> i32 {
+    match knob {
+        .Gain => mix.gain_milli.to_i32(),
+        .Pan => mix.pan_milli,
+        .Reverb => mix.reverb_milli.to_i32(),
+        .Delay => mix.delay_milli.to_i32(),
+    }
+}
+
+/// The lowest and highest a fader goes.
+pub fn knob_range(knob: Knob) -> (i32, i32) {
+    match knob {
+        .Pan => (-1000, 1000),
+        _ => (0, 1000),
+    }
+}
+
+/// `mix` with one fader moved; every other field is carried.
+pub fn with_knob(mix: stem.model.MixRec, knob: Knob, value: i32) -> stem.model.MixRec {
+    let (low, high) = knob_range(knob)
+    let v = clamp_i32(value, low, high)
+    match knob {
+        .Gain => stem.model.MixRec { gain_milli: v.to_u32(), ..mix },
+        .Pan => stem.model.MixRec { pan_milli: v, ..mix },
+        .Reverb => stem.model.MixRec { reverb_milli: v.to_u32(), ..mix },
+        .Delay => stem.model.MixRec { delay_milli: v.to_u32(), ..mix },
+    }
+}
+
+/// Writes where a dragged fader has got to. Not an undo step: the whole drag is one.
+priv fn send_drag(mut s: State, d: KnobDrag, player: std.sync.Mutex<stem.engine.Player>) -> KnobDrag {
+    s.session.edit(.Mix { id: d.track, rec: d.now })
+    touch(mut s)
+    resync(s, player)
+    KnobDrag { sent_at: s.frames, unsent: false, ..d }
+}
+
+/// Ends a fader drag. Everything it changed becomes one undo step.
+priv fn end_drag(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
+    let .Some(held) = s.drag else { return }
+    s.drag = .None
+    let d = if held.unsent { send_drag(mut s, held, player) } else { held }
+    if d.now != d.before {
+        s.pending.push(Change { before: .Mix { id: d.track, rec: d.before }, after: .Mix { id: d.track, rec: d.now } })
+    }
+}
+
+priv fn knob(mut s: State, track: stem.model.Id, k: Knob, value: i32, done: bool, player: std.sync.Mutex<stem.engine.Player>) {
+    if s.drag is .Some(old) { if old.track != track { end_drag(mut s, player) } }
+    if s.session.replica.project.tracks.get_view(track) is .None { return }
+    // From the mix as it stands, so anything someone else changed meanwhile is carried.
+    let mix = s.session.replica.project.mix(track)
+    let was = match s.drag {
+        .Some(d) => d,
+        .None => KnobDrag { track, before: mix, now: mix, sent_at: 0, unsent: false },
+    }
+    let next = with_knob(mix, k, value)
+    let d = if next != was.now { KnobDrag { now: next, unsent: true, ..was } } else { was }
+    let due = done || s.frames >= d.sent_at + KNOB_EVERY
+    s.drag = .Some(if d.unsent && due { send_drag(mut s, d, player) } else { d })
+    if done { end_drag(mut s, player) }
+}
+
+/// Writes a typed track name to the project, if it is a name and is new.
+priv fn end_rename(mut s: State) {
+    let .Some(r) = std.mem.take(mut s.rename) else { return }
+    let name = r.text.trim()
+    if name.is_empty() { return }
+    let next: Option<stem.model.TrackRec> = match s.session.replica.project.tracks.get_view(r.track) {
+        .Some(t) => if t.rec.deleted || t.rec.name == name { .None } else { .Some(stem.model.TrackRec { name: name.clone(), ..t.rec.clone() }) },
+        .None => .None,
+    }
+    if move next is .Some(rec) { edit(mut s, .Track { id: r.track, rec: move rec }) }
+}
+
+/// The sound a new synth track gets: the first of these that no synth track is using yet.
+priv const NEW_PATCHES: [u8; 5] = [stem.model.PATCH_KEYS, stem.model.PATCH_BASS, stem.model.PATCH_PAD, stem.model.PATCH_LEAD, stem.model.PATCH_PLUCK]
+
+pub fn next_patch(p: stem.model.Project) -> u8 {
+    for want in NEW_PATCHES {
+        let used = false
+        for t in p.tracks.values_view() {
+            if !t.rec.deleted && t.rec.kind is .Synth && t.rec.patch == want { used = true }
+        }
+        if !used { return want }
+    }
+    NEW_PATCHES[0]
+}
+
+priv fn patch_name(patch: u8) -> str {
+    let i = patch.to_u64()
+    if i < stem.model.PATCH_NAMES.len() { stem.model.PATCH_NAMES[i] } else { stem.model.PATCH_NAMES[0] }
+}
+
+priv fn set_patch(mut s: State, track: stem.model.Id, patch: u8, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>) {
+    let next: Option<stem.model.TrackRec> = match s.session.replica.project.tracks.get_view(track) {
+        .Some(t) => if t.rec.deleted || !(t.rec.kind is .Synth) || t.rec.patch == patch { .None } else {
+            // A track still called after its sound follows the sound; a name someone chose stays.
+            let name = if t.rec.name == patch_name(t.rec.patch) { patch_name(patch) } else { t.rec.name.clone() }
+            .Some(stem.model.TrackRec { patch, name, ..t.rec.clone() })
+        },
+        .None => .None,
+    }
+    let .Some(rec) = move next else { return }
+    edit(mut s, .Track { id: track, rec: move rec })
+    resync(s, player)
+    // With nothing playing, sound a note so the new patch is heard at once.
+    if !s.playing {
+        let pitch: u8 = if patch == stem.model.PATCH_BASS { 45 } else { 57 }
+        player.with { mut p => p.note_on(track, .Synth, pitch, 104) }
+        cmds.after(std.time.millis(260), Msg.NoteOff { track, pitch })
+    }
+}
+
+/// Brings our transport to where the person we follow is: playing or stopped as they are,
+/// and at their position if ours has drifted more than `FOLLOW_SLACK` from it.
+priv fn follow_now(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
+    let .Some(who) = s.follow else { return }
+    let .Some(i) = s.others.find_index { o => o.client == who } else { return }
+    let o = s.others[i]
+    if o.playing != s.playing {
+        s.playing = o.playing
+        let on = o.playing
+        player.with { mut p => if on { p.play() } else { p.stop() } }
+        s.capture.break_phrase()
+    }
+    let span = loop_bars(s.session.replica.project) * BAR
+    let want = o.tick % span
+    let mine = player.with { mut p => p.tick() }
+    let apart = if mine > want { mine - want } else { want - mine }
+    // The loop wraps: the end of the last bar is next to the start of the first.
+    let around = if apart < span && apart > span / 2 { span - apart } else { apart }
+    let slack: u64 = if s.playing { FOLLOW_SLACK } else { 0 }
+    if around > slack {
+        player.with { mut p => p.seek(want) }
+        s.tick = want
+    }
+}
+
+/// Selects the `n`th track (or the last, if there are fewer) and opens its first clip.
+pub fn open_track(mut s: State, n: u64) {
+    let rows = tracks(s.session.replica.project)
+    if rows.len() == 0 { return }
+    let row = rows[std.num.min(n, rows.len() - 1)].id
+    s.armed = .Some(row)
+    s.selected = nearest_clip(s.session.replica.project, row, 0)
+}
+
+/// Takes in one thing the session noticed. Returns whether the project changed.
+pub fn on_event(mut s: State, e: stem.client.Event, player: std.sync.Mutex<stem.engine.Player>) -> bool {
+    match e {
+        stem.client.Event.Joined => {
+            s.status = "connected to ${s.dialled}"
+            s.home_of = s.dialled.clone()
+            s.synced = true
+            if tracks(s.session.replica.project).len() == 0 && !s.seeded {
+                s.session.add_demo()
+                s.seeded = true
+            }
+            if s.open_at_join is .Some(n) {
+                s.open_at_join = .None
+                open_track(mut s, n)
+            }
+            true
+        }
+        stem.client.Event.Changed => true,
+        stem.client.Event.Peers => {
+            let here: Vec<Other> = []
+            for o in s.others {
+                for p in s.session.peers { if p.client == o.client { here.push(o) } }
+            }
+            s.others = move here
+            if s.follow is .Some(who) {
+                if (s.session.peers.find_index { p => p.client == who }) is .None { s.follow = .None }
+            }
+            false
+        }
+        stem.client.Event.Here { client, at } => {
+            let now = Other { client, tick: at.tick, playing: at.playing, clip: at.clip, track: at.track }
+            let known = false
+            for o in mut s.others {
+                if o.client == client {
+                    o.tick = now.tick
+                    o.playing = now.playing
+                    o.clip = now.clip
+                    o.track = now.track
+                    known = true
+                }
+            }
+            if !known { s.others.push(now) }
+            if s.follow is .Some(who) { if who == client { follow_now(mut s, player) } }
+            false
+        }
+        stem.client.Event.Note { by, clip, pitch, start } => {
+            if by != s.session.replica.client {
+                let glow = Glow { client: by, clip, pitch, step: start / STEP, until: s.frames + GLOW_FRAMES }
+                // The newest change to a cell is the one that shows.
+                s.glows.retain { g => !(g.clip == clip && g.pitch == pitch && g.step == glow.step) }
+                if s.glows.len() >= GLOWS_MOST { let _ = s.glows.try_remove(0) }
+                s.glows.push(glow)
+            }
+            false
+        }
+        stem.client.Event.Lost => {
+            s.status = "connection lost; working alone"
+            s.others.clear()
+            s.follow = .None
+            false
+        }
+    }
+}
+
+/// The outline a cell is wearing: who changed it, and how much of the glow is left (1 to 0).
+pub fn glow_at(s: State, clip: stem.model.Id, pitch: u8, step: u64) -> Option<(u32, f32)> {
+    for g in s.glows {
+        if g.clip == clip && g.pitch == pitch && g.step == step && g.until > s.frames {
+            return .Some((g.client, (g.until - s.frames).to_f32() / GLOW_FRAMES.to_f32()))
+        }
+    }
+    .None
+}
+
 /// Whether handling `msg` should hand the keyboard back to the instrument keys. Pressing a
-/// button moves keyboard focus to it; typing in the server field must stay in the field.
+/// button moves keyboard focus to it; typing in a text field must stay in the field.
 priv fn returns_keys(msg: Msg) -> bool {
     match msg {
-        Msg.Tick | Msg.ServerText { .. } | Msg.KeyDown { .. } | Msg.KeyUp { .. } | Msg.KeysOff | Msg.NoteOff { .. } => false,
+        Msg.Tick | Msg.ServerText { .. } | Msg.NameText { .. } | Msg.KeyDown { .. } | Msg.KeyUp { .. } | Msg.KeysOff | Msg.NoteOff { .. } => false,
         _ => true,
     }
 }
@@ -509,6 +814,13 @@ pub fn keys_node() -> ui.Id { ui.key("root") }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net } {
     if returns_keys(msg) || (msg is Msg.Tick && s.frames == 0) { cmds.focus(keys_node()) }
+    // Doing anything else finishes a name being typed and lets go of a fader, each as an
+    // undo step of its own.
+    if returns_keys(msg) && !(msg is Msg.Knob { .. }) {
+        end_rename(mut s)
+        end_drag(mut s, player)
+        if s.pending.len() > 0 { s.history.record(std.mem.take(mut s.pending)) }
+    }
     apply(mut s, move msg, mut cmds, player, tick, clock)
     if s.pending.len() > 0 { s.history.record(std.mem.take(mut s.pending)) }
 }
@@ -522,50 +834,28 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             let events: Vec<stem.client.Event> = []
             s.session.pump(mut events)
             let changed = false
-            for e in events {
-                match e {
-                    stem.client.Event.Joined => {
-                        s.status = "connected to ${s.dialled}"
-                        s.home_of = s.dialled.clone()
-                        s.synced = true
-                        if tracks(s.session.replica.project).len() == 0 && !s.seeded {
-                            s.session.add_demo()
-                            s.seeded = true
-                        }
-                        changed = true
-                    }
-                    stem.client.Event.Changed => changed = true,
-                    stem.client.Event.Peers => {
-                        let here: Vec<Other> = []
-                        for o in s.others {
-                            for p in s.session.peers { if p.client == o.client { here.push(o) } }
-                        }
-                        s.others = move here
-                    }
-                    stem.client.Event.Here { client, tick, playing } => {
-                        let known = false
-                        for o in mut s.others {
-                            if o.client == client {
-                                o.tick = tick
-                                o.playing = playing
-                                known = true
-                            }
-                        }
-                        if !known { s.others.push(Other { client, tick, playing }) }
-                    }
-                    stem.client.Event.Lost => {
-                        s.status = "connection lost; working alone"
-                        s.others.clear()
-                    }
-                }
-            }
+            for e in events { if on_event(mut s, e, player) { changed = true } }
             if changed {
                 // Someone may have deleted what we had selected.
                 settle(mut s)
                 touch(mut s)
                 resync(s, player)
             }
-            if s.frames % 6 == 0 { s.session.here(s.tick, s.playing) }
+            if s.frames % 6 == 0 {
+                s.session.here(stem.wire.Presence { tick: s.tick, playing: s.playing, clip: s.selected, track: s.armed })
+            }
+            let frame = s.frames
+            s.glows.retain { g => g.until > frame }
+            // A fader held still: write where it has got to.
+            if s.drag is .Some(d) {
+                if d.unsent && s.frames >= d.sent_at + KNOB_EVERY { s.drag = .Some(send_drag(mut s, d, player)) }
+            }
+            let typed = match s.rename {
+                // Not while it ends in a space: there is more of the name to come.
+                .Some(r) => s.frames >= r.at + NAME_AFTER && !r.text.is_empty() && r.text.trim() == r.text,
+                .None => false,
+            }
+            if typed { end_rename(mut s) }
             // Let go of any key whose key-up never came.
             let frames = clock.load(.Acquire)
             let stuck = s.held.find_index { h => frames > h.seen + HOLD_MOST_FRAMES }
@@ -580,6 +870,8 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             }
         }
         Msg.TogglePlay => {
+            // Any transport action of our own lets go of whoever we were following.
+            s.follow = .None
             s.playing = !s.playing
             let on = s.playing
             player.with { mut p => if on { p.play() } else { p.stop() } }
@@ -594,13 +886,15 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         Msg.AddTrack { kind } => {
             let order = next_order(s.session.replica.project)
             let id = s.session.replica.fresh_id()
+            // A new synth track takes a sound no other track has, and is named after it.
+            let patch: u8 = if kind is .Synth { next_patch(s.session.replica.project) } else { 0 }
             let name = match kind {
                 .Drums => "Drums",
-                .Synth => "Synth",
+                .Synth => patch_name(patch),
             }
             let clip = s.session.replica.fresh_id()
             edit_many(mut s, [
-                .Track { id, rec: stem.model.TrackRec { name, kind, order } },
+                .Track { id, rec: stem.model.TrackRec { name, kind, order, patch } },
                 .Clip { id: clip, rec: stem.model.ClipRec { track: id, start: 0, len: BAR } },
             ])
             select(mut s, .Some(clip))
@@ -619,6 +913,23 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             let mix = s.session.replica.project.mix(id)
             edit(mut s, .Mix { id, rec: stem.model.MixRec { mute: !mix.mute, ..mix } })
             resync(s, player)
+        }
+        Msg.ToggleSolo { id } => {
+            if s.solo.contains(id) { s.solo.retain { t => t != id } } else { s.solo.push(id) }
+            resync(s, player)
+        }
+        Msg.Knob { track, knob: k, value, done } => knob(mut s, track, k, value, done, player),
+        Msg.SetPatch { track, patch } => set_patch(mut s, track, patch, mut cmds, player),
+        Msg.NameText { track, text } => s.rename = .Some(Rename { track, text: move text, at: s.frames }),
+        // `update` has already written the name: Enter is "anything else".
+        Msg.NameDone => {}
+        Msg.Follow { client } => {
+            if s.follow == .Some(client) {
+                s.follow = .None
+            } else {
+                s.follow = .Some(client)
+                follow_now(mut s, player)
+            }
         }
         Msg.SelectTrack { id } => {
             s.armed = .Some(id)
@@ -707,21 +1018,26 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         }
         Msg.ServerText { text } => s.server = move text,
         Msg.Connect => {
-            let ip = s.server.trim()
-            s.dialled = ip.clone()
-            s.status = try {
-                s.session.connect(ip, stem.wire.PORT)?
-                "connecting to $ip…"
-            } catch { std.sys.IoError { .. } => "could not reach $ip" }
+            let to = s.server.trim()
+            dial(mut s, to)
         }
     }
 }
 
-/// Starts connecting to `server`: `Msg.Connect` for a session that has not been drawn yet.
+/// A server address as typed: `IP`, or `IP:PORT` for a server not on the usual port.
+pub fn server_addr(text: str) -> (str, u16) {
+    let parts = text.trim().split(":")
+    if parts.len() != 2 { return (text.trim(), stem.wire.PORT) }
+    let port = try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
+    if port == 0 || port > 65535 { (parts[0].clone(), stem.wire.PORT) } else { (parts[0].clone(), port.to_u16()) }
+}
+
+/// Starts connecting to `server` (`IP` or `IP:PORT`).
 pub fn dial(mut s: State, server: str) needs { std.sys.Net } {
     s.dialled = server.clone()
+    let (ip, port) = server_addr(server)
     s.status = try {
-        s.session.connect(server, stem.wire.PORT)?
+        s.session.connect(ip, port)?
         "connecting to $server…"
     } catch { std.sys.IoError { .. } => "could not reach $server" }
 }

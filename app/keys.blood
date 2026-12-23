@@ -7,8 +7,9 @@ pub const KEY_CAPS: [str; 11] = ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";
 pub const KEY_OCTAVE_DOWN: u32 = 122
 pub const KEY_OCTAVE_UP: u32 = 120
 
-/// Kit pieces under A S D F G: kick, snare, clap, hat, open hat.
-pub const DRUM_KEYS: [u8; 5] = [36, 38, 39, 42, 46]
+/// Kit pieces under A S D F G H J K L: kick, snare, clap, hat, open hat, then rim, low tom,
+/// high tom and crash. Every piece in `stem.engine.DRUM_PITCHES` has a key.
+pub const DRUM_KEYS: [u8; 9] = [36, 38, 39, 42, 46, 37, 45, 50, 49]
 /// A minor pentatonic, as semitones above A.
 priv const PENTATONIC: [u8; 5] = [0, 3, 5, 7, 10]
 /// The lowest and highest pitches the synth editor shows. Keys never play outside them, so

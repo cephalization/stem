@@ -9,6 +9,17 @@ pub const MAX_FRAME: u64 = 16 * 1024 * 1024
 @derive(Eq, bind.Pack)
 pub struct Peer { pub client: u32, pub name: str }
 
+/// Where one person is: their playhead and what they have selected. Presence is relayed and
+/// never stored; it is not part of the project.
+@derive(Copy, Eq, bind.Pack)
+pub struct Presence {
+    pub tick: u64
+    pub playing: bool
+    /// The clip they have open, and the track their keys play.
+    pub clip: Option<stem.model.Id> = .None
+    pub track: Option<stem.model.Id> = .None
+}
+
 /// Client to server.
 @derive(Eq, bind.Pack)
 pub enum Up {
@@ -16,8 +27,8 @@ pub enum Up {
     Hello { name: str },
     /// Edits this client made.
     Ops { ops: Vec<stem.model.Op> },
-    /// Where this client's own playhead is. Not stored; only relayed.
-    Here { tick: u64, playing: bool },
+    /// Where this client is. Not stored; only relayed.
+    Here { at: Presence },
 }
 
 /// Server to client.
@@ -29,7 +40,7 @@ pub enum Down {
     Ops { ops: Vec<stem.model.Op> },
     Joined { peer: Peer },
     Left { client: u32 },
-    Here { client: u32, tick: u64, playing: bool },
+    Here { client: u32, at: Presence },
 }
 
 /// Appends `msg` to `out` as one frame: a 4-byte big-endian length, then the packed message.

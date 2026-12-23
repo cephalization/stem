@@ -33,3 +33,17 @@ test "an oversized or corrupt frame is refused" {
     let bad2 = try { take<Down>(mut junk)?; false } catch { std.Malformed { .. } => true }
     assert bad2
 }
+
+test "presence carries a playhead and a selection, or none" {
+    let clip = stem.model.Id { client: 7, seq: 3 }
+    let track = stem.model.Id { client: 7, seq: 1 }
+    let out = std.bytes.Bytes.new()
+    put(mut out, Up.Here { at: Presence { tick: 960, playing: true, clip: .Some(clip), track: .Some(track) } })
+    put(mut out, Down.Here { client: 4, at: Presence { tick: 0, playing: false } })
+
+    let up = take<Up>(mut out)?
+    assert up == .Some(Up.Here { at: Presence { tick: 960, playing: true, clip: .Some(clip), track: .Some(track) } })
+    let down = take<Down>(mut out)?
+    assert down == .Some(Down.Here { client: 4, at: Presence { tick: 0, playing: false, clip: .None, track: .None } })
+    assert out.len() == 0
+}
