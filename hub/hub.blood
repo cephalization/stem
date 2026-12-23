@@ -60,10 +60,10 @@ pub fn Hub.on_message(mut h: Hub, conn: u64, move msg: stem.wire.Up, mut out: Ve
             }
             true
         }
-        stem.wire.Up.Here { tick, playing } => {
+        stem.wire.Up.Here { at } => {
             let .Some(client) = client_of(h, conn) else { return false }
             for m in h.members {
-                if m.conn != conn { out.push(Out { conn: m.conn, msg: .Here { client, tick, playing } }) }
+                if m.conn != conn { out.push(Out { conn: m.conn, msg: .Here { client, at } }) }
             }
             true
         }

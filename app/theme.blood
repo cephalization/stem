@@ -18,16 +18,42 @@ pub const TRACK_HUES: [u32; 6] = [0xd98e4a, 0x6aa9a8, 0xb28bc4, 0x8fb573, 0xcf6f
 /// Outlines and marks for other people. Never used as a fill for music.
 pub const PERSON_HUES: [u32; 4] = [0xf4a7b9, 0xa9dcf5, 0xc6e59a, 0xf2c48d]
 
+/// The window as it opens.
+pub const WINDOW_W: f32 = 1180.0
+pub const WINDOW_H: f32 = 860.0
 pub const RADIUS: f32 = 5.0
 pub const GAP: f32 = 3.0
 /// The smallest side of anything you press.
 pub const TOUCH: f32 = 44.0
 pub const EDGE: f32 = 16.0
 /// Width of a track's header on the timeline, and of a row's label in the editor.
-pub const HEAD_W: f32 = 180.0
+pub const HEAD_W: f32 = 196.0
 pub const LABEL_W: f32 = 84.0
 /// The dot that says capture is listening.
 pub const LAMP: f32 = 8.0
+/// A selection ring, a person's outline, the glow on a cell someone just changed.
+pub const RING: f32 = 2.0
+/// The stripe of track colour along the top of a clip.
+pub const STRIPE: f32 = 4.0
+/// A fader on the track strip, and the strip's name field.
+pub const FADER_W: f32 = 112.0
+pub const NAME_W: f32 = 124.0
+/// The narrowest window in which a synth track's strip fits on one row.
+pub const STRIP_W: f32 = 1160.0
+/// The level line under a track's name on the timeline.
+pub const METER_H: f32 = 2.0
+pub const METER_W: f32 = 56.0
+/// Editor rows share the height there is. A synth row is never shorter than `STEP_MIN`
+/// and a drum row never shorter than `DRUM_STEP_MIN`; neither is taller than `TOUCH`.
+/// When even the shortest rows do not fit, the editor scrolls.
+pub const STEP_MIN: f32 = 22.0
+pub const DRUM_STEP_MIN: f32 = 32.0
+/// Type sizes: body, small (labels, hints), tiny (bar numbers, counts, name tags), and
+/// the large numbers of the transport.
+pub const TYPE: f32 = 14.0
+pub const TYPE_SMALL: f32 = 12.0
+pub const TYPE_TINY: f32 = 11.0
+pub const TYPE_BIG: f32 = 17.0
 
 /// Font faces: 0 is the system face; `MONO` is the monospaced face for numbers and note
 /// names. `ui` keeps slots below 16 for its own faces (1 is the system face at medium
@@ -57,12 +83,38 @@ pub fn press_style(mut v: ui.View<Msg>, fill: u32, ink: u32) -> ui.StyleId {
         hover_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.08)),
         pressed_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.16)),
         color: .Some(rgb(ink)),
-        font: ui.Font.sized(14.0, SANS),
+        font: ui.Font.sized(TYPE, SANS),
+    })
+}
+
+/// A small choice among a few (a patch, solo): quiet at rest, lit when it is the one chosen.
+pub fn chip_style(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
+    let fill = if on { LINE } else { RAISED }
+    v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 13.0),
+        radius: RADIUS,
+        bg: .Some(rgb(fill)),
+        hover_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.08)),
+        pressed_bg: .Some(ui.Color.over_srgb(rgb(fill), rgb(TEXT), 0.16)),
+        color: .Some(rgb(if on { TEXT } else { MUTED })),
+        font: ui.Font.sized(TYPE, SANS),
+    })
+}
+
+/// A person: an outline in their colour, never a fill. Pressable, so `TOUCH` tall.
+pub fn person_style(mut v: ui.View<Msg>, hue: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 0.0),
+        radius: TOUCH / 2.0,
+        border_w: RING,
+        border: .Some(rgb(hue)),
+        hover_bg: .Some(rgb(SURFACE)),
     })
 }
 
 /// A text field: a sunken surface as tall as a button. A field puts its text at the top of
 /// its padding, so the padding is what centres the line, as it is for a button.
-pub fn field_style(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(SURFACE)), color: .Some(rgb(TEXT)), pad: ui.Insets.xy(10.0, 13.0), font: ui.Font.sized(14.0, SANS) })
+/// `fill` is one step darker than whatever the field sits on.
+pub fn field_style(mut v: ui.View<Msg>, fill: u32) -> ui.StyleId {
+    v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(fill)), color: .Some(rgb(TEXT)), pad: ui.Insets.xy(10.0, 13.0), font: ui.Font.sized(TYPE, SANS) })
 }

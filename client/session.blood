@@ -9,8 +9,11 @@ pub enum Event {
     Changed,
     /// The list of people here changed.
     Peers,
-    /// Another person's playhead moved.
-    Here { client: u32, tick: u64, playing: bool },
+    /// Where another person now is: their playhead and their selection.
+    Here { client: u32, at: stem.wire.Presence },
+    /// Someone else wrote a note (added, changed or removed it): `by` is who, and the rest
+    /// says which cell of which clip.
+    Note { by: u32, clip: stem.model.Id, pitch: u8, start: u64 },
     /// The connection is gone. The project stays editable; nothing is sent until reconnected.
     Lost,
 }
@@ -69,9 +72,9 @@ priv fn send_up(mut s: Session, move msg: stem.wire.Up) {
     s.conn = .Some(move c)
 }
 
-/// Tells the others where our playhead is.
-pub fn Session.here(mut s: Session, tick: u64, playing: bool) {
-    send_up(mut s, .Here { tick, playing })
+/// Tells the others where our playhead is and what we have selected.
+pub fn Session.here(mut s: Session, at: stem.wire.Presence) {
+    send_up(mut s, .Here { at })
 }
 
 priv fn on_down(mut s: Session, mut c: stem.net.Conn, move msg: stem.wire.Down, mut events: Vec<Event>) {
@@ -89,7 +92,14 @@ priv fn on_down(mut s: Session, mut c: stem.net.Conn, move msg: stem.wire.Down, 
         }
         stem.wire.Down.Ops { ops } => {
             let changed = false
-            for op in ops { if s.replica.receive(op) { changed = true } }
+            for op in ops {
+                if s.replica.receive(op) {
+                    changed = true
+                    if op.body is .Note { rec, .. } {
+                        events.push(.Note { by: op.stamp.client, clip: rec.clip, pitch: rec.pitch, start: rec.start })
+                    }
+                }
+            }
             if changed { events.push(.Changed) }
         }
         stem.wire.Down.Joined { peer } => {
@@ -100,7 +110,7 @@ priv fn on_down(mut s: Session, mut c: stem.net.Conn, move msg: stem.wire.Down, 
             s.peers.retain { p => p.client != client }
             events.push(.Peers)
         }
-        stem.wire.Down.Here { client, tick, playing } => events.push(.Here { client, tick, playing }),
+        stem.wire.Down.Here { client, at } => events.push(.Here { client, at }),
     }
 }
 

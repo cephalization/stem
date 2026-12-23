@@ -1,13 +1,27 @@
 namespace stem
 
-priv const DRUM_ROWS: [u8; 5] = [46, 42, 39, 38, 36]
-priv const DRUM_NAMES: [str; 5] = ["Open hat", "Hat", "Clap", "Snare", "Kick"]
 /// A minor pentatonic over three octaves, highest first: every cell sounds fine with every other.
 priv const SYNTH_ROWS: [u8; 15] = [67, 64, 62, 60, 57, 55, 52, 50, 48, 45, 43, 40, 38, 36, 33]
 priv const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 priv fn button(mut v: ui.View<Msg>, key: str, label: str, fill: u32, ink: u32, move msg: Msg) {
     v.button_styled(key, label, press_style(mut v, fill, ink), move msg)
+}
+
+/// A one-letter button, `TOUCH` on both sides.
+priv fn square(mut v: ui.View<Msg>, key: str, label: str, fill: u32, ink: u32, move msg: Msg) {
+    v.button_box(key, label, .Fixed(TOUCH), .Fixed(TOUCH), press_style(mut v, fill, ink), move msg)
+}
+
+pub fn peer_name(s: State, client: u32) -> str {
+    for p in s.session.peers { if p.client == client { return p.name.clone() } }
+    "someone"
+}
+
+/// The first other person who has this clip selected.
+pub fn ring_on(s: State, clip: stem.model.Id) -> Option<u32> {
+    for o in s.others { if o.clip is .Some(c) { if c == clip { return .Some(o.client) } } }
+    .None
 }
 
 priv fn top_bar(s: State, mut v: ui.View<Msg>) {
@@ -19,29 +33,33 @@ priv fn top_bar(s: State, mut v: ui.View<Msg>) {
             button(mut v, "play", "▶ Play", ACCENT, BG, Msg.TogglePlay)
         }
         button(mut v, "slower", "−", RAISED, TEXT, Msg.Tempo { up: false })
-        v.text("bpm", "${p.tempo.rec / 1000}", type_style(mut v, TEXT, 17.0, MONO))
-        v.text("bpm-unit", "bpm", type_style(mut v, MUTED, 14.0, SANS))
+        v.text("bpm", "${p.tempo.rec / 1000}", type_style(mut v, TEXT, TYPE_BIG, MONO))
+        v.text("bpm-unit", "bpm", type_style(mut v, MUTED, TYPE, SANS))
         button(mut v, "faster", "+", RAISED, TEXT, Msg.Tempo { up: true })
         let bar = s.tick / BAR + 1
         let beat = (s.tick % BAR) / stem.model.PPQ + 1
-        v.text("pos", "$bar.$beat", type_style(mut v, if s.playing { TEXT } else { MUTED }, 17.0, MONO))
+        v.text("pos", "$bar.$beat", type_style(mut v, if s.playing { TEXT } else { MUTED }, TYPE_BIG, MONO))
         button(mut v, "undo", "Undo", RAISED, if s.history.done.len() > 0 { TEXT } else { MUTED }, Msg.Undo)
         button(mut v, "redo", "Redo", RAISED, if s.history.undone.len() > 0 { TEXT } else { MUTED }, Msg.Redo)
         v.space()
         for peer in s.session.peers {
             let hue = person_hue(peer.client)
+            let following = s.follow is .Some(who) && who == peer.client
             let where = s.others.find_index { o => o.client == peer.client && o.playing }
             let label = match where {
                 .Some(i) => "${peer.name} · bar ${s.others[i].tick / BAR + 1}",
                 .None => peer.name.clone(),
             }
-            // A person is an outline in their colour, never a fill.
-            let ring = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), radius: 16.0, border_w: 2.0, border: .Some(rgb(hue)), color: .Some(rgb(TEXT)), font: ui.Font.sized(13.0, SANS) })
-            v.text("peer${peer.client}", label, ring)
+            // A person is an outline in their colour, never a fill. Pressing it follows them.
+            v.row_at("peer", peer.client.to_u64(), ui.Box { w: .Hug, h: .Fixed(TOUCH), gap: 6.0, align: .Center, style: person_style(mut v, hue) }) { mut v =>
+                v.on_click(Msg.Follow { client: peer.client })
+                v.text("follow", if following { "Following" } else { "Follow" }, type_style(mut v, if following { TEXT } else { MUTED }, TYPE_SMALL, SANS))
+                v.text("name", label, type_style(mut v, TEXT, TYPE_SMALL, SANS))
+            }
         }
         let lamp = if s.session.is_online() { OK } else { MUTED }
-        v.text("status", s.status, type_style(mut v, lamp, 13.0, SANS))
-        v.field("server", "Server address", s.server, ui.FieldSpec { w: .Fixed(160.0), h: .Fixed(TOUCH), style: field_style(mut v) }) { move t => Msg.ServerText { text: move t } }
+        v.text("status", s.status, type_style(mut v, lamp, TYPE_SMALL, SANS))
+        v.field("server", "Server address", s.server, ui.FieldSpec { w: .Fixed(150.0), h: .Fixed(TOUCH), style: field_style(mut v, SURFACE) }) { move t => Msg.ServerText { text: move t } }
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Connect)
         button(mut v, "connect", if s.session.is_online() { "Reconnect" } else { "Connect" }, RAISED, TEXT, Msg.Connect)
     }
@@ -63,11 +81,11 @@ priv fn capture_strip(s: State, mut v: ui.View<Msg>) {
                 .Some(t) => t.rec.name.clone(),
                 .None => "",
             }
-            v.text("listening", "Listening to $name", type_style(mut v, MUTED, 13.0, SANS))
-            v.text("heard", "$heard", type_style(mut v, if heard > 0 { TEXT } else { MUTED }, 13.0, MONO))
-            v.text("unit", if heard == 1 { "note" } else { "notes" }, type_style(mut v, MUTED, 13.0, SANS))
+            v.text("listening", "Listening to $name", type_style(mut v, MUTED, TYPE_SMALL, SANS))
+            v.text("heard", "$heard", type_style(mut v, if heard > 0 { TEXT } else { MUTED }, TYPE_SMALL, MONO))
+            v.text("unit", if heard == 1 { "note" } else { "notes" }, type_style(mut v, MUTED, TYPE_SMALL, SANS))
         }
-        .None => v.text("listening", "Pick a track to play it from the keys", type_style(mut v, MUTED, 13.0, SANS)),
+        .None => v.text("listening", "Pick a track to play it from the keys", type_style(mut v, MUTED, TYPE_SMALL, SANS)),
     }
     v.spacer("gap", .Fixed(8.0), .Fixed(1.0))
     if heard > 0 {
@@ -81,77 +99,122 @@ priv fn capture_strip(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn track_head(s: State, mut v: ui.View<Msg>, t: TrackRow, hue: u32, quiet: bool) {
+    v.row("head", ui.Box { w: .Fixed(HEAD_W), gap: GAP, align: .Center }) { mut v =>
+        // Pressing the name makes this the track the keys play; it shows as raised.
+        let armed = s.armed is .Some(a) && a == t.id
+        let pick = v.style(ui.Style {
+            radius: RADIUS,
+            pad: ui.Insets.xy(8.0, 0.0),
+            bg: if armed { .Some(rgb(RAISED)) } else { .None },
+            hover_bg: .Some(rgb(RAISED)),
+            clip_children: true,
+        })
+        v.row("pick", ui.Box { w: .Fill, h: .Fixed(TOUCH), gap: 8.0, align: .Center, style: pick }) { mut v =>
+            v.on_click(Msg.SelectTrack { id: t.id })
+            let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(hue)) })
+            v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot })
+            v.col("id", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                v.text("name", t.name, type_style(mut v, if quiet { MUTED } else { TEXT }, TYPE, SANS))
+                // The track's level, as a line under its name.
+                let groove = v.style(ui.Style { radius: METER_H / 2.0, bg: .Some(rgb(LINE)), clip_children: true })
+                v.row("meter", ui.Box { w: .Fixed(METER_W), h: .Fixed(METER_H), style: groove }) { mut v =>
+                    let level = v.style(ui.Style { bg: .Some(rgb(if quiet { MUTED } else { TEXT })) })
+                    let w = METER_W * std.f32.min(t.mix.gain_milli.to_f32() / 1000.0, 1.0)
+                    v.rect("level", ui.Box { w: .Fixed(w), h: .Fixed(METER_H), style: level })
+                }
+            }
+            // Anyone else whose keys are on this track: a mark in their colour.
+            for o in s.others {
+                if o.track is .Some(theirs) {
+                    if theirs == t.id {
+                        let mark = v.style(ui.Style { radius: RING / 2.0, bg: .Some(rgb(person_hue(o.client))) })
+                        v.col_at("on", o.client.to_u64(), ui.Box { w: .Fixed(RING + 1.0), h: .Fixed(TOUCH / 2.0), style: mark }) { mut _v => }
+                    }
+                }
+            }
+        }
+        square(mut v, "mute", "M", if t.mute { BAD } else { RAISED }, if t.mute { BG } else { TEXT }, Msg.ToggleMute { id: t.id })
+        let solo = s.solo.contains(t.id)
+        square(mut v, "solo", "S", if solo { TEXT } else { RAISED }, if solo { BG } else { TEXT }, Msg.ToggleSolo { id: t.id })
+    }
+}
+
 priv fn timeline(s: State, mut v: ui.View<Msg>) {
     let p = s.session.replica.project
     let now_bar = s.tick / BAR
+    let bars = shown_bars(p)
+    let wide = bars <= 8
     v.col("timeline", ui.Box { gap: GAP, pad: ui.Insets.xy(EDGE, 4.0) }) { mut v =>
         v.row("ruler", ui.Box { gap: GAP }) { mut v =>
             v.spacer("gutter", .Fixed(HEAD_W), .Fixed(16.0))
-            for bar in 0..BARS {
+            for bar in 0..bars {
                 // The bar number carries the playheads: yours in the text colour, others in theirs.
                 let ink = if s.playing && bar == now_bar { TEXT } else { MUTED }
                 for o in s.others { if o.playing && o.tick / BAR == bar { ink = person_hue(o.client) } }
                 v.col_ix(bar, ui.Box { h: .Fixed(16.0) }) { mut v =>
-                    v.text("n", "${bar + 1}", type_style(mut v, ink, 11.0, MONO))
+                    v.text("n", "${bar + 1}", type_style(mut v, ink, TYPE_TINY, MONO))
                 }
             }
         }
         let rows = tracks(p)
-        for i in 0..rows.len() {
-            let t = rows[i]
-            let hue = track_hue(t.id)
-            v.row_ix(i, ui.Box { gap: GAP, align: .Center }) { mut v =>
-                v.row("head", ui.Box { w: .Fixed(HEAD_W), gap: GAP, align: .Center }) { mut v =>
-                    // Pressing the name makes this the track the keys play; it shows as raised.
-                    let armed = s.armed is .Some(a) && a == t.id
-                    let pick = v.style(ui.Style {
-                        radius: RADIUS,
-                        pad: ui.Insets.xy(8.0, 0.0),
-                        bg: if armed { .Some(rgb(RAISED)) } else { .None },
-                        hover_bg: .Some(rgb(RAISED)),
-                    })
-                    v.row("pick", ui.Box { w: .Fill, h: .Fixed(TOUCH), gap: 8.0, align: .Center, style: pick }) { mut v =>
-                        v.on_click(Msg.SelectTrack { id: t.id })
-                        let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(hue)) })
-                        v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot })
-                        v.text("name", t.name, type_style(mut v, if t.mute { MUTED } else { TEXT }, 14.0, SANS))
-                    }
-                    button(mut v, "mute", "M", if t.mute { BAD } else { RAISED }, if t.mute { BG } else { TEXT }, Msg.ToggleMute { id: t.id })
-                    button(mut v, "del", "×", RAISED, MUTED, Msg.DeleteTrack { id: t.id })
-                }
-                for bar in 0..BARS {
-                    match clip_at(p, t.id, bar) {
-                        .Some(clip) => {
-                            // A clip is a neutral body with a stripe of its track's colour.
-                            let picked = s.selected is .Some(sel) && sel == clip
-                            let body = v.style(ui.Style {
-                                radius: RADIUS,
-                                bg: .Some(rgb(RAISED)),
-                                hover_bg: .Some(ui.Color.over_srgb(rgb(RAISED), rgb(TEXT), 0.08)),
-                                border_w: if picked { 2.0 } else { 0.0 },
-                                border: .Some(rgb(TEXT)),
-                                clip_children: true,
-                            })
-                            v.col_ix(bar, ui.Box { h: .Fixed(TOUCH), style: body }) { mut v =>
-                                v.on_click(Msg.Bar { track: t.id, bar })
-                                let stripe = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(hue, if t.mute { 0.35 } else { 1.0 })) })
-                                v.rect("stripe", ui.Box { h: .Fixed(4.0), style: stripe })
-                                v.row("label", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
-                                    v.text("n", "${notes_in(p, clip)} notes", type_style(mut v, MUTED, 11.0, MONO))
+        // With more tracks than fit in the upper part of the window, the tracks scroll.
+        let most = std.f32.max(3.0 * (TOUCH + GAP), v.height() * 0.42 - 60.0)
+        v.scroll("tracks", ui.Box { gap: GAP, max_h: most }) { mut v =>
+            for i in 0..rows.len() {
+                let t = rows[i]
+                let hue = track_hue(t.id)
+                let quiet = t.mute || solo_silences(s, t.id)
+                v.row_ix(i, ui.Box { gap: GAP, align: .Center }) { mut v =>
+                    track_head(s, mut v, t, hue, quiet)
+                    for bar in 0..bars {
+                        match clip_at(p, t.id, bar) {
+                            .Some(clip) => {
+                                // A clip is a neutral body with a stripe of its track's colour.
+                                // Your selection rings it in the text colour; anyone else's in theirs.
+                                let picked = s.selected is .Some(sel) && sel == clip
+                                let theirs = ring_on(s, clip)
+                                let ring: Option<u32> = if picked { .Some(TEXT) } else {
+                                    match theirs {
+                                        .Some(who) => .Some(person_hue(who)),
+                                        .None => .None,
+                                    }
+                                }
+                                let body = v.style(ui.Style {
+                                    radius: RADIUS,
+                                    bg: .Some(rgb(RAISED)),
+                                    hover_bg: .Some(ui.Color.over_srgb(rgb(RAISED), rgb(TEXT), 0.08)),
+                                    border_w: if ring is .Some(_) { RING } else { 0.0 },
+                                    border: .Some(rgb(ring ?? TEXT)),
+                                    clip_children: true,
+                                })
+                                v.col_ix(bar, ui.Box { h: .Fixed(TOUCH), style: body }) { mut v =>
+                                    v.on_click(Msg.Bar { track: t.id, bar })
+                                    let stripe = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(hue, if quiet { 0.35 } else { 1.0 })) })
+                                    v.rect("stripe", ui.Box { h: .Fixed(STRIPE), style: stripe })
+                                    v.row("label", ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+                                        let count = notes_in(p, clip)
+                                        v.text("n", if wide { "$count notes" } else { "$count" }, type_style(mut v, MUTED, TYPE_TINY, MONO))
+                                        // Whoever else is on this clip signs it.
+                                        if theirs is .Some(who) {
+                                            v.space()
+                                            v.text("who", peer_name(s, who), type_style(mut v, person_hue(who), TYPE_TINY, SANS))
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        .None => {
-                            let empty = v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(RAISED)) })
-                            v.col_ix(bar, ui.Box { h: .Fixed(TOUCH), style: empty }) { mut v =>
-                                v.on_click(Msg.Bar { track: t.id, bar })
+                            .None => {
+                                let empty = v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(RAISED)) })
+                                v.col_ix(bar, ui.Box { h: .Fixed(TOUCH), style: empty }) { mut v =>
+                                    v.on_click(Msg.Bar { track: t.id, bar })
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        v.row("add", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+        v.row("add", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
             button(mut v, "drums", "+ Drums", RAISED, TEXT, Msg.AddTrack { kind: .Drums })
             button(mut v, "synth", "+ Synth", RAISED, TEXT, Msg.AddTrack { kind: .Synth })
             v.space()
@@ -162,19 +225,117 @@ priv fn timeline(s: State, mut v: ui.View<Msg>) {
 
 priv fn pitch_name(pitch: u8) -> str { "${NOTE_NAMES[(pitch % 12).to_u64()]}${pitch / 12 - 1}" }
 
+/// What a fader shows beside its name.
+pub fn knob_text(knob: Knob, value: i32) -> str {
+    match knob {
+        .Pan => if value == 0 { "C" } else if value < 0 { "L${(0 - value) / 10}" } else { "R${value / 10}" },
+        _ => "${value / 10}",
+    }
+}
+
+/// Where a fader lands for a pointer at `ratio` (0 to 1) along it: whole percents, and a
+/// pan that settles in the centre when it is near it.
+pub fn knob_at(knob: Knob, ratio: f32) -> i32 {
+    let (low, high) = knob_range(knob)
+    let raw = low + std.f32.round(std.f32.clamp(ratio, 0.0, 1.0) * (high - low).to_f32() / 10.0).to_i32() * 10
+    if knob is .Pan && raw > -80 && raw < 80 { 0 } else { raw }
+}
+
+/// A fader: press or drag anywhere along it. The level fills from the left, or from the
+/// centre for pan.
+priv fn fader(mut v: ui.View<Msg>, key: str, label: str, track: stem.model.Id, knob: Knob, mix: stem.model.MixRec) {
+    let value = knob_value(mix, knob)
+    let (low, high) = knob_range(knob)
+    let ratio = (value - low).to_f32() / (high - low).to_f32()
+    let body = v.style(ui.Style {
+        radius: RADIUS,
+        bg: .Some(rgb(RAISED)),
+        hover_bg: .Some(ui.Color.over_srgb(rgb(RAISED), rgb(TEXT), 0.06)),
+        clip_children: true,
+    })
+    v.stack(key, ui.Box { w: .Fixed(FADER_W), h: .Fixed(TOUCH), style: body }) { mut v =>
+        v.on_drag { ev =>
+            let done = ev.kind is .End || ev.kind is .Cancel
+            let to = if ev.kind is .Cancel { value } else { knob_at(knob, ev.ratio_x()) }
+            if to == value && !done { .None } else { .Some(Msg.Knob { track, knob, value: to, done }) }
+        }
+        v.row("fill", ui.Box { h: .Fill }) { mut v =>
+            let from: f32 = if knob is .Pan { 0.5 } else { 0.0 }
+            let lead = std.f32.min(from, ratio) * FADER_W
+            let w = std.f32.max(std.f32.abs(ratio - from) * FADER_W, if knob is .Pan { RING } else { 0.0 })
+            let level = v.style(ui.Style { bg: .Some(rgb(LINE)) })
+            v.spacer("lead", .Fixed(lead), .Fixed(1.0))
+            v.rect("level", ui.Box { w: .Fixed(w), h: .Fill, style: level })
+        }
+        v.row("text", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            v.text("label", label, type_style(mut v, MUTED, TYPE_SMALL, SANS))
+            v.space()
+            v.text("value", knob_text(knob, value), type_style(mut v, TEXT, TYPE_SMALL, MONO))
+        }
+    }
+}
+
+/// The selected track's controls: its name, its sound, its faders. Each is one edit to the
+/// project, so everyone hears it and it can be undone.
+priv fn strip(s: State, mut v: ui.View<Msg>) {
+    let p = s.session.replica.project
+    let .Some((track, kind)) = armed_track(s) else { return }
+    let .Some(t) = p.tracks.get_view(track) else { return }
+    // A fader shows where the hand has it, which may be a moment ahead of the project.
+    let mix = match s.drag {
+        .Some(d) => if d.track == track { d.now } else { p.mix(track) },
+        .None => p.mix(track),
+    }
+    let name = match s.rename {
+        .Some(r) => if r.track == track { r.text.clone() } else { t.rec.name.clone() },
+        .None => t.rec.name.clone(),
+    }
+    // A synth strip is wider than a narrow window: its faders then take a row of their own.
+    let two_rows = kind is .Synth && v.width() < STRIP_W
+    v.row("strip", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(track_hue(track))) })
+        v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot })
+        // One field per track, so the caret and its history never carry from one to another.
+        v.field("name-${track.client}-${track.seq}", "Track name", name, ui.FieldSpec { w: .Fixed(NAME_W), h: .Fixed(TOUCH), style: field_style(mut v, BG) }) { move text => Msg.NameText { track, text: move text } }
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.NameDone)
+        if kind is .Synth {
+            let now = stem.engine.patch_index(t.rec.patch)
+            v.row("patch", ui.Box { w: .Hug, gap: GAP }) { mut v =>
+                for i in 0..stem.model.PATCH_NAMES.len() {
+                    v.button_styled("p$i", stem.model.PATCH_NAMES[i], chip_style(mut v, now.to_u64() == i), Msg.SetPatch { track, patch: i.to_u8() })
+                }
+            }
+        }
+        if !two_rows { faders(mut v, track, mix) }
+        v.space()
+        button(mut v, "del-track", "Delete track", RAISED, MUTED, Msg.DeleteTrack { id: track })
+    }
+    if two_rows {
+        v.row("strip2", ui.Box { gap: 8.0, align: .Center }) { mut v => faders(mut v, track, mix) }
+    }
+}
+
+priv fn faders(mut v: ui.View<Msg>, track: stem.model.Id, mix: stem.model.MixRec) {
+    fader(mut v, "gain", "Gain", track, .Gain, mix)
+    fader(mut v, "pan", "Pan", track, .Pan, mix)
+    fader(mut v, "reverb", "Reverb", track, .Reverb, mix)
+    fader(mut v, "delay", "Delay", track, .Delay, mix)
+}
+
 priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, track: stem.model.Id, clip_bar: u64, hue: u32, kind: stem.model.TrackKind, pitch: u8, label: str) {
     let p = s.session.replica.project
     let now_step = (s.tick % BAR) / STEP
     let here = s.playing && s.tick / BAR == clip_bar
-    let tall = kind is .Drums
+    let drums = kind is .Drums
     // The key that plays this row, lit while it is down.
     let sounding = s.held.find_index { h => h.track == track && h.pitch == pitch } is .Some(_)
-    v.row_ix(ix, ui.Box { gap: GAP, align: .Center }) { mut v =>
+    // Rows share the height the editor has, between their shortest and `TOUCH`.
+    v.row_ix(ix, ui.Box { h: .Fill, min_h: if drums { DRUM_STEP_MIN } else { STEP_MIN }, max_h: TOUCH, gap: GAP, align: .Center }) { mut v =>
         v.row("label", ui.Box { w: .Fixed(LABEL_W), align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
-            v.text("t", label, type_style(mut v, if sounding { TEXT } else { MUTED }, 12.0, if tall { SANS } else { MONO }))
+            v.text("t", label, type_style(mut v, if sounding { TEXT } else { MUTED }, TYPE_SMALL, if drums { SANS } else { MONO }))
             v.space()
             if key_cap(kind, pitch, s.octave) is .Some(cap) {
-                v.text("key", cap, type_style(mut v, if sounding { TEXT } else { MUTED }, 11.0, MONO))
+                v.text("key", cap, type_style(mut v, if sounding { TEXT } else { MUTED }, TYPE_TINY, MONO))
             }
         }
         for step in 0..16 {
@@ -182,8 +343,19 @@ priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, tr
             let rest = if (step / 4) % 2 == 0 { rgb(RAISED) } else { ui.Color.mix_srgb(rgb(RAISED), rgb(SURFACE), 0.6) }
             let base = if on { rgb(hue) } else { rest }
             let fill = if here && step == now_step { ui.Color.over_srgb(base, rgb(TEXT), 0.28) } else { base }
-            let style = v.style(ui.Style { radius: 3.0, bg: .Some(fill), hover_bg: .Some(ui.Color.over_srgb(fill, rgb(TEXT), 0.14)) })
-            v.col_ix(step, ui.Box { h: .Fixed(if tall { TOUCH } else { 28.0 }), style }) { mut v =>
+            // A cell someone else just changed wears their colour as an outline that fades.
+            let glow = glow_at(s, clip, pitch, step)
+            let style = v.style(ui.Style {
+                radius: 3.0,
+                bg: .Some(fill),
+                hover_bg: .Some(ui.Color.over_srgb(fill, rgb(TEXT), 0.14)),
+                border_w: if glow is .Some(_) { RING } else { 0.0 },
+                border: match glow {
+                    .Some((who, left)) => .Some(ui.Color.from_rgb(person_hue(who), left)),
+                    .None => .None,
+                },
+            })
+            v.col_ix(step, ui.Box { h: .Fill, style }) { mut v =>
                 v.on_click(Msg.ToggleStep { clip, pitch, step })
             }
         }
@@ -193,7 +365,7 @@ priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, tr
 /// One line saying what the home row does on a track of this kind.
 priv fn keys_hint(kind: stem.model.TrackKind, octave: u8) -> str {
     match kind {
-        .Drums => "Keys A S D F G play the kit",
+        .Drums => "Keys A to ${KEY_CAPS[DRUM_KEYS.len() - 1]} play the kit",
         .Synth => {
             let low = key_pitch(.Synth, 0, octave) ?? SYNTH_LOW
             let top: u64 = 0
@@ -203,36 +375,49 @@ priv fn keys_hint(kind: stem.model.TrackKind, octave: u8) -> str {
     }
 }
 
+/// The rows of the drum editor, top to bottom: every piece of the kit, highest pitch first.
+pub fn drum_rows() -> Vec<(u8, str)> {
+    let rows: Vec<(u8, str)> = []
+    let n = stem.engine.DRUM_PITCHES.len()
+    for i in 0..n { rows.push((stem.engine.DRUM_PITCHES[n - 1 - i], stem.engine.DRUM_NAMES[n - 1 - i])) }
+    rows
+}
+
 priv fn editor(s: State, mut v: ui.View<Msg>) {
     let p = s.session.replica.project
     let panel = v.style(ui.Style { radius: RADIUS + 4.0, bg: .Some(rgb(SURFACE)) })
-    v.col("editor-wrap", ui.Box { pad: ui.Insets.xy(EDGE, 8.0) }) { mut v =>
-        v.col("editor", ui.Box { gap: GAP, pad: ui.Insets.all(14.0), style: panel }) { mut v =>
+    v.col("editor-wrap", ui.Box { h: .Fill, pad: ui.Insets { left: EDGE, top: 4.0, right: EDGE, bottom: EDGE, specified: true } }) { mut v =>
+        v.col("editor", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: panel }) { mut v =>
+            strip(s, mut v)
             let .Some(clip) = s.selected else {
                 let hint = match armed_track(s) {
                     .Some((_, kind)) => "${keys_hint(kind, s.octave)}. Press a bar on the track to make or open a clip.",
                     .None => "Press a bar on a track to make or open a clip.",
                 }
-                v.text("hint", hint, type_style(mut v, MUTED, 14.0, SANS))
+                v.text("hint", hint, type_style(mut v, MUTED, TYPE, SANS))
                 return
             }
             let .Some(c) = p.clips.get_view(clip) else { return }
             let .Some(t) = p.tracks.get_view(c.rec.track) else { return }
             let hue = track_hue(c.rec.track)
             let clip_bar = c.rec.start / BAR
-            v.row("title", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0, specified: true } }) { mut v =>
-                let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(hue)) })
-                v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot })
-                v.text("what", "${t.rec.name} · bar ${clip_bar + 1}", type_style(mut v, TEXT, 14.0, SANS))
+            v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("what", "Bar ${clip_bar + 1}", type_style(mut v, TEXT, TYPE, SANS))
+                v.text("keys", keys_hint(t.rec.kind, s.octave), type_style(mut v, MUTED, TYPE_SMALL, SANS))
                 v.space()
-                v.text("keys", keys_hint(t.rec.kind, s.octave), type_style(mut v, MUTED, 13.0, SANS))
                 button(mut v, "dup", "Duplicate", RAISED, TEXT, Msg.Duplicate)
                 button(mut v, "del", "Delete clip", RAISED, TEXT, Msg.DeleteClip { id: clip })
             }
             let track = c.rec.track
-            match t.rec.kind {
-                .Drums => for i in 0..DRUM_ROWS.len() { step_row(s, mut v, i, clip, track, clip_bar, hue, .Drums, DRUM_ROWS[i], DRUM_NAMES[i]) },
-                .Synth => for i in 0..SYNTH_ROWS.len() { step_row(s, mut v, i, clip, track, clip_bar, hue, .Synth, SYNTH_ROWS[i], pitch_name(SYNTH_ROWS[i])) },
+            // The rows take the height that is left; when their shortest do not fit, they scroll.
+            v.scroll("rows", ui.Box { h: .Fill, gap: GAP }) { mut v =>
+                match t.rec.kind {
+                    .Drums => {
+                        let rows = drum_rows()
+                        for i in 0..rows.len() { step_row(s, mut v, i, clip, track, clip_bar, hue, .Drums, rows[i].0, rows[i].1) }
+                    }
+                    .Synth => for i in 0..SYNTH_ROWS.len() { step_row(s, mut v, i, clip, track, clip_bar, hue, .Synth, SYNTH_ROWS[i], pitch_name(SYNTH_ROWS[i])) },
+                }
             }
         }
     }
