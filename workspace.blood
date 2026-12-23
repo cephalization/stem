@@ -1,3 +1,3 @@
 Workspace {
-    members: [".", "model", "engine", "wire", "hub", "net", "server", "client", "cli", "audiodev", "render"]
+    members: [".", "model", "engine", "wire", "hub", "net", "server", "client", "cli", "audiodev", "render", "ios"]
 }

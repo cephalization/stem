@@ -1,0 +1,81 @@
+#!/bin/sh
+# Builds the iPhone app with no Xcode project: Blood emits a static library, clang links it
+# with the `ui` package's UIKit host and ios/host/, and the .app folder is assembled by hand.
+# usage: scripts/ios [sim]     build, install and launch in the simulator, then screenshot
+#        scripts/ios build     build the simulator app only (build/ios/sim/stem.app)
+#        scripts/ios device    build an unsigned device app (build/ios/device/stem.app)
+# env:   STEM_IOS_SIM      simulator name or UDID (default "iPhone 17 Pro")
+#        STEM_IOS_BUNDLE   bundle identifier (default dev.stem.ios)
+#        STEM_IOS_ORIENT   portrait (default) or landscape
+#        STEM_IOS_SHOT     where the screenshot goes (default build/ios/screenshot.png)
+#        STEM_IOS_ARGS     arguments passed to the app at launch (see docs/IOS.md)
+# docs/IOS.md says what works, what does not, and how to put it on a real phone.
+set -eu
+. "$(dirname -- "$0")/lib.sh"
+need_blood
+mode=${1:-sim}
+bundle=${STEM_IOS_BUNDLE:-dev.stem.ios}
+orient=${STEM_IOS_ORIENT:-portrait}
+out="$ROOT/build/ios"
+
+case $mode in
+    sim|build) target=ios-sim-arm64 sdk=iphonesimulator triple=arm64-apple-ios17.0-simulator platform=iPhoneSimulator dir=sim ;;
+    device)    target=ios-arm64     sdk=iphoneos        triple=arm64-apple-ios17.0           platform=iPhoneOS        dir=device ;;
+    *) echo "usage: scripts/ios [sim|build|device]" >&2; exit 2 ;;
+esac
+
+# The `ui` package ships its UIKit host and Metal renderer as sources; find the fetched copy.
+host=$(ls "$ROOT"/.blood/pkgs/*/ios/BloodViewController.m 2>/dev/null | head -n 1)
+[ -n "$host" ] || { echo "error: the ui package is not fetched. Run scripts/setup." >&2; exit 1; }
+ui=$(dirname -- "$(dirname -- "$host")")
+
+app="$out/$dir/stem.app"
+mkdir -p "$out/$dir"
+BLOOD_TAIL=8 blood_run "ios-$dir" build stem.ios --emit staticlib --target "$target" \
+    --emit-header "build/ios/$dir/BloodApp.h" -o "build/ios/$dir/libstem.a" \
+    || { echo "FAILED: blood build ($LOGS/ios-$dir.log)"; exit 1; }
+
+rm -rf "$app"
+mkdir -p "$app"
+# -std=c23 and ARC are what the ui package's own sources are written for.
+xcrun --sdk "$sdk" clang -std=c23 -fobjc-arc -O2 -g -target "$triple" \
+    -I "$out/$dir" -I "$ui" -I "$ui/ios" -I "$ui/mac" \
+    "$ROOT/ios/host/main.m" "$ROOT/ios/host/audio_ios.m" "$ui/ios/BloodViewController.m" "$ui/mac/metal_mac.m" \
+    "$out/$dir/libstem.a" \
+    -framework UIKit -framework Foundation -framework Metal -framework QuartzCore -framework CoreText \
+    -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers -framework CoreVideo \
+    -framework IOSurface -framework AudioToolbox -framework AVFAudio \
+    -o "$app/stem" > "$LOGS/ios-$dir-link.log" 2>&1 \
+    || { tail -n 30 "$LOGS/ios-$dir-link.log"; echo "FAILED: link ($LOGS/ios-$dir-link.log)"; exit 1; }
+
+if [ "$orient" = landscape ]; then
+    orients='<string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationLandscapeLeft</string>'
+else
+    orients='<string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeRight</string><string>UIInterfaceOrientationLandscapeLeft</string>'
+fi
+sed -e "s|BUNDLE_ID|$bundle|" -e "s|PLATFORM|$platform|" -e "s|ORIENTATIONS|$orients|" \
+    "$ROOT/ios/host/Info.plist" > "$app/Info.plist"
+plutil -lint "$app/Info.plist" > /dev/null
+echo "built $app"
+[ "$mode" = sim ] || exit 0
+
+sim=${STEM_IOS_SIM:-iPhone 17 Pro}
+shot=${STEM_IOS_SHOT:-$out/screenshot.png}
+xcrun simctl bootstatus "$sim" -b > "$LOGS/ios-boot.log" 2>&1 \
+    || { tail -n 5 "$LOGS/ios-boot.log"; echo "FAILED: boot '$sim' (xcrun simctl list devices available)"; exit 1; }
+xcrun simctl terminate "$sim" "$bundle" > /dev/null 2>&1 || true
+xcrun simctl install "$sim" "$app"
+# shellcheck disable=SC2086
+xcrun simctl launch "$sim" "$bundle" ${STEM_IOS_ARGS:-}
+sleep "${STEM_IOS_WAIT:-4}"
+xcrun simctl io "$sim" screenshot "$shot" > "$LOGS/ios-shot.log" 2>&1 \
+    || { tail -n 5 "$LOGS/ios-shot.log"; echo "FAILED: screenshot"; exit 1; }
+# A simulator that has not yet turned to face a landscape app still hands back a portrait
+# image with the app sideways; turn that one the right way up.
+if [ "$orient" = landscape ]; then
+    wide=$(sips -g pixelWidth "$shot" | awk '/pixelWidth/ {print $2}')
+    tall=$(sips -g pixelHeight "$shot" | awk '/pixelHeight/ {print $2}')
+    if [ "$tall" -gt "$wide" ]; then sips -r 90 "$shot" > /dev/null 2>&1; fi
+fi
+echo "screenshot $shot"
+echo "the simulator is left running: xcrun simctl shutdown '$sim' to stop it"

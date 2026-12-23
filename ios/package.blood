@@ -1,0 +1,16 @@
+/// `stem.ios`: the iPhone app as a static library. UIKit owns the process; it calls the
+/// `blood_ios_*` exports here, which drive the desktop app's state, update and draw through
+/// a `ui.ios.Surface`. Built by `scripts/ios`, not by `scripts/build`. See `docs/IOS.md`.
+Package {
+    name: "stem.ios"
+    ffi: Ffi { symbols: ["blood_ios_*"] }
+    deps: [
+        Dep { name: "stem", caps: [.Net, .Fs, .Env, .Random], allow_ffi: true }
+        Dep { name: "stem.model" }
+        Dep { name: "stem.engine", caps: [.Fs] }
+        Dep { name: "stem.wire" }
+        Dep { name: "stem.client", caps: [.Net] }
+        Dep { name: "stem.audiodev", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

@@ -15,3 +15,4 @@ One Blood workspace. The root is the desktop app package (sources in `app/`); ev
 | `cli` | `stem-cli`, a scripting and test client. |
 | `.` (`app/`) | `stem`, the desktop app (`ui` package): timeline, step editor, transport, connect. |
 | `render` | `stem-render`: a project to a WAV file with no audio device. |
+| `ios` | `stem.ios`: the iPhone app. A static library that runs the desktop app's state, update and draw through `ui.ios.Surface`, plus a small UIKit host in `ios/host/`. Built by `scripts/ios`; `docs/IOS.md` has the details. |

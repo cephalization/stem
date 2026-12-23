@@ -1,0 +1,172 @@
+namespace stem.ios
+
+/// Everything one window owns between calls from UIKit. It lives in a `std.hot` box; the
+/// box id is the handle `BloodViewController` passes back to every export.
+pub struct App {
+    surface: ui.ios.Surface<stem.Msg>
+    front: Front
+    player: std.sync.Mutex<stem.engine.Player>
+    tick: std.sync.Atomic<u64>
+    /// When `Msg.Tick` last ran, in the host's monotonic nanoseconds.
+    ticked_ns: u64 = 0
+    /// One block of interleaved stereo, reused for every render.
+    block: Vec<f32>
+    /// False if the audio device would not start; the app then runs silent.
+    sounding: bool
+}
+
+/// What `ui` is handed as the app: the desktop app's state, plus the messages its callback
+/// collected. `stem.update` needs the network, and a callback given to `ui` may neither use
+/// a service nor change a local of its caller, so the callback only queues the message here
+/// and `step` applies it just after.
+pub struct Front {
+    state: stem.State
+    inbox: Vec<stem.Msg> = []
+}
+
+/// The desktop app ticks from `sh.every`; `ui.ios.Surface` has no timers, so the display
+/// link is kept running and a tick is taken from it at this interval.
+priv const TICK_NS: u64 = 33_000_000
+priv const BLOCK: u64 = 256
+/// The longest text the system keyboard may hand over, in UTF-8 bytes.
+priv const FIELD_BYTES: u32 = 255
+/// Frames the device may hold ahead. The ring is filled from the UI thread once per
+/// display frame (16.7 ms is 800 frames), so it has to cover a few late frames.
+priv const RING: u32 = 4096
+
+priv fn new_app() -> App needs { std.sys.Host, stem.audiodev.Device } {
+    let rnd = try { std.rand.below(0x7fff_ffff)? } catch { std.os.Errno { .. } => 1 }
+    let state = stem.State { session: stem.client.Session.solo("phone", 0x8000_0000u32 + rnd.to_u32()) }
+    state.session.add_starter()
+    state.seeded = true
+    let rows = stem.tracks(state.session.replica.project)
+    if rows.len() > 0 { state.selected = stem.clip_at(state.session.replica.project, rows[0].id, 0) }
+    let first = stem.engine.Player.new()
+    first.set_arrangement(stem.engine.arrange(state.session.replica.project))
+    first.set_loop(0, stem.BAR)
+    App {
+        surface: ui.ios.Surface.new<stem.Msg>(8192, .Dark)
+        front: Front { state: move state }
+        player: std.sync.Mutex.new(move first)
+        tick: std.sync.Atomic.new(0u64)
+        block: Vec.filled<f32>(BLOCK * 2, 0.0)
+        sounding: stem.audiodev.Device.start(stem.engine.SAMPLE_RATE.to_u32(), 2, RING) == 0
+    }
+}
+
+/// The saved state is not used yet: every launch starts from the starter project.
+@export("blood_ios_open")
+pub fn open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    provide { std.sys.Host, stem.audiodev.Device } {
+        match std.hot.try_box_new(new_app()) {
+            .Ok(h) => h,
+            .Err(app) => {
+                discard(move app)
+                0
+            }
+        }
+    }
+}
+
+priv fn discard(move app: App) {
+    let App { surface, front, player, tick, ticked_ns, block, sounding } = move app
+    let _ = std.sync.Mutex.into_inner(move player)
+}
+
+@export("blood_ios_close")
+pub fn close(h: u64) -> bool {
+    match std.hot.try_box_into_inner<App>(h) {
+        .Some(app) => {
+            provide { stem.audiodev.Device } { stem.audiodev.Device.stop() }
+            discard(move app)
+            true
+        }
+        .None => false,
+    }
+}
+
+/// One event from UIKit: a display-link tick, a resize, a touch, a key or edited text.
+/// Routes it, runs a frame if one is due, and answers what the surface wants next
+/// (`ui.ios.Surface.requests`). `text` is the whole content of the system text field.
+@export("blood_ios_event")
+pub fn event(h: u64, kind: u32, mods: u32, a: i32, b: i32, now: u64, reduce_motion: bool, text: [u8]) -> u32 {
+    provide { std.sys.Host, ui.WindowHost, stem.audiodev.Device } {
+        std.hot.with_box_mut<App, u32>(h) { mut app => step(mut app, h, ui.engine.HostEvent { kind, mods, a, b, t_ns: now }, reduce_motion, text) }
+    }
+}
+
+/// Renders ahead into the device's ring. The desktop app does this on a thread of its own
+/// (`stem.audio_loop`); here it runs on the UI thread, once per event, which is enough to
+/// hear the engine but will drop out whenever a frame is late. See `docs/IOS.md`.
+priv fn feed(mut app: App) needs { stem.audiodev.Device } {
+    if !app.sounding { return }
+    let block = std.mem.take(mut app.block)
+    while stem.audiodev.Device.space() >= BLOCK {
+        let at = app.player.with { mut p =>
+            p.render(mut block, BLOCK)
+            p.tick()
+        }
+        app.tick.store(at, .Release)
+        stem.audiodev.Device.write(block)
+    }
+    app.block = move block
+}
+
+/// `Msg.Connect` for an address written `IP:PORT`. The desktop app always uses
+/// `stem.wire.PORT`; a phone has no command line to say otherwise. False if there is no port.
+priv fn connect_to_port(mut s: stem.State) -> bool needs { std.sys.Net } {
+    let typed = s.server.trim()
+    let parts = try { std.text.split_once(typed, ":")? } catch { std.NotFound {} => return false }
+    let port = try { std.num.parse_u16(parts.after)? } catch { std.Malformed { .. } => return false, std.Overflow {} => return false }
+    let ip = parts.before.clone()
+    s.status = try {
+        s.session.connect(ip, port)?
+        "connecting to $typed…"
+    } catch { std.sys.IoError { .. } => "could not reach $typed" }
+    s.server = typed
+    true
+}
+
+priv fn step(mut app: App, h: u64, ev: ui.engine.HostEvent, reduce_motion: bool, text: [u8]) -> u32 needs { std.sys.Net, ui.WindowHost, stem.audiodev.Device } {
+    feed(mut app)
+    app.surface.window.prefer(if reduce_motion { .Reduced } else { .Full })
+    if ev.t_ns - app.ticked_ns >= TICK_NS {
+        app.ticked_ns = ev.t_ns
+        let cmds = ui.Cmds.new<stem.Msg>()
+        stem.update(mut app.front.state, stem.Msg.Tick, mut cmds, app.player, app.tick)
+        app.surface.window.invalidate()
+    }
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        // The only field is the server address, and UIKit sends the field's whole text.
+        let cmds = ui.Cmds.new<stem.Msg>()
+        let value = std.text.from_utf8_lossy(text)
+        stem.update(mut app.front.state, stem.Msg.ServerText { text: value }, mut cmds, app.player, app.tick)
+        app.surface.window.invalidate()
+    } else {
+        ui.ios.route_with(mut app.surface.window, mut app.front, ev, { f, mut v => stem.draw(f.state, mut v) }, { mut f, move msg, move cmds =>
+            f.inbox.push(move msg)
+            cmds
+        })
+        let inbox = std.mem.take(mut app.front.inbox)
+        for msg in inbox {
+            if msg is stem.Msg.Connect && connect_to_port(mut app.front.state) { continue }
+            let cmds = ui.dispatch_prepare(mut app.surface.window)
+            stem.update(mut app.front.state, msg.clone(), mut cmds, app.player, app.tick)
+            ui.dispatch_commit(mut app.surface.window, move cmds)
+            app.surface.window.invalidate()
+        }
+    }
+    app.surface.frame_with(app.front, h, { f, mut v => stem.draw(f.state, mut v) })
+    // The keyboard is wanted only while a text field has the focus. Bit 0 keeps the display
+    // link running, which is what delivers the next tick.
+    let editing = app.surface.window.field_route(app.surface.window.focused()) is .Some(_)
+    app.surface.requests(if editing { FIELD_BYTES } else { 0 }, false) | 1
+}
+
+@export("blood_ios_snapshot")
+pub fn snapshot(h: u64, mut out: [u8]) -> u64 {
+    let _ = h
+    let _ = out
+    0
+}
