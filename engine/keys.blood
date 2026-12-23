@@ -1,0 +1,128 @@
+namespace stem.engine
+
+priv const KEYS_VOICES: u64 = 8
+
+/// One electric-piano note: a sine carrier whose phase is pushed by a same-pitch modulator
+/// (the bark, which fades) and a much higher one (the tine's bell, which fades fast).
+@derive(Copy)
+priv struct Tine {
+    on: bool = false
+    gate: bool = false
+    pitch: u8 = 0
+    seq: u64 = 0
+    amp: f32 = 0.0
+    /// Phase step per sample, in turns.
+    dt: f32 = 0.0
+    carrier: f32 = 0.0
+    bark_phase: f32 = 0.0
+    bell_phase: f32 = 0.0
+    env: f32 = 0.0
+    bark: f32 = 0.0
+    bell: f32 = 0.0
+    attack: f32 = 0.0
+    env_fall: f32 = 1.0
+    depth: f32 = 0.0
+    left: f32 = 1.0
+    right: f32 = 1.0
+}
+
+/// An eight-voice FM electric piano. Fixed state: playing it never allocates.
+pub struct Keys {
+    priv voices: [Tine; 8] = [Tine {}; 8]
+    priv seq: u64 = 0
+    priv tremolo: f32 = 0.0
+    priv sr: f32
+}
+
+pub fn Keys.new(sr_hz: f32) -> Keys { Keys { sr: sr_hz } }
+
+pub fn Keys.is_idle(k: Keys) -> bool {
+    for i in 0..KEYS_VOICES { if k.voices[i].on { return false } }
+    true
+}
+
+pub fn Keys.note_on(mut k: Keys, pitch: u8, vel: f32) {
+    // The same key again restrikes its voice; otherwise take a free one, or the oldest.
+    let pick: u64 = 0
+    let oldest: u64 = std.u64.MAX
+    let found = false
+    for i in 0..KEYS_VOICES {
+        if k.voices[i].on && k.voices[i].pitch == pitch { pick = i; found = true; break }
+    }
+    if !found {
+        for i in 0..KEYS_VOICES {
+            let age = if k.voices[i].on { k.voices[i].seq } else { 0 }
+            if age < oldest { oldest = age; pick = i }
+        }
+    }
+    k.seq += 1
+    let note = pitch.to_f32()
+    let hz = audio.midi_to_hz(note)
+    // Low notes ring longer and bark more; high notes are purer and shorter.
+    let height = std.f32.clamp((note - 36.0) / 48.0, 0.0, 1.0)
+    let spread = (pitch % 5).to_f32() * 0.08 - 0.16
+    k.voices[pick] = Tine {
+        on: true,
+        gate: true,
+        pitch,
+        seq: k.seq,
+        amp: 0.2 + 0.8 * vel,
+        dt: hz / k.sr,
+        // Carry the old phase over on a restrike so the waveform does not jump.
+        carrier: if found { k.voices[pick].carrier } else { 0.0 },
+        env: 1.0,
+        bark: 1.0,
+        bell: 1.0,
+        attack: if found { k.voices[pick].env * k.voices[pick].attack } else { 0.0 },
+        env_fall: std.f32.exp((0.0 - (0.8 + 2.2 * height)) / k.sr),
+        depth: (0.05 + 0.3 * vel * vel) * (1.25 - 0.7 * height),
+        left: 1.0 - spread,
+        right: 1.0 + spread,
+    }
+}
+
+pub fn Keys.note_off(mut k: Keys, pitch: u8) {
+    for i in 0..KEYS_VOICES {
+        if k.voices[i].pitch == pitch { k.voices[i].gate = false }
+    }
+}
+
+pub fn Keys.all_notes_off(mut k: Keys) {
+    for i in 0..KEYS_VOICES { k.voices[i].gate = false }
+}
+
+/// Adds `frames` interleaved stereo frames to `out`.
+pub fn Keys.render_add(mut k: Keys, mut out: [f32], frames: u64) {
+    if k.is_idle() { return }
+    let sr = k.sr
+    let bark_fall = std.f32.exp(-3.2 / sr)
+    let bell_fall = std.f32.exp(-28.0 / sr)
+    let release = std.f32.exp(-16.0 / sr)
+    let rise = 1.0 / (0.002 * sr)
+    for i in 0..frames {
+        let l: f32 = 0.0
+        let r: f32 = 0.0
+        for j in 0..KEYS_VOICES {
+            if !k.voices[j].on { continue }
+            let v = k.voices[j]
+            let bark = audio.fast_sin01(v.bark_phase) * v.depth * (0.25 + 0.75 * v.bark)
+            let bell = audio.fast_sin01(v.bell_phase) * 0.07 * v.bell * v.amp
+            let x = audio.fast_sin01(v.carrier + bark + bell) * v.env * v.attack * v.amp * 0.3
+            l = l + x * v.left
+            r = r + x * v.right
+            k.voices[j].carrier = audio.wrap01(v.carrier + v.dt)
+            k.voices[j].bark_phase = audio.wrap01(v.bark_phase + v.dt)
+            k.voices[j].bell_phase = audio.wrap01(v.bell_phase + v.dt * 14.0)
+            k.voices[j].attack = std.f32.min(1.0, v.attack + rise)
+            k.voices[j].env = v.env * (if v.gate { v.env_fall } else { release })
+            k.voices[j].bark = v.bark * bark_fall
+            k.voices[j].bell = v.bell * bell_fall
+            if v.env < 0.0002 { k.voices[j].on = false }
+        }
+        // A slow side-to-side tremolo, as on a suitcase piano.
+        k.tremolo = audio.wrap01(k.tremolo + 4.6 / sr)
+        let sway = audio.fast_sin01(k.tremolo) * 0.16
+        out[i * 2] = out[i * 2] + l * (1.0 + sway)
+        out[i * 2 + 1] = out[i * 2 + 1] + r * (1.0 - sway)
+    }
+}

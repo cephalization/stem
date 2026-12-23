@@ -65,8 +65,8 @@ test "a replica stamps its edits after everything it has seen" {
 test "a snapshot rebuilds the project and survives the wire format" {
     let r = Replica.new(7)
     let t = r.fresh_id()
-    r.commit(.Track { id: t, rec: TrackRec { name: "Bass", kind: .Synth, order: 1 } })
-    r.commit(.Mix { id: t, rec: MixRec { gain_milli: 500, mute: true } })
+    r.commit(.Track { id: t, rec: TrackRec { name: "Bass", kind: .Synth, order: 1, patch: PATCH_LEAD } })
+    r.commit(.Mix { id: t, rec: MixRec { gain_milli: 500, mute: true, pan_milli: -250, reverb_milli: 300, delay_milli: 450 } })
     let c = r.fresh_id()
     r.commit(.Clip { id: c, rec: ClipRec { track: t, start: 0, len: 4 * PPQ } })
     let n = r.fresh_id()
@@ -83,6 +83,8 @@ test "a snapshot rebuilds the project and survives the wire format" {
     bind.finished(bytes.view_of(), rd)?
     assert same(r.project, copy)
     assert copy.mix(t).mute && copy.mix(t).gain_milli == 500
+    assert copy.mix(t).pan_milli == -250 && copy.mix(t).reverb_milli == 300 && copy.mix(t).delay_milli == 450
+    assert copy.tracks.get_view(t) is .Some(s) && s.rec.patch == PATCH_LEAD
     assert copy.latest() == 5
 }
 
@@ -94,8 +96,8 @@ priv fn draw_op(mut t: std.Tape) -> Op {
     let gone = t.pick(4) == 0
     let body = match t.pick(5) {
         0 => Body.Tempo { milli_bpm: 60_000 + x.to_u32() * 500 },
-        1 => Body.Track { id, rec: TrackRec { name: "t$x", kind: if x % 2 == 0 { .Drums } else { .Synth }, order: x.to_u32(), deleted: gone } },
-        2 => Body.Mix { id, rec: MixRec { gain_milli: x.to_u32() * 5, mute: gone } },
+        1 => Body.Track { id, rec: TrackRec { name: "t$x", kind: if x % 2 == 0 { .Drums } else { .Synth }, order: x.to_u32(), deleted: gone, patch: x.to_u8() % 5 } },
+        2 => Body.Mix { id, rec: MixRec { gain_milli: x.to_u32() * 5, mute: gone, pan_milli: x.to_i32() * 10 - 1000, reverb_milli: x.to_u32(), delay_milli: x.to_u32() * 3 } },
         3 => Body.Clip { id, rec: ClipRec { track: other, start: x * 10, len: 960, deleted: gone } },
         _ => Body.Note { id, rec: NoteRec { clip: other, pitch: x.to_u8() % 128, vel: 90, start: x, len: 120, deleted: gone } },
     }
@@ -129,4 +131,12 @@ test "replicas converge on any delivery order, with duplicates" {
         }
         same(a, b)
     }
+}
+
+test "a track is a bass and a mix is centred with a little reverb unless it says otherwise" {
+    let t = TrackRec { name: "New", kind: .Synth, order: 0 }
+    assert t.patch == PATCH_BASS && PATCH_NAMES[t.patch.to_u64()] == "Bass"
+    let m = MixRec {}
+    assert m.pan_milli == 0 && m.delay_milli == 0 && m.reverb_milli == 120 && m.gain_milli == 800
+    assert MixRec { mute: true, ..m }.reverb_milli == 120
 }

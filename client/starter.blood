@@ -1,32 +1,126 @@
 namespace stem.client
 
+priv const SIXTEENTH: u64 = stem.model.PPQ / 4
+priv const BAR: u64 = 4 * stem.model.PPQ
+
 priv fn hit(mut s: Session, clip: stem.model.Id, pitch: u8, vel: u8, sixteenth: u64, len: u64) {
     let id = s.replica.fresh_id()
-    s.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel, start: sixteenth * stem.model.PPQ / 4, len } })
+    s.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel, start: sixteenth * SIXTEENTH, len } })
+}
+
+priv fn track(mut s: Session, name: str, kind: stem.model.TrackKind, order: u32, patch: u8, mix: stem.model.MixRec) -> stem.model.Id {
+    let id = s.replica.fresh_id()
+    s.edit(.Track { id, rec: stem.model.TrackRec { name: name.clone(), kind, order, patch } })
+    s.edit(.Mix { id, rec: mix })
+    id
+}
+
+/// A one-bar clip on `track` at bar `bar`. The app's editor works on one bar at a time, so
+/// everything here is built from one-bar clips.
+priv fn bar_clip(mut s: Session, track: stem.model.Id, bar: u64) -> stem.model.Id {
+    let id = s.replica.fresh_id()
+    s.edit(.Clip { id, rec: stem.model.ClipRec { track, start: bar * BAR, len: BAR } })
+    id
 }
 
 /// Fills an empty project with a drum track and a bass track holding a one-bar idea each,
 /// so a new session starts with something playing instead of a blank timeline.
 pub fn Session.add_starter(mut s: Session) {
-    let bar = 4 * stem.model.PPQ
-    let drums = s.replica.fresh_id()
-    s.edit(.Track { id: drums, rec: stem.model.TrackRec { name: "Drums", kind: .Drums, order: 0 } })
-    let beat = s.replica.fresh_id()
-    s.edit(.Clip { id: beat, rec: stem.model.ClipRec { track: drums, start: 0, len: bar } })
+    let drums = track(mut s, "Drums", .Drums, 0, 0, stem.model.MixRec { gain_milli: 800, reverb_milli: 70 })
+    let beat = bar_clip(mut s, drums, 0)
     for q in 0..4 { hit(mut s, beat, 36, 118, q * 4, 120) }
     hit(mut s, beat, 38, 105, 4, 120)
     hit(mut s, beat, 38, 105, 12, 120)
     for e in 0..8 { hit(mut s, beat, 42, if e % 2 == 0 { 70 } else { 95 }, e * 2, 60) }
     hit(mut s, beat, 46, 80, 14, 120)
 
-    let bass = s.replica.fresh_id()
-    s.edit(.Track { id: bass, rec: stem.model.TrackRec { name: "Bass", kind: .Synth, order: 1 } })
-    let line = s.replica.fresh_id()
-    s.edit(.Clip { id: line, rec: stem.model.ClipRec { track: bass, start: 0, len: bar } })
+    let bass = track(mut s, "Bass", .Synth, 1, stem.model.PATCH_BASS, stem.model.MixRec { gain_milli: 800, reverb_milli: 0 })
+    let line = bar_clip(mut s, bass, 0)
     hit(mut s, line, 33, 110, 0, 300)
     hit(mut s, line, 33, 90, 3, 200)
     hit(mut s, line, 45, 100, 6, 200)
     hit(mut s, line, 36, 105, 8, 300)
     hit(mut s, line, 38, 100, 11, 200)
     hit(mut s, line, 43, 95, 14, 200)
+}
+
+/// Fills an empty project with an eight-bar loop in A minor that shows off the instruments
+/// and effects: drums, bass, a pad and a plucked line that plays against its own echo.
+/// The chords move A, C, G, D, then A, C, E, G, with a drum fill at the end of each half.
+///
+/// It only uses what the app's step editor shows: one-bar clips, sixteenth-note steps,
+/// drum rows 36, 38, 39, 42 and 46, and the A minor pentatonic synth rows from 33 to 67.
+pub fn Session.add_demo(mut s: Session) {
+    let drums = track(mut s, "Drums", .Drums, 0, 0, stem.model.MixRec { gain_milli: 820, reverb_milli: 70 })
+    let bass = track(mut s, "Bass", .Synth, 1, stem.model.PATCH_BASS, stem.model.MixRec { gain_milli: 760, reverb_milli: 0 })
+    let pad = track(mut s, "Pad", .Synth, 2, stem.model.PATCH_PAD, stem.model.MixRec { gain_milli: 640, reverb_milli: 380 })
+    let pluck = track(mut s, "Pluck", .Synth, 3, stem.model.PATCH_PLUCK, stem.model.MixRec { gain_milli: 700, pan_milli: 120, reverb_milli: 220, delay_milli: 420 })
+
+    // One row per bar. Bass: the root and its octave. Pad: the chord. Pluck: six notes on
+    // the 3-3-2 steps below, which a dotted-eighth echo answers on the steps in between.
+    let roots: [u8; 8] = [33, 36, 43, 38, 33, 36, 40, 43]
+    let octaves: [u8; 8] = [45, 48, 55, 50, 45, 48, 52, 55]
+    let chords: [[u8; 4]; 8] = [
+        [52, 55, 57, 60], [52, 55, 60, 62], [50, 55, 57, 62], [50, 57, 62, 64],
+        [55, 57, 60, 64], [55, 60, 62, 64], [52, 55, 62, 64], [50, 55, 57, 62],
+    ]
+    let steps: [u64; 6] = [0, 3, 6, 8, 11, 14]
+    let lines: [[u8; 6]; 8] = [
+        [64, 60, 67, 64, 57, 60], [64, 62, 67, 64, 60, 62], [62, 57, 67, 62, 55, 57], [62, 57, 64, 62, 57, 64],
+        [67, 64, 60, 67, 64, 57], [67, 62, 64, 67, 62, 60], [64, 62, 67, 64, 55, 62], [62, 57, 62, 67, 62, 64],
+    ]
+
+    for bar in 0..8 {
+        let second_half = bar >= 4
+        let fill = bar == 3 || bar == 7
+
+        let beat = bar_clip(mut s, drums, bar)
+        for q in 0..4 {
+            // The big fill drops the last kick to make room for the snare.
+            if !(bar == 7 && q == 3) { hit(mut s, beat, 36, 120, q * 4, 120) }
+            hit(mut s, beat, 42, 52, q * 4, 60)
+            if second_half { hit(mut s, beat, 42, 40, q * 4 + 1, 60) }
+            let open_step = q * 4 + 2
+            if !(fill && open_step == 14) && !(bar == 7 && open_step == 10) { hit(mut s, beat, 46, 80, open_step, 120) }
+        }
+        hit(mut s, beat, 39, 105, 4, 120)
+        hit(mut s, beat, 39, 108, 12, 120)
+        if second_half {
+            hit(mut s, beat, 38, 90, 4, 120)
+            hit(mut s, beat, 38, 94, 12, 120)
+        }
+        if bar == 1 || bar == 5 { hit(mut s, beat, 36, 88, 15, 120) }
+        if bar == 3 {
+            hit(mut s, beat, 38, 70, 11, 120)
+            hit(mut s, beat, 38, 82, 13, 120)
+            hit(mut s, beat, 38, 94, 14, 120)
+            hit(mut s, beat, 38, 108, 15, 120)
+        }
+        if bar == 7 {
+            hit(mut s, beat, 38, 74, 10, 120)
+            hit(mut s, beat, 38, 68, 11, 120)
+            hit(mut s, beat, 38, 84, 13, 120)
+            hit(mut s, beat, 38, 98, 14, 120)
+            hit(mut s, beat, 38, 114, 15, 120)
+        }
+
+        let low = bar_clip(mut s, bass, bar)
+        hit(mut s, low, roots[bar], 112, 0, 440)
+        hit(mut s, low, roots[bar], 96, 3, 200)
+        hit(mut s, low, octaves[bar], 100, 6, 200)
+        hit(mut s, low, roots[bar], 108, 8, 440)
+        hit(mut s, low, roots[bar], 94, 11, 200)
+        hit(mut s, low, octaves[bar], 102, 14, 200)
+        if second_half { hit(mut s, low, octaves[bar], 86, 10, 200) }
+
+        let chord = bar_clip(mut s, pad, bar)
+        for pitch in chords[bar] { hit(mut s, chord, pitch, 88, 0, BAR) }
+
+        let line = bar_clip(mut s, pluck, bar)
+        for i in 0..6 {
+            let vel: u8 = if steps[i] % 8 == 0 { 104 } else { 88 }
+            hit(mut s, line, lines[bar][i], vel, steps[i], 200)
+        }
+        if second_half { hit(mut s, line, lines[bar][0], 76, 15, 200) }
+    }
 }

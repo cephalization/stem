@@ -9,8 +9,15 @@ pub struct Lane {
     pub track: stem.model.Id
     pub kind: stem.model.TrackKind
     pub order: u32
+    /// The synth sound, an index into `stem.model.PATCH_NAMES`.
+    pub patch: u8
     pub gain: f32
     pub mute: bool
+    /// -1 is hard left, 1 hard right.
+    pub pan: f32
+    /// How much goes to the reverb and to the delay, 0 to 1.
+    pub reverb: f32
+    pub delay: f32
     pub events: Vec<Event>
 }
 
@@ -35,8 +42,12 @@ pub fn arrange(p: stem.model.Project) -> Arrangement {
                     track: id,
                     kind: s.rec.kind,
                     order: s.rec.order,
+                    patch: patch_index(s.rec.patch),
                     gain: mix.gain_milli.to_f32() / 1000.0,
                     mute: mix.mute,
+                    pan: std.f32.clamp(mix.pan_milli.to_f32() / 1000.0, -1.0, 1.0),
+                    reverb: std.f32.min(mix.reverb_milli.to_f32() / 1000.0, 1.0),
+                    delay: std.f32.min(mix.delay_milli.to_f32() / 1000.0, 1.0),
                     events: [],
                 })
             }

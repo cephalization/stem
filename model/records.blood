@@ -6,21 +6,40 @@ pub const PPQ: u64 = 960
 @derive(Copy, Eq, bind.Pack)
 pub enum TrackKind { Drums, Synth }
 
+/// The built-in sounds a synth track can play, as values of `TrackRec.patch`.
+pub const PATCH_BASS: u8 = 0
+pub const PATCH_KEYS: u8 = 1
+pub const PATCH_PAD: u8 = 2
+pub const PATCH_LEAD: u8 = 3
+pub const PATCH_PLUCK: u8 = 4
+/// Patch names, indexed by `TrackRec.patch`. A patch past the end plays as the first.
+pub const PATCH_NAMES: [str; 5] = ["Bass", "Keys", "Pad", "Lead", "Pluck"]
+
 /// What a track is. `order` sorts tracks top to bottom; ties fall back to the id.
+/// `patch` picks a synth track's sound (an index into `PATCH_NAMES`); drum tracks ignore it.
 @derive(Eq, bind.Pack)
 pub struct TrackRec {
     pub name: str
     pub kind: TrackKind
     pub order: u32
     pub deleted: bool = false
+    pub patch: u8 = 0
 }
 
 /// A track's mixer settings, merged separately from `TrackRec` so that one person riding a
-/// fader never undoes another person's rename.
+/// fader never undoes another person's rename. The whole record is one slot: an edit must
+/// carry the fields it is not changing (`MixRec { mute: true, ..old }`), or they fall back
+/// to the defaults.
 @derive(Copy, Eq, bind.Pack)
 pub struct MixRec {
     pub gain_milli: u32 = 800
     pub mute: bool = false
+    /// Stereo position: -1000 is hard left, 0 the centre, 1000 hard right.
+    pub pan_milli: i32 = 0
+    /// How much of the track goes to the shared reverb, 0..1000.
+    pub reverb_milli: u32 = 120
+    /// How much of the track goes to the shared tempo-synced delay, 0..1000.
+    pub delay_milli: u32 = 0
 }
 
 /// A region on a track's timeline. Notes inside it are positioned relative to `start`.
