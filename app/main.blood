@@ -135,7 +135,8 @@ pub fn main() -> u8 {
             // A steady clock pumps the network and moves the playhead whether or not anyone
             // is touching the window.
             while r.next(mut state, { _s, mut sh =>
-                sh.window(0u8, "stem", size.0, size.1)
+                // The unified toolbar centres the window's own buttons on the top bar's row.
+                sh.window_with(0u8, "stem", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: size.0, h: size.1 }, toolbar: .Unified {} } })
                 sh.every("tick", std.time.millis(33), Msg.Tick)
             }, { _id, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds =>
                 // What MIDI keys have played since the last tick is captured before it.

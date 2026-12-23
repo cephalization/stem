@@ -24,7 +24,7 @@ pub const SLOT_FAR: u32 = 0x1e1d1a
 /// Fills for a track's clips and notes.
 pub const TRACK_HUES: [u32; 6] = [0xd98e4a, 0x6aa9a8, 0xb28bc4, 0x8fb573, 0xcf6f66, 0xc9b458]
 /// Outlines and marks for other people. Never used as a fill for music.
-pub const PERSON_HUES: [u32; 4] = [0xf4a7b9, 0xa9dcf5, 0xc6e59a, 0xf2c48d]
+pub const PERSON_HUES: [u32; 4] = [0xf4a7b9, 0xa9dcf5, 0xc6e59a, 0xc9b8ff]
 
 /// The window as it opens.
 pub const WINDOW_W: f32 = 1180.0
@@ -53,7 +53,7 @@ pub const EDGE: f32 = SP16
 /// Where ink starts inside something that starts at `EDGE`: track dots, row labels, titles.
 pub const INSET: f32 = SP8
 /// Room the top bar leaves for the window's close, minimise and zoom buttons.
-pub const TRAFFIC_W: f32 = 84.0
+pub const TRAFFIC_W: f32 = 92.0
 /// Width of a track's header on the timeline and of a row's label in the editor, so bar 1
 /// and step 1 start at the same x. In a window narrower than `NARROW_W` (a phone held
 /// upright) the editor's labels are `LABEL_W` instead.

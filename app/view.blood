@@ -114,7 +114,7 @@ priv fn top_bar(s: State, mut v: ui.View<Msg>) {
     let one_row = v.width() >= need
     let roomy = !one_row || v.width() >= need + SP16
     // The top row starts clear of the window's own buttons and ends at the right edge.
-    v.row("top", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: TRAFFIC_W, top: SP8, right: EDGE, bottom: SP8, specified: true } }) { mut v =>
+    v.row("top", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: TRAFFIC_W, top: SP4, right: EDGE, bottom: SP4, specified: true } }) { mut v =>
         transport(s, mut v, roomy)
         if one_row {
             v.space()

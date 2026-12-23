@@ -55,10 +55,8 @@ Add it under the milestone it blocks.
   rebuild every machine and restart the server together.
 - Long-note end caps can show a 1-pixel nib at some row heights. Dragging across drum cells
   does not paint several hits.
-- The window's traffic lights are not centred on the top bar. `ui.app.Toolbar.Unified` fixes
-  it (see `docs/DESIGN.md`) but needs a real click test that Play still takes presses.
-- The fourth person colour (`#f2c48d`) is close to the accent gold; a peer's pill and ring
-  can read as the primary action.
+- Presses on the top bar under the unified toolbar were checked with an AppKit hit-test
+  probe, not a real click in the app.
 - Cmd-Z in the track name field undoes the project, not the text. Faders have no keyboard control.
 - The app's autosave (`solo.stem`) is not the server's file format; neither tool reads the other's.
 - Cmd-Z in the server address field undoes the project, not the text.

@@ -35,7 +35,7 @@ Warm charcoal, squarer shapes, monospaced numbers. The source of truth is
 | `OK` / `BAD` | `#8fb573` / `#cf6f66` | Connected; muted, deleting |
 | `CELL_ALT` / `SLOT_FAR` | `#282622` / `#1e1d1a` | Empty cells of beats 2 and 4; empty slots past the loop |
 | `TRACK_HUES` | `#d98e4a #6aa9a8 #b28bc4 #8fb573 #cf6f66 #c9b458` | Track fills, chosen from the track's id |
-| `PERSON_HUES` | `#f4a7b9 #a9dcf5 #c6e59a #f2c48d` | Other people's outlines and marks |
+| `PERSON_HUES` | `#f4a7b9 #a9dcf5 #c6e59a #c9b8ff` | Other people's outlines and marks. None may sit near `ACCENT` gold, or a person reads as the primary action |
 | `SP4` … `SP32` | 4, 8, 12, 16, 24, 32 | The spacing scale (see below) |
 | `RADIUS` | 5 | Corners (3 for step cells) |
 | `GAP` | 3 | Between cells, clips and rows of the two grids |
@@ -134,10 +134,11 @@ clip row ("Bar n", Duplicate, Delete clip at the far edge), beat ruler, steps, s
 Body text is at least 4.5:1 everywhere. The quiet pairs at the bottom are deliberate: empty
 cells should recede, and a soft note is still told from an empty cell by its colour.
 
+- **Window chrome:** the window uses `ui.app.Toolbar.Unified`, which puts the close, minimise
+  and zoom buttons on the centre line of a 52-point top bar (44-point controls, `SP4` above
+  and below, `TRAFFIC_W` clear on the left).
+
 Known gaps:
 
-- The window's close, minimise and zoom buttons sit about 15 points down; the top bar's
-  centre is at 30. `ui.app.Toolbar.Unified` would centre them on a 52-point bar, but nobody
-  has checked that presses still reach buttons drawn under an `NSToolbar`.
 - Editor rows share the available height (synth 22 to 44 points, drums 32 to 44),
   so at the default window size synth cells are about 22 points tall, under `TOUCH`.
