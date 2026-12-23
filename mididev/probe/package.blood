@@ -1,0 +1,10 @@
+/// `midi-probe`: prints what MIDI devices send, to check a keyboard is seen and heard.
+/// Build with `blood build stem.mididev.probe.main -o build/midi-probe`.
+Package {
+    name: "stem.mididev.probe"
+    entry: "stem.mididev.probe.main"
+    caps: [.Env, .Stdio]
+    deps: [
+        Dep { name: "stem.mididev", allow_ffi: true }
+    ]
+}

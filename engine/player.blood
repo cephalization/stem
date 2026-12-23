@@ -66,6 +66,14 @@ pub struct Player {
     priv clock: u64
     /// State of the filter that keeps the master centred on zero, per channel: last input, last output.
     priv centre: [f32; 4]
+    priv metronome: bool
+    /// The beat (in ticks) the metronome clicks on next.
+    priv click_at: u64
+    /// The click now sounding: its level (falling to nothing), phase in turns, and pitch as
+    /// turns per frame.
+    priv click_level: f32
+    priv click_phase: f32
+    priv click_turn: f32
 }
 
 /// How long the effects keep running after the last instrument goes quiet.
@@ -103,6 +111,11 @@ pub fn Player.new() -> Player {
         tail: 0,
         clock: 0,
         centre: [0.0; 4],
+        metronome: false,
+        click_at: 0,
+        click_level: 0.0,
+        click_phase: 0.0,
+        click_turn: 0.0,
     }
 }
 
@@ -194,7 +207,8 @@ pub fn Player.set_arrangement(mut p: Player, a: Arrangement) {
     }
     p.plays = move plays
     p.milli_bpm = a.milli_bpm
-    p.echo.set_frames(dotted_eighth(a.milli_bpm))
+    // With echoes ringing, the delay time crossfades to the new tempo; in silence it jumps.
+    if p.tail == 0 { p.echo.jump_to(dotted_eighth(a.milli_bpm)) } else { p.echo.set_frames(dotted_eighth(a.milli_bpm)) }
 }
 
 priv fn release_all(mut p: Player) {
@@ -208,6 +222,53 @@ priv fn locate(mut p: Player, tick: u64) {
     release_all(mut p)
     p.pos = tick << FRAC
     for play in mut p.plays { play.cursor = first_at_or_after(play.events, tick) }
+    p.click_at = beat_at_or_after(tick)
+}
+
+priv fn beat_at_or_after(tick: u64) -> u64 { (tick + stem.model.PPQ - 1) / stem.model.PPQ * stem.model.PPQ }
+
+/// Turns the metronome on or off: a click on every beat while the transport runs, higher
+/// and louder on the first beat of each bar. It is this player's alone: not part of the
+/// project, not sent to anyone, and off unless asked for (so `stem-render` never has it).
+pub fn Player.set_metronome(mut p: Player, on: bool) {
+    p.metronome = on
+    p.click_at = beat_at_or_after(p.pos >> FRAC)
+}
+
+pub fn Player.metronome(p: Player) -> bool { p.metronome }
+
+priv const CLICK_HZ: f32 = 1000.0
+priv const ACCENT_HZ: f32 = 1600.0
+/// Per-frame fall of a click: 60 dB down in about 60 ms.
+priv const CLICK_FALL: f32 = 0.9976
+priv const CLICK_QUIET: f32 = 0.0005
+
+/// Starts a click if the playhead has reached the next beat. Returns the tick of the beat
+/// after, for the caller to stop at.
+priv fn tick_metronome(mut p: Player) -> u64 {
+    let tick = p.pos >> FRAC
+    if tick >= p.click_at {
+        let beat = tick / stem.model.PPQ
+        let accent = beat % 4 == 0
+        p.click_level = if accent { 0.5 } else { 0.3 }
+        p.click_phase = 0.0
+        p.click_turn = (if accent { ACCENT_HZ } else { CLICK_HZ }) / SAMPLE_RATE.to_f32()
+        p.click_at = (beat + 1) * stem.model.PPQ
+    }
+    p.click_at
+}
+
+/// Adds the sounding click, if any, to `frames` frames of `out` from frame `at`.
+priv fn click(mut p: Player, mut out: [f32], at: u64, frames: u64) {
+    if p.click_level < CLICK_QUIET { return }
+    for i in 0..frames {
+        let x = audio.fast_sin01(p.click_phase) * p.click_level
+        out[(at + i) * 2] = out[(at + i) * 2] + x
+        out[(at + i) * 2 + 1] = out[(at + i) * 2 + 1] + x
+        p.click_phase = audio.wrap01(p.click_phase + p.click_turn)
+        p.click_level = p.click_level * CLICK_FALL
+    }
+    if p.click_level < CLICK_QUIET { p.click_level = 0.0 }
 }
 
 pub fn Player.play(mut p: Player) { p.playing = true }
@@ -290,6 +351,7 @@ priv fn Rig.render(mut r: Rig, mut scratch: [f32], mut out: [f32], mut reverb_in
         return false
     }
     for i in 0..frames * 2 { scratch[i] = 0.0 }
+    trim_tails(mut r.synth)
     r.synth.render_stereo_add(mut scratch, frames)
     r.keys.render_add(mut scratch, frames)
     if !r.drums.is_idle() {
@@ -356,6 +418,10 @@ pub fn Player.render(mut p: Player, mut out: [f32], frames: u64) requires frames
         if p.playing && step > 0 {
             if p.loop_on && (p.pos >> FRAC) >= p.loop_end { locate(mut p, p.loop_start) }
             let next = fire(mut p)
+            if p.metronome {
+                let beat = tick_metronome(mut p)
+                if beat < next { next = beat }
+            }
             if p.loop_on && p.loop_end < next { next = p.loop_end }
             if next != std.u64.MAX {
                 // Frames until the playhead reaches `next`, rounded up, and at least one.
@@ -368,6 +434,7 @@ pub fn Player.render(mut p: Player, mut out: [f32], frames: u64) requires frames
         } else {
             mix(mut p, mut out, done, n)
         }
+        click(mut p, mut out, done, n)
         done += n
     }
     // Soft limit so stacked tracks saturate instead of wrapping.

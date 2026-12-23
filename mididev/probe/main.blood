@@ -1,0 +1,50 @@
+namespace stem.mididev.probe
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
+
+priv fn line(e: stem.mididev.Event) -> str {
+    let ms = e.age_us / 1000
+    match e.what {
+        .NoteOn => "note on   ch ${e.channel + 1}  note ${e.number}  vel ${e.value}  (${ms} ms ago)",
+        .NoteOff => "note off  ch ${e.channel + 1}  note ${e.number}  vel ${e.value}  (${ms} ms ago)",
+        .Control => if e.number == stem.mididev.SUSTAIN { "sustain   ch ${e.channel + 1}  ${if e.value >= 64 { "down" } else { "up" }}" } else { "control   ch ${e.channel + 1}  cc ${e.number}  value ${e.value}" },
+        .Bend => "bend      ch ${e.channel + 1}  ${e.bend}",
+    }
+}
+
+priv fn list_sources() -> u32 needs { stem.mididev.Midi, std.sys.Stdio } {
+    let names = stem.mididev.source_names()
+    say("${names.len()} MIDI source(s)")
+    for n in names { say("  $n") }
+    names.len().to_u32()
+}
+
+/// `midi-probe [SECONDS]`: lists the MIDI sources, then prints every note, controller and
+/// pitch-bend event for SECONDS (default 10). Sources plugged in meanwhile are picked up.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let seconds = if args.len() > 0 { try { std.num.parse_u64(args[0])? } catch { std.Malformed { .. } => 10, std.Overflow {} => 10 } } else { 10 }
+    provide { stem.mididev.Midi } {
+        let started = stem.mididev.Midi.start()
+        if started != 0 {
+            std.sys.Stdio.eprintln("midi-probe: cannot reach CoreMIDI (start returned $started)")
+            return 1
+        }
+        let seen = list_sources()
+        say("listening for $seconds s")
+        let events: u64 = 0
+        // Poll every 2 ms.
+        for _ in 0..seconds * 500 {
+            loop {
+                let .Some(e) = stem.mididev.next() else { break }
+                say(line(e))
+                events += 1
+            }
+            if stem.mididev.Midi.sources() != seen { seen = list_sources() }
+            stem.mididev.Midi.sleep_us(2000)
+        }
+        say("$events event(s), ${stem.mididev.Midi.dropped()} dropped")
+        stem.mididev.Midi.stop()
+        0
+    }
+}

@@ -26,7 +26,7 @@ pub fn analog_patch(patch: u8) -> audio.AnalogPatch {
             mod_attack_ms: 700.0, mod_decay_ms: 1500.0, mod_sustain: 0.6, mod_release_ms: 900.0,
             lfo1_shape: .Sine, lfo1_rate_hz: 0.31, lfo1_pitch_cents: 3.0,
             lfo2_shape: .Tri, lfo2_rate_hz: 0.21, lfo2_cutoff_oct: 0.3,
-            glide_ms: 0.0, drift: 0.6, drift_cents: 6.0, pan_spread: 0.6, vel_amp: 0.5, gain: 0.4,
+            glide_ms: 0.0, drift: 0.6, drift_cents: 6.0, pan_spread: 0.6, vel_amp: 0.7, gain: 0.43,
         }
     }
     if which == stem.model.PATCH_LEAD {

@@ -1,0 +1,133 @@
+namespace stem.mididev
+
+/// MIDI input from every source on this Mac, including ones plugged in later. `start`
+/// once, then call `next()` (or `poll`) often from one thread: the app's tick or its
+/// audio loop. Nothing here blocks except `start`, which waits for the MIDI server.
+pub shareable extern service Midi {
+    /// Starts listening. Returns 0, or negative if MIDI is not available: -2 means the
+    /// MIDI server could not be reached, -4 that it did not answer within five seconds.
+    /// Starting twice is fine.
+    fn start() -> i32 = "stem_midi_start"
+    fn stop() = "stem_midi_stop"
+    /// The oldest waiting event, packed, or 0 if there is none. Use `next()` instead.
+    fn poll() -> u64 = "stem_midi_poll"
+    /// How many sources are connected now.
+    fn sources() -> u32 = "stem_midi_sources"
+    /// Writes the name of connected source `index` as UTF-8; returns its length, 0 if none.
+    fn source_name(index: u32, mut out: [u8]) -> u64 = "stem_midi_source_name"
+    /// Events lost because nobody polled while 1024 piled up.
+    fn dropped() -> u64 = "stem_midi_dropped"
+    fn sleep_us(us: u32) = "stem_midi_sleep_us"
+    /// Test only: decodes Universal MIDI Packet words as if a device had sent them. Needs
+    /// no MIDI server and no `start`.
+    fn test_feed(words: [u32]) = "stem_midi_test_feed"
+    /// Test only: makes a virtual source in this process and connects to it. 0 or negative.
+    fn test_source() -> i32 = "stem_midi_test_source"
+    /// Test only: sends one three-byte message from the virtual source. 0 or negative.
+    fn test_send(status: u32, a: u32, b: u32) -> i32 = "stem_midi_test_send"
+}
+
+@derive(Copy, Eq)
+pub enum What { NoteOn, NoteOff, Control, Bend }
+
+/// The sustain pedal's controller number. It is down when the value is 64 or more.
+pub const SUSTAIN: u8 = 64
+pub const MOD_WHEEL: u8 = 1
+
+/// One thing a MIDI device did.
+@derive(Copy, Eq)
+pub struct Event {
+    pub what: What
+    /// 0 to 15.
+    pub channel: u8
+    /// The note for `NoteOn` and `NoteOff`, the controller number for `Control`.
+    pub number: u8
+    /// Velocity (1 to 127 for a `NoteOn`; a note-on with velocity 0 arrives as a `NoteOff`),
+    /// or the controller's value, 0 to 127.
+    pub value: u8
+    /// For `Bend`: -8192 (all the way down) to 8191, 0 at rest.
+    pub bend: i16 = 0
+    /// How long ago it happened when it was polled, in microseconds, by the device
+    /// driver's timestamp.
+    pub age_us: u32 = 0
+}
+
+/// Unpacks what `Midi.poll` returns. `None` for 0 (nothing waiting) or anything unknown.
+pub fn decode(raw: u64) -> Option<Event> {
+    let channel = ((raw >> 4) & 0xf).to_u8()
+    let number = ((raw >> 8) & 0x7f).to_u8()
+    let wide = (raw >> 16) & 0xffff
+    let value = (wide & 0x7f).to_u8()
+    let age_us = (raw >> 32).to_u32()
+    match raw & 0xf {
+        1 => .Some(Event { what: .NoteOff, channel, number, value, age_us }),
+        2 => .Some(Event { what: .NoteOn, channel, number, value, age_us }),
+        3 => .Some(Event { what: .Control, channel, number, value, age_us }),
+        4 => .Some(Event { what: .Bend, channel, number: 0, value: 0, bend: (std.num.min(wide, 16383).to_i64() - 8192).to_i16(), age_us }),
+        _ => .None,
+    }
+}
+
+/// The oldest event not yet taken, if any.
+pub fn next() -> Option<Event> needs { Midi } { decode(Midi.poll()) }
+
+/// How many frames ago an event happened, at `sample_rate`: for placing a note where it
+/// was played instead of where it was noticed.
+pub fn Event.frames_ago(e: Event, sample_rate: u64) -> u64 { e.age_us.to_u64() * sample_rate / 1_000_000 }
+
+/// The names of the connected sources, in the order `Midi.source_name` numbers them.
+pub fn source_names() -> Vec<str> needs { Midi } {
+    let names: Vec<str> = []
+    let room = Vec.filled<u8>(256, 0u8)
+    for i in 0..Midi.sources().to_u64() {
+        let len = std.num.min(Midi.source_name(i.to_u32(), mut room), 256)
+        if len > 0 { names.push(std.text.from_utf8_lossy(room.view_of()[0..len])) }
+    }
+    names
+}
+
+/// The sustain pedal, worked out so the app need not: feed it every event and play what
+/// it gives back. While the pedal is down a `NoteOff` is held back; when the pedal comes
+/// up, every held-back note is released. Other events pass straight through, and the
+/// pedal's own `Control` events are swallowed. One per instrument being played.
+pub struct Pedal {
+    priv down: bool = false
+    /// Keys still physically held, and notes whose release is waiting for the pedal.
+    priv held: [bool; 128] = [false; 128]
+    priv waiting: [bool; 128] = [false; 128]
+}
+
+/// Adds to `out` what should be played for `e`. `out` is not cleared and is only pushed
+/// to, so give it room (`Vec.with_capacity`) and this never allocates: at most one event,
+/// or as many as there are ringing notes when the pedal comes up.
+pub fn Pedal.feed(mut p: Pedal, e: Event, mut out: Vec<Event>) {
+    let n = (e.number & 0x7f).to_u64()
+    match e.what {
+        .NoteOn => {
+            p.held[n] = true
+            p.waiting[n] = false
+            out.push(e)
+        }
+        .NoteOff => {
+            p.held[n] = false
+            if p.down { p.waiting[n] = true } else { out.push(e) }
+        }
+        .Control => {
+            if e.number != SUSTAIN {
+                out.push(e)
+                return
+            }
+            p.down = e.value >= 64
+            if p.down { return }
+            for i in 0..128 {
+                if p.waiting[i] {
+                    p.waiting[i] = false
+                    out.push(Event { what: .NoteOff, channel: e.channel, number: i.to_u8(), value: 0, age_us: e.age_us })
+                }
+            }
+        }
+        .Bend => out.push(e),
+    }
+}
+
+pub fn Pedal.is_down(p: Pedal) -> bool { p.down }

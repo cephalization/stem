@@ -28,6 +28,22 @@ pub struct Arrangement {
     pub lanes: Vec<Lane>
     /// Where the last note ends.
     pub end: u64
+    /// The swing already applied to every event's position, 0 to `stem.model.SWING_MAX`.
+    pub swing_milli: u32 = 0
+}
+
+/// Where a position on the straight timeline is played with swing. Each eighth note is
+/// bent in the middle: its first half is stretched and its second squeezed, so a note on
+/// the off-beat sixteenth comes late (at most on the last triplet of the eighth, at
+/// `SWING_MAX`) while notes on the eighths stay put. Positions keep their order.
+pub fn swung(tick: u64, swing_milli: u32) -> u64 {
+    let eighth = stem.model.PPQ / 2
+    let half = eighth / 2
+    let push = eighth / 6 * std.num.min(swing_milli, stem.model.SWING_MAX).to_u64() / stem.model.SWING_MAX.to_u64()
+    if push == 0 { return tick }
+    let at = tick % eighth
+    let bent = if at < half { at * (half + push) / half } else { half + push + (at - half) * (half - push) / half }
+    tick - at + bent
 }
 
 pub fn Arrangement.empty() -> Arrangement { Arrangement { milli_bpm: 120_000, lanes: [], end: 0 } }
@@ -55,13 +71,16 @@ pub fn arrange(p: stem.model.Project) -> Arrangement {
     }
     lanes.sort_by { a, b => if a.order == b.order { a.track.cmp(b.track) } else { a.order.cmp(b.order) } }
 
+    let swing = p.swing()
     let end: u64 = 0
     for n in p.notes.values_view() {
         if n.rec.deleted { continue }
         let .Some(c) = p.clips.get_view(n.rec.clip) else { continue }
         if c.rec.deleted || n.rec.start >= c.rec.len { continue }
-        let len = std.num.min(n.rec.len, c.rec.len - n.rec.start)
-        let start = c.rec.start + n.rec.start
+        let straight = std.num.min(n.rec.len, c.rec.len - n.rec.start)
+        let start = swung(c.rec.start + n.rec.start, swing)
+        // The end swings too, so a note still stops where the next one on its grid starts.
+        let len = std.num.max(swung(c.rec.start + n.rec.start + straight, swing), start + 1) - start
         for lane in mut lanes {
             if lane.track == c.rec.track {
                 lane.events.push(Event { start, len, pitch: n.rec.pitch, vel: n.rec.vel })
@@ -72,5 +91,5 @@ pub fn arrange(p: stem.model.Project) -> Arrangement {
     for lane in mut lanes {
         lane.events.sort_by { a, b => if a.start == b.start { a.pitch.cmp(b.pitch) } else { a.start.cmp(b.start) } }
     }
-    Arrangement { milli_bpm: p.tempo.rec, lanes: move lanes, end }
+    Arrangement { milli_bpm: p.tempo.rec, lanes: move lanes, end, swing_milli: swing }
 }

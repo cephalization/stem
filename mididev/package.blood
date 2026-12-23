@@ -1,0 +1,12 @@
+/// `stem.mididev`: MIDI input from every connected device. A C shim owns the CoreMIDI
+/// client; its receive callback only pushes into a lock-free ring that Blood drains.
+Package {
+    name: "stem.mididev"
+    ffi: Ffi {
+        symbols: ["stem_midi_*"]
+        macos: Link {
+            c_sources: ["coremidi.c"]
+            frameworks: ["CoreMIDI", "CoreFoundation"]
+        }
+    }
+}

@@ -188,7 +188,9 @@ pub fn DrumKit.step(mut k: DrumKit) -> (f32, f32) {
         // and loud for longer than a plain decay, plus a short bright click on the front.
         let hz = 50.0 + 105.0 * k.kick.b + 240.0 * k.kick.c
         k.kick.p1 = turn(k.kick.p1, hz, sr)
-        let body = audio.tanh7(audio.fast_sin01(k.kick.p1) * k.kick.a * (0.6 + 1.6 * k.kick.amp)) * 0.56
+        // The drive flattens the top, so a soft hit would be nearly as loud as a hard one
+        // without the level after it.
+        let body = audio.tanh7(audio.fast_sin01(k.kick.p1) * k.kick.a * (0.6 + 1.6 * k.kick.amp)) * 0.56 * (0.4 + 0.6 * k.kick.amp)
         let click = k.click_hp.step(.HighPass, n) * k.kick.c * k.kick.amp * 0.12
         let x = body + click
         l = l + x
@@ -204,7 +206,7 @@ pub fn DrumKit.step(mut k: DrumKit) -> (f32, f32) {
         k.snare.p2 = turn(k.snare.p2, 331.0 + 110.0 * k.snare.c, sr)
         let shell = (audio.fast_sin01(k.snare.p1) * 0.55 + audio.fast_sin01(k.snare.p2) * 0.3) * k.snare.b
         let wires = k.snare_hp.step(.HighPass, n) * (k.snare.a * 0.5 + k.snare.c * 0.35)
-        let x = audio.tanh7((shell + wires) * k.snare.amp * 1.5) * 0.48
+        let x = audio.tanh7((shell + wires) * k.snare.amp * 1.5) * 0.48 * (0.5 + 0.5 * k.snare.amp)
         l = l + x
         r = r + x
         k.snare.a = k.snare.a * f.snare_noise

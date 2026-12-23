@@ -1,0 +1,24 @@
+namespace stem.model
+
+/// Where project-wide settings other than tempo are kept: a reserved track slot that is
+/// always marked deleted. Nothing draws or plays a deleted track, and it is saved, sent and
+/// merged like any other, so a setting kept here needs no new kind of edit and no change
+/// to a saved file. No replica makes this id itself: client ids and counters start at 1.
+pub const SETTINGS: Id = Id { client: 0, seq: 0 }
+
+/// Most swing: off-beat sixteenths land on the last triplet of the eighth.
+pub const SWING_MAX: u32 = 1000
+
+/// The edit that sets the project's swing, 0 (straight) to `SWING_MAX`. Commit it like any
+/// other: `replica.commit(stem.model.swing_edit(500))`.
+pub fn swing_edit(milli: u32) -> Body {
+    .Track { id: SETTINGS, rec: TrackRec { name: "", kind: .Drums, order: std.num.min(milli, SWING_MAX), deleted: true } }
+}
+
+/// How far off-beat sixteenths are pushed late, 0 to `SWING_MAX`. Straight until someone sets it.
+pub fn Project.swing(p: Project) -> u32 {
+    match p.tracks.get_view(SETTINGS) {
+        .Some(s) => std.num.min(s.rec.order, SWING_MAX),
+        .None => 0,
+    }
+}

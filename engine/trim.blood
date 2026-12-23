@@ -1,0 +1,29 @@
+namespace stem.engine
+
+/// A voice's envelope below this is treated as over: 60 dB under full level.
+priv const FAINT: f32 = 0.001
+/// Envelope coefficient that finishes a faint voice: another 40 dB down in about 5 ms.
+priv const FINISH: f32 = 0.019
+
+/// Ends analog voices that can no longer be heard. `audio`'s envelope runs a release down
+/// to -100 dB before it frees the voice, and a patch with no sustain holds a silent voice
+/// until its note ends; all that time the voice costs as much as a loud one (its ladder
+/// filter is most of what a track costs). Once a voice is 60 dB down and falling, this
+/// fades it the rest of the way in a few milliseconds instead. Called once per block; it
+/// only reads and writes fields of voices that already exist.
+pub fn trim_tails(mut s: audio.AnalogPolySynth) {
+    for i in 0..s.voices.len() {
+        if !s.voices[i].active { continue }
+        let env = s.voices[i].amp_env
+        if env.value >= FAINT { continue }
+        let falling = match env.stage {
+            .Release => true,
+            // Heading for silence with the key still down: a pluck after its decay.
+            .Decay | .Sustain => env.sustain < FAINT,
+            _ => false,
+        }
+        if !falling { continue }
+        s.voices[i].amp_env.stage = .Release
+        if env.rel_c < FINISH { s.voices[i].amp_env.rel_c = FINISH }
+    }
+}
