@@ -11,17 +11,29 @@ priv const FRAC: u64 = 32
 @derive(Copy)
 priv struct Held { pitch: u8, off: u64 }
 
-/// One track's instruments. Both are kept so a track can change kind without reallocating.
+/// One track's instruments and its place in the mix. All three instruments are kept so a
+/// track can change kind or patch without reallocating.
 priv struct Rig {
     track: stem.model.Id
+    patch: u8
     drums: DrumKit
     synth: audio.AnalogPolySynth
+    keys: Keys
+    /// Where the mix is heading: left and right gain (fader and pan together) and the two
+    /// sends. The values in use glide towards these so a change never clicks.
+    to_left: f32
+    to_right: f32
+    to_reverb: f32
+    to_delay: f32
+    left: f32
+    right: f32
+    reverb: f32
+    delay: f32
 }
 
 priv struct Play {
     rig: u64
     kind: stem.model.TrackKind
-    gain: f32
     mute: bool
     events: Vec<Event>
     /// Index of the next event to start.
@@ -32,6 +44,9 @@ priv struct Play {
 
 /// Plays an `Arrangement` with its own transport. Not shared between collaborators: each
 /// person's app has one, so everyone can loop, stop and audition independently.
+///
+/// Every track is panned and faded into the master, and sends a share of itself to one
+/// reverb and one tempo-synced ping-pong delay that all tracks share.
 pub struct Player {
     priv rigs: Vec<Rig>
     priv plays: Vec<Play>
@@ -42,9 +57,35 @@ pub struct Player {
     priv loop_start: u64
     priv loop_end: u64
     priv scratch: Vec<f32>
+    priv reverb_in: Vec<f32>
+    priv delay_in: Vec<f32>
+    priv reverb: audio.HouseholderFdnReverb
+    priv echo: PingPong
+    /// Frames the effects still have to run for their tails to die away; zero when silent.
+    priv tail: u64
+    priv clock: u64
+    /// State of the filter that keeps the master centred on zero, per channel: last input, last output.
+    priv centre: [f32; 4]
+}
+
+/// How long the effects keep running after the last instrument goes quiet.
+priv const TAIL: u64 = 12 * SAMPLE_RATE
+/// How fast a mix value closes on its target: most of the way in about 8 ms.
+priv const GLIDE: f32 = 0.0026
+priv const REVERB_LEVEL: f32 = 0.9
+priv const DELAY_LEVEL: f32 = 0.8
+
+/// Frames in a dotted eighth note, the delay time.
+priv fn dotted_eighth(milli_bpm: u32) -> u64 {
+    if milli_bpm == 0 { return 18_000 }
+    45_000 * SAMPLE_RATE / milli_bpm.to_u64()
 }
 
 pub fn Player.new() -> Player {
+    let reverb = audio.HouseholderFdnReverb.new(2.3, 14.0, 0.5)
+    reverb.set_input_hpf_hz(200.0)
+    let echo = PingPong.new()
+    echo.set_frames(dotted_eighth(120_000))
     Player {
         rigs: Vec.with_capacity<Rig>(16),
         plays: [],
@@ -55,6 +96,13 @@ pub fn Player.new() -> Player {
         loop_start: 0,
         loop_end: 4 * 4 * stem.model.PPQ,
         scratch: Vec.filled<f32>(MAX_BLOCK * 2, 0.0),
+        reverb_in: Vec.filled<f32>(MAX_BLOCK * 2, 0.0),
+        delay_in: Vec.filled<f32>(MAX_BLOCK * 2, 0.0),
+        reverb: move reverb,
+        echo: move echo,
+        tail: 0,
+        clock: 0,
+        centre: [0.0; 4],
     }
 }
 
@@ -68,12 +116,53 @@ priv fn rig_for(mut rigs: Vec<Rig>, track: stem.model.Id) -> u64 {
         if rigs[i].track == track { return i }
     }
     let sr = SAMPLE_RATE.to_f32()
+    let mix = stem.model.MixRec {}
+    let gain = mix.gain_milli.to_f32() / 1000.0
     rigs.push(Rig {
         track,
+        patch: 0,
         drums: DrumKit.new(sr),
-        synth: audio.AnalogPolySynth.with_config(audio.AnalogPatch.moog_lead_or_bass(), 12, sr, 1 + rigs.len()),
+        synth: audio.AnalogPolySynth.with_config(analog_patch(0), VOICES, sr, 1 + rigs.len()),
+        keys: Keys.new(sr),
+        to_left: gain, to_right: gain, to_reverb: 0.0, to_delay: 0.0,
+        left: gain, right: gain, reverb: 0.0, delay: 0.0,
     })
     rigs.len() - 1
+}
+
+priv fn Rig.note_on(mut r: Rig, kind: stem.model.TrackKind, pitch: u8, vel: f32) {
+    match kind {
+        .Drums => r.drums.trigger(pitch, vel),
+        .Synth => if r.patch == stem.model.PATCH_KEYS { r.keys.note_on(pitch, vel) } else { r.synth.note_on_midi(pitch.to_f32(), vel) },
+    }
+}
+
+priv fn Rig.note_off(mut r: Rig, pitch: u8) {
+    r.synth.note_off_midi(pitch.to_f32())
+    r.keys.note_off(pitch)
+}
+
+/// Points a rig at a lane's sound and mix. A rig seen for the first time starts at its mix
+/// instead of gliding up to it.
+priv fn Rig.aim(mut r: Rig, lane: Lane, fresh: bool) {
+    if lane.patch != r.patch {
+        r.synth.all_notes_off()
+        r.keys.all_notes_off()
+        r.synth.set_patch(analog_patch(lane.patch))
+        r.patch = lane.patch
+    }
+    let (pan_l, pan_r) = audio.equal_power_pan(lane.pan)
+    let gain = if lane.mute { 0.0 } else { lane.gain }
+    r.to_left = gain * pan_l
+    r.to_right = gain * pan_r
+    r.to_reverb = lane.reverb
+    r.to_delay = lane.delay
+    if fresh {
+        r.left = r.to_left
+        r.right = r.to_right
+        r.reverb = r.to_reverb
+        r.delay = r.to_delay
+    }
 }
 
 priv fn first_at_or_after(events: Vec<Event>, tick: u64) -> u64 {
@@ -86,16 +175,17 @@ priv fn first_at_or_after(events: Vec<Event>, tick: u64) -> u64 {
 /// out; the next note to start is found from the current position.
 pub fn Player.set_arrangement(mut p: Player, a: Arrangement) {
     for play in mut p.plays {
-        for h in play.held { p.rigs[play.rig].synth.note_off_midi(h.pitch.to_f32()) }
+        for h in play.held { p.rigs[play.rig].note_off(h.pitch) }
     }
     let tick = p.pos >> FRAC
     let plays: Vec<Play> = Vec.with_capacity<Play>(a.lanes.len())
     for lane in a.lanes {
+        let known = p.rigs.len()
         let rig = rig_for(mut p.rigs, lane.track)
+        p.rigs[rig].aim(lane, rig >= known)
         plays.push(Play {
             rig,
             kind: lane.kind,
-            gain: lane.gain,
             mute: lane.mute,
             events: lane.events.clone(),
             cursor: first_at_or_after(lane.events, tick),
@@ -104,11 +194,12 @@ pub fn Player.set_arrangement(mut p: Player, a: Arrangement) {
     }
     p.plays = move plays
     p.milli_bpm = a.milli_bpm
+    p.echo.set_frames(dotted_eighth(a.milli_bpm))
 }
 
 priv fn release_all(mut p: Player) {
     for play in mut p.plays {
-        for h in play.held { p.rigs[play.rig].synth.note_off_midi(h.pitch.to_f32()) }
+        for h in play.held { p.rigs[play.rig].note_off(h.pitch) }
         play.held.clear()
     }
 }
@@ -138,16 +229,12 @@ pub fn Player.set_loop(mut p: Player, start: u64, end: u64) {
 /// Plays a note right now on a track, outside the timeline: for keys, pads and auditioning.
 pub fn Player.note_on(mut p: Player, track: stem.model.Id, kind: stem.model.TrackKind, pitch: u8, vel: u8) {
     let rig = rig_for(mut p.rigs, track)
-    let v = vel.to_f32() / 127.0
-    match kind {
-        .Drums => p.rigs[rig].drums.trigger(pitch, v),
-        .Synth => p.rigs[rig].synth.note_on_midi(pitch.to_f32(), v),
-    }
+    p.rigs[rig].note_on(kind, pitch, vel.to_f32() / 127.0)
 }
 
 pub fn Player.note_off(mut p: Player, track: stem.model.Id, pitch: u8) {
     let rig = rig_for(mut p.rigs, track)
-    p.rigs[rig].synth.note_off_midi(pitch.to_f32())
+    p.rigs[rig].note_off(pitch)
 }
 
 /// Ticks advanced per frame, with `FRAC` fractional bits.
@@ -164,7 +251,7 @@ priv fn fire(mut p: Player) -> u64 {
         let i: u64 = 0
         while i < play.held.len() {
             if play.held[i].off <= tick {
-                p.rigs[play.rig].synth.note_off_midi(play.held[i].pitch.to_f32())
+                p.rigs[play.rig].note_off(play.held[i].pitch)
                 let last = play.held.len() - 1
                 play.held.swap(i, last)
                 play.held.truncate(last)
@@ -178,15 +265,10 @@ priv fn fire(mut p: Player) -> u64 {
             play.cursor += 1
             if play.mute { continue }
             let v = e.vel.to_f32() / 127.0
-            match play.kind {
-                .Drums => p.rigs[play.rig].drums.trigger(e.pitch, v),
-                .Synth => {
-                    p.rigs[play.rig].synth.note_on_midi(e.pitch.to_f32(), v)
-                    if play.held.len() < 64 {
-                        play.held.push(Held { pitch: e.pitch, off: e.start + e.len })
-                        if e.start + e.len < next { next = e.start + e.len }
-                    }
-                }
+            p.rigs[play.rig].note_on(play.kind, e.pitch, v)
+            if play.kind is .Synth && play.held.len() < 64 {
+                play.held.push(Held { pitch: e.pitch, off: e.start + e.len })
+                if e.start + e.len < next { next = e.start + e.len }
             }
         }
         if play.cursor < play.events.len() && play.events[play.cursor].start < next {
@@ -196,22 +278,73 @@ priv fn fire(mut p: Player) -> u64 {
     next
 }
 
-/// Renders every instrument for `frames` frames and mixes it into `out` at frame `at`.
-priv fn mix(mut p: Player, mut out: [f32], at: u64, frames: u64) {
-    for r in 0..p.rigs.len() {
-        let gain: f32 = 0.8
-        for play in p.plays {
-            if play.rig == r { gain = play.gain }
-        }
-        for i in 0..frames * 2 { p.scratch[i] = 0.0 }
-        p.rigs[r].synth.render_stereo_add(mut p.scratch.slice_mut(0, frames * 2), frames)
+/// Renders one track's instruments into `scratch` and mixes them into `out` at frame `at`
+/// and into the two effect sends. Returns whether the track made any sound.
+priv fn Rig.render(mut r: Rig, mut scratch: [f32], mut out: [f32], mut reverb_in: [f32], mut delay_in: [f32], at: u64, frames: u64) -> bool {
+    if r.drums.is_idle() && r.keys.is_idle() && r.synth.active_voices() == 0 {
+        // Nothing to fade, so a mix change made in silence lands at once.
+        r.left = r.to_left
+        r.right = r.to_right
+        r.reverb = r.to_reverb
+        r.delay = r.to_delay
+        return false
+    }
+    for i in 0..frames * 2 { scratch[i] = 0.0 }
+    r.synth.render_stereo_add(mut scratch, frames)
+    r.keys.render_add(mut scratch, frames)
+    if !r.drums.is_idle() {
         for i in 0..frames {
-            let d = p.rigs[r].drums.step()
-            out[(at + i) * 2] = out[(at + i) * 2] + (p.scratch[i * 2] * 0.5 + d) * gain
-            out[(at + i) * 2 + 1] = out[(at + i) * 2 + 1] + (p.scratch[i * 2 + 1] * 0.5 + d) * gain
+            let (l, d) = r.drums.step()
+            scratch[i * 2] = scratch[i * 2] + l
+            scratch[i * 2 + 1] = scratch[i * 2 + 1] + d
         }
     }
+    for i in 0..frames {
+        r.left = r.left + (r.to_left - r.left) * GLIDE
+        r.right = r.right + (r.to_right - r.right) * GLIDE
+        r.reverb = r.reverb + (r.to_reverb - r.reverb) * GLIDE
+        r.delay = r.delay + (r.to_delay - r.delay) * GLIDE
+        let l = scratch[i * 2] * r.left
+        let d = scratch[i * 2 + 1] * r.right
+        out[(at + i) * 2] = out[(at + i) * 2] + l
+        out[(at + i) * 2 + 1] = out[(at + i) * 2 + 1] + d
+        reverb_in[i * 2] = reverb_in[i * 2] + l * r.reverb
+        reverb_in[i * 2 + 1] = reverb_in[i * 2 + 1] + d * r.reverb
+        delay_in[i * 2] = delay_in[i * 2] + l * r.delay
+        delay_in[i * 2 + 1] = delay_in[i * 2 + 1] + d * r.delay
+    }
+    true
 }
+
+/// Renders every instrument for `frames` frames and mixes it into `out` at frame `at`,
+/// then adds the delay and the reverb.
+priv fn mix(mut p: Player, mut out: [f32], at: u64, frames: u64) {
+    for i in 0..frames * 2 {
+        p.reverb_in[i] = 0.0
+        p.delay_in[i] = 0.0
+    }
+    let sounding = false
+    for r in 0..p.rigs.len() {
+        if p.rigs[r].render(mut p.scratch, mut out, mut p.reverb_in, mut p.delay_in, at, frames) { sounding = true }
+    }
+    if sounding { p.tail = TAIL }
+    if p.tail == 0 { return }
+    p.tail = p.tail - std.num.min(p.tail, frames)
+    for i in 0..frames {
+        let (echo_l, echo_r) = p.echo.step(p.delay_in[i * 2], p.delay_in[i * 2 + 1])
+        // The echoes go into the room too, so they sit behind the dry sound.
+        let (room_l, room_r) = p.reverb.step(p.reverb_in[i * 2] + echo_l * 0.3, p.reverb_in[i * 2 + 1] + echo_r * 0.3, (p.clock & 63) == 0)
+        p.clock += 1
+        out[(at + i) * 2] = out[(at + i) * 2] + echo_l * DELAY_LEVEL + room_l * REVERB_LEVEL
+        out[(at + i) * 2 + 1] = out[(at + i) * 2 + 1] + echo_r * DELAY_LEVEL + room_r * REVERB_LEVEL
+    }
+}
+
+/// Below `KNEE` the master is untouched; above it, peaks are bent so they approach but
+/// never pass full scale.
+priv const KNEE: f32 = 0.6
+/// Master level ahead of the limiter.
+priv const MASTER: f32 = 0.85
 
 /// Fills `out` with `frames` interleaved stereo frames and advances the transport.
 pub fn Player.render(mut p: Player, mut out: [f32], frames: u64) requires frames <= MAX_BLOCK && out.len() >= frames * 2 {
@@ -239,7 +372,17 @@ pub fn Player.render(mut p: Player, mut out: [f32], frames: u64) requires frames
     }
     // Soft limit so stacked tracks saturate instead of wrapping.
     for i in 0..frames * 2 {
-        let x = out[i]
-        out[i] = x / (1.0 + std.f32.abs(x) * 0.5)
+        // Remove any standing offset first (a high-pass near 20 Hz), so it costs no headroom.
+        let c = (i & 1) * 2
+        let x = audio.denorm_guard(out[i] - p.centre[c] + 0.9974 * p.centre[c + 1])
+        p.centre[c] = out[i]
+        p.centre[c + 1] = x
+        let x = x * MASTER
+        out[i] = x
+        let size = std.f32.abs(x)
+        if size > KNEE {
+            let bent = KNEE + 0.39 * audio.tanh7((size - KNEE) / 0.39)
+            out[i] = if x < 0.0 { 0.0 - bent } else { bent }
+        }
     }
 }

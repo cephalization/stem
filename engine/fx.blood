@@ -1,0 +1,48 @@
+namespace stem.engine
+
+priv const ECHO_CAP: u64 = 131_072
+
+/// A stereo ping-pong echo: what comes in sounds on the left one delay later, on the right
+/// one after that, and so on, a little quieter and duller each bounce. Its buffers are
+/// allocated once, here.
+pub struct PingPong {
+    priv left: Vec<f32>
+    priv right: Vec<f32>
+    priv head: u64 = 0
+    priv len: u64 = 18_000
+    /// Gain of each bounce.
+    priv bounce: f32 = 0.66
+    priv dull_l: f32 = 0.0
+    priv dull_r: f32 = 0.0
+    priv mud_l: f32 = 0.0
+    priv mud_r: f32 = 0.0
+}
+
+pub fn PingPong.new() -> PingPong {
+    PingPong { left: Vec.filled<f32>(ECHO_CAP, 0.0), right: Vec.filled<f32>(ECHO_CAP, 0.0) }
+}
+
+/// Sets the time between bounces, in frames.
+pub fn PingPong.set_frames(mut d: PingPong, frames: u64) {
+    d.len = std.num.clamp(frames, 64, ECHO_CAP - 1)
+}
+
+/// Takes one frame of input and returns one frame of echoes (the input itself is not in it).
+pub fn PingPong.step(mut d: PingPong, in_l: f32, in_r: f32) -> (f32, f32) {
+    let mask = ECHO_CAP - 1
+    let at = (d.head + ECHO_CAP - d.len) & mask
+    let tap_l = d.left[at]
+    let tap_r = d.right[at]
+    // Each trip round loses some top and some bottom, like tape.
+    d.dull_l = d.dull_l + 0.42 * (tap_l - d.dull_l)
+    d.dull_r = d.dull_r + 0.42 * (tap_r - d.dull_r)
+    d.mud_l = d.mud_l + 0.02 * (d.dull_l - d.mud_l)
+    d.mud_r = d.mud_r + 0.02 * (d.dull_r - d.mud_r)
+    let l = audio.denorm_guard(d.dull_l - d.mud_l)
+    let r = audio.denorm_guard(d.dull_r - d.mud_r)
+    let w = d.head & mask
+    d.left[w] = (in_l + in_r) * 0.5 + r * d.bounce
+    d.right[w] = l * d.bounce
+    d.head = (d.head + 1) & mask
+    (l, r)
+}

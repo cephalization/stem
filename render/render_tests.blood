@@ -19,3 +19,66 @@ test "a wav has a 44-byte header and two bytes per sample" {
     assert bytes[46] == 0xff && bytes[47] == 0x7f
     assert bytes[48] == 0x01 && bytes[49] == 0x80
 }
+
+priv fn demo() -> stem.model.Project {
+    let s = stem.client.Session.solo("t", 0x8000_0001)
+    s.add_demo()
+    std.mem.replace(mut s.replica.project, stem.model.Project.new())
+}
+
+test "the demo is four tracks of eight one-bar clips, on the rows and steps the editor shows" {
+    let p = demo()
+    assert length(p) == 8 * BAR && p.tempo.rec == 120_000
+    let lanes = stem.engine.arrange(p).lanes
+    assert lanes.len() == 4
+    assert lanes[0].kind is .Drums && lanes[1].patch == stem.model.PATCH_BASS
+    assert lanes[2].patch == stem.model.PATCH_PAD && lanes[3].patch == stem.model.PATCH_PLUCK
+    assert lanes[3].delay > 0.0 && lanes[2].reverb > lanes[0].reverb
+
+    for lane in lanes {
+        let clips: u64 = 0
+        for c in p.clips.values_view() {
+            if c.rec.track == lane.track {
+                clips += 1
+                assert c.rec.len == BAR && c.rec.start % BAR == 0
+            }
+        }
+        assert clips == 8
+        let rows: Vec<u8> = if lane.kind is .Drums { [36, 38, 39, 42, 46] } else { [33, 36, 38, 40, 43, 45, 48, 50, 52, 55, 57, 60, 62, 64, 67] }
+        for e in lane.events {
+            assert rows.contains(e.pitch)
+            assert e.start % (stem.model.PPQ / 4) == 0
+        }
+        // Something happens in every bar.
+        for bar in 0..8 {
+            assert lane.events.any { e => e.start / BAR == bar }
+        }
+    }
+}
+
+test "the demo plays in stereo without leaving full scale" {
+    let player = stem.engine.Player.new()
+    player.set_arrangement(stem.engine.arrange(demo()))
+    player.play()
+    let block = Vec.filled<f32>(2048, 0.0)
+    let peak: f32 = 0.0
+    let apart: f32 = 0.0
+    // The first beat and a half.
+    for _ in 0..36 {
+        player.render(mut block, 1024)
+        for i in 0..1024 {
+            assert std.f32.is_finite(block[i * 2]) && std.f32.is_finite(block[i * 2 + 1])
+            peak = std.f32.max(peak, std.f32.max(std.f32.abs(block[i * 2]), std.f32.abs(block[i * 2 + 1])))
+            apart = apart + std.f32.abs(block[i * 2] - block[i * 2 + 1])
+        }
+    }
+    assert peak > 0.3 && peak <= 1.0
+    assert apart > 10.0
+}
+
+test "solo mutes every track but the one asked for" {
+    let p = demo()
+    solo(mut p, 2)
+    let lanes = stem.engine.arrange(p).lanes
+    assert lanes[0].mute && !lanes[1].mute && lanes[2].mute && lanes[3].mute
+}

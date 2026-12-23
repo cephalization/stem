@@ -102,15 +102,240 @@ test "live notes sound without the transport running" {
     assert peak(out) > 0.05
 }
 
-test "rendering does not allocate once warm" {
-    let r = demo()
+/// A project with one track and nothing on its timeline, for playing notes by hand.
+priv fn solo(kind: stem.model.TrackKind, patch: u8, mix: stem.model.MixRec) -> stem.model.Replica {
+    let r = stem.model.Replica.new(1)
+    let t = r.fresh_id()
+    r.commit(.Track { id: t, rec: stem.model.TrackRec { name: "Solo", kind, order: 0, patch } })
+    r.commit(.Mix { id: t, rec: mix })
+    r
+}
+
+priv const DRY: stem.model.MixRec = stem.model.MixRec { gain_milli: 800, reverb_milli: 0, delay_milli: 0 }
+
+/// Plays one note on the only track of `r` and returns `frames` frames of what comes out.
+priv fn sound(r: stem.model.Replica, pitch: u8, frames: u64) -> Vec<f32> {
+    let a = arrange(r.project)
+    let track = a.lanes[0].track
+    let kind = a.lanes[0].kind
+    let p = Player.new()
+    p.set_arrangement(a)
+    p.note_on(track, kind, pitch, 110)
+    let out: Vec<f32> = Vec.with_capacity<f32>(frames * 2)
+    let block = Vec.filled<f32>(1024, 0.0)
+    let done: u64 = 0
+    while done < frames {
+        let n = std.num.min(512, frames - done)
+        p.render(mut block, n)
+        for i in 0..n * 2 { out.push(block[i]) }
+        done += n
+    }
+    out
+}
+
+/// Sum of squares of one channel (0 left, 1 right) over frames `[from, to)`.
+priv fn energy(xs: [f32], channel: u64, from: u64, to: u64) -> f32 {
+    let sum: f32 = 0.0
+    for i in from..to { sum = sum + xs[i * 2 + channel] * xs[i * 2 + channel] }
+    sum
+}
+
+priv fn sane(xs: [f32]) -> bool {
+    for x in xs { if !std.f32.is_finite(x) || std.f32.abs(x) > 1.0 { return false } }
+    true
+}
+
+test "every patch sounds, and no two sound the same" {
+    let names = stem.model.PATCH_NAMES
+    assert names.len() == 5 && names[stem.model.PATCH_PAD.to_u64()] == "Pad"
+    let takes: Vec<Vec<f32>> = []
+    for patch in 0..names.len() { takes.push(sound(solo(.Synth, patch.to_u8(), DRY), 57, 7200)) }
+    for a in 0..takes.len() {
+        assert sane(takes[a])
+        assert energy(takes[a], 0, 0, 7200) > 0.5
+        for b in 0..a {
+            let apart: f32 = 0.0
+            for i in 0..takes[a].len() { apart = apart + std.f32.abs(takes[a][i] - takes[b][i]) }
+            assert apart / takes[a].len().to_f32() > 0.01
+        }
+    }
+    // The pad swells in; the pluck is loudest at the front.
+    let pad = takes[stem.model.PATCH_PAD.to_u64()]
+    let pluck = takes[stem.model.PATCH_PLUCK.to_u64()]
+    assert energy(pad, 0, 0, 1200) < energy(pad, 0, 6000, 7200)
+    assert energy(pluck, 0, 0, 1200) > energy(pluck, 0, 6000, 7200)
+}
+
+test "a patch number past the list plays as the first" {
+    assert patch_index(4) == 4 && patch_index(5) == 0 && patch_index(255) == 0
+    let known = sound(solo(.Synth, 0, DRY), 45, 2400)
+    let unknown = sound(solo(.Synth, 200, DRY), 45, 2400)
+    assert known == unknown
+}
+
+test "every drum in the list sounds and other pitches are silent" {
+    assert DRUM_PITCHES.len() == DRUM_NAMES.len()
+    for i in 0..DRUM_PITCHES.len() {
+        let out = sound(solo(.Drums, 0, DRY), DRUM_PITCHES[i], 2400)
+        assert sane(out)
+        assert peak(out) > 0.05
+    }
+    assert peak(sound(solo(.Drums, 0, DRY), 40, 2400)) == 0.0
+}
+
+test "a closed hat chokes the open hat" {
+    let ringing = DrumKit.new(48000.0)
+    let choked = DrumKit.new(48000.0)
+    ringing.trigger(OPEN_HAT, 1.0)
+    choked.trigger(OPEN_HAT, 1.0)
+    let free: f32 = 0.0
+    let cut: f32 = 0.0
+    for i in 0..9600 {
+        // The closed hat lands 50 ms in and is itself over well before 150 ms.
+        if i == 2400 { choked.trigger(HAT, 0.3) }
+        let (a, _) = ringing.step()
+        let (b, _) = choked.step()
+        if i >= 7200 {
+            free = free + a * a
+            cut = cut + b * b
+        }
+    }
+    assert free > 0.001 && cut < free * 0.01
+}
+
+test "pan moves a track between the speakers" {
+    let centre = sound(solo(.Drums, 0, DRY), KICK, 4800)
+    let left = sound(solo(.Drums, 0, stem.model.MixRec { pan_milli: -1000, ..DRY }), KICK, 4800)
+    let right = sound(solo(.Drums, 0, stem.model.MixRec { pan_milli: 1000, ..DRY }), KICK, 4800)
+    let part = sound(solo(.Drums, 0, stem.model.MixRec { pan_milli: 500, ..DRY }), KICK, 4800)
+    assert energy(centre, 0, 0, 4800) == energy(centre, 1, 0, 4800)
+    assert energy(left, 0, 0, 4800) > 1.0 && energy(left, 1, 0, 4800) < 0.0001
+    assert energy(right, 1, 0, 4800) > 1.0 && energy(right, 0, 0, 4800) < 0.0001
+    assert energy(part, 1, 0, 4800) > energy(part, 0, 0, 4800) * 2.0 && energy(part, 0, 0, 4800) > 0.01
+}
+
+test "the delay answers a dotted eighth later, left then right, in time with the tempo" {
+    // A rim shot is over in 90 ms. At 120 bpm a dotted eighth is 18000 frames.
+    let dry = sound(solo(.Drums, 0, DRY), RIM, 40000)
+    assert energy(dry, 0, 6000, 40000) < 0.000001 && energy(dry, 1, 6000, 40000) < 0.000001
+
+    let wet = sound(solo(.Drums, 0, stem.model.MixRec { delay_milli: 1000, ..DRY }), RIM, 40000)
+    assert sane(wet)
+    assert energy(wet, 0, 8000, 17900) < 0.000001
+    let first_l = energy(wet, 0, 18000, 23000)
+    let first_r = energy(wet, 1, 18000, 23000)
+    let second_l = energy(wet, 0, 36000, 40000)
+    let second_r = energy(wet, 1, 36000, 40000)
+    // The other side is never quite silent: each echo also rings in the room.
+    assert first_l > 0.01 && first_r < first_l * 0.1
+    assert second_r > 0.001 && second_l < second_r * 0.25
+
+    // Half the tempo, twice the wait.
+    let slow = solo(.Drums, 0, stem.model.MixRec { delay_milli: 1000, ..DRY })
+    slow.commit(.Tempo { milli_bpm: 60_000 })
+    let late = sound(slow, RIM, 40000)
+    assert energy(late, 0, 8000, 35900) < 0.000001 && energy(late, 0, 36000, 40000) > 0.01
+}
+
+test "the reverb rings on after the sound and differs between the speakers" {
+    let wet = sound(solo(.Drums, 0, stem.model.MixRec { reverb_milli: 1000, ..DRY }), RIM, 30000)
+    assert sane(wet)
+    assert energy(wet, 0, 12000, 30000) > 0.001 && energy(wet, 1, 12000, 30000) > 0.001
+    let apart: f32 = 0.0
+    for i in 12000..30000 { apart = apart + std.f32.abs(wet[i * 2] - wet[i * 2 + 1]) }
+    assert apart > 0.5
+}
+
+test "muting fades a sounding track out instead of cutting it" {
+    let r = solo(.Synth, stem.model.PATCH_LEAD, DRY)
+    let a = arrange(r.project)
+    let track = a.lanes[0].track
+    let p = Player.new()
+    p.set_arrangement(a)
+    p.note_on(track, .Synth, 57, 110)
+    let out = Vec.filled<f32>(1024, 0.0)
+    for _ in 0..20 { p.render(mut out, 512) }
+    let before = energy(out, 0, 256, 512)
+    assert before > 0.1
+
+    r.commit(.Mix { id: track, rec: stem.model.MixRec { mute: true, ..DRY } })
+    p.set_arrangement(arrange(r.project))
+    p.render(mut out, 512)
+    // Still there in the first millisecond, gone within a tenth of a second.
+    assert energy(out, 0, 0, 48) > 0.0001
+    for _ in 0..10 { p.render(mut out, 512) }
+    assert energy(out, 0, 0, 512) < 0.000001
+}
+
+test "everything at once, as loud as it goes, stays within full scale" {
+    let r = stem.model.Replica.new(1)
+    let hot = stem.model.MixRec { gain_milli: 4000, reverb_milli: 1000, delay_milli: 1000 }
+    let ids: Vec<stem.model.Id> = []
+    for i in 0..6 {
+        let t = r.fresh_id()
+        let kind: stem.model.TrackKind = if i == 5 { .Drums } else { .Synth }
+        r.commit(.Track { id: t, rec: stem.model.TrackRec { name: "T", kind, order: i.to_u32(), patch: i.to_u8() } })
+        r.commit(.Mix { id: t, rec: hot })
+        ids.push(t)
+    }
     let p = Player.new()
     p.set_arrangement(arrange(r.project))
-    p.set_loop(0, 4 * stem.model.PPQ)
+    let out = Vec.filled<f32>(1024, 0.0)
+    let loudest: f32 = 0.0
+    for b in 0..40 {
+        if b % 10 == 0 {
+            for i in 0..5 {
+                p.note_on(ids[i], .Synth, 33 + (b + i * 7).to_u8(), 127)
+                p.note_on(ids[i], .Synth, 45 + (b + i * 5).to_u8(), 127)
+            }
+            for pitch in DRUM_PITCHES { p.note_on(ids[5], .Drums, pitch, 127) }
+        }
+        p.render(mut out, 512)
+        assert sane(out)
+        if peak(out) > loudest { loudest = peak(out) }
+    }
+    assert loudest > 0.9
+}
+
+/// Drums, keys and a pad over a one-beat loop, with both sends up: every instrument and
+/// effect the player has.
+priv fn busy() -> stem.model.Replica {
+    let r = stem.model.Replica.new(1)
+    let mix = stem.model.MixRec { reverb_milli: 300, delay_milli: 300, pan_milli: -200 }
+    let patches: [u8; 3] = [0, stem.model.PATCH_KEYS, stem.model.PATCH_PAD]
+    for i in 0..3 {
+        let t = r.fresh_id()
+        let kind: stem.model.TrackKind = if i == 0 { .Drums } else { .Synth }
+        r.commit(.Track { id: t, rec: stem.model.TrackRec { name: "T", kind, order: i.to_u32(), patch: patches[i] } })
+        r.commit(.Mix { id: t, rec: mix })
+        let c = r.fresh_id()
+        r.commit(.Clip { id: c, rec: stem.model.ClipRec { track: t, start: 0, len: stem.model.PPQ } })
+        if i == 0 {
+            for pitch in DRUM_PITCHES {
+                let n = r.fresh_id()
+                r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: c, pitch, vel: 100, start: 0, len: 120 } })
+            }
+        } else {
+            for step in 0..2 {
+                let n = r.fresh_id()
+                r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: c, pitch: 57 + step.to_u8() * 3, vel: 100, start: step * 480, len: 400 } })
+            }
+        }
+    }
+    r
+}
+
+test "rendering does not allocate once warm" {
+    let r = busy()
+    let p = Player.new()
+    p.set_arrangement(arrange(r.project))
+    p.set_loop(0, stem.model.PPQ)
     p.play()
     let out = Vec.filled<f32>(1024, 0.0)
-    for _ in 0..400 { p.render(mut out, 512) }
+    // A beat is 47 blocks: warm up over one wrap of the loop, then measure two more.
+    for _ in 0..60 { p.render(mut out, 512) }
+    assert peak(out) > 0.05
     let before = std.perf.heap_allocs()
-    for _ in 0..800 { p.render(mut out, 512) }
+    for _ in 0..100 { p.render(mut out, 512) }
     assert std.perf.heap_allocs() == before
 }
