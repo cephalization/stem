@@ -24,7 +24,7 @@ the scripts log to `build/logs/` and print the tail.
 `docs/ARCHITECTURE.md` says what each package is. Running things:
 
 ```sh
-build/stem-app [SERVER_IP]      # STEM_SERVER, STEM_NAME; STEM_OPEN=n opens track n's clip
+build/stem-app [SERVER_IP]      # STEM_SERVER, STEM_NAME, STEM_HOME (autosave dir); STEM_OPEN=n opens track n's clip
 build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem)
 build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch
 build/stem-render OUT.wav [PROJECT.stem] [PASSES]
@@ -80,6 +80,21 @@ Things that have already cost time here:
   never gets a connection. Bind to 127.0.0.1 and forward with `tailscale serve --tcp`, which
   is what `scripts/serve` does. A leftover server bound to the Tailscale address on the same
   port swallows dials made from the same machine, so stop it before testing locally.
+- `ui` font slots below 16 are built in; `Runner.font` only accepts slots from 16 and fails
+  silently otherwise.
+- Key-up reaches only `View.on_input` on the node holding keyboard focus; typed characters
+  arrive there as `InputKind.Text`. `View.key` bindings fire even in a text field and never
+  see key-up. Clicking a button takes focus; hand it back with `cmds.focus(id)` in `update`.
+- `v.on_click` goes inside a container's block, before its children. A `v.field` puts its
+  text at the top of its padding; centre it with vertical padding.
+- The real `draw`/`update` can be driven headlessly (`ui.Scene.open`, `ui.Window.headless`);
+  the last test in `app/app_tests.blood` is the example.
+- Tests build unoptimised and a case times out at 30 s: keep audio tests to a second or two.
+- `priv fn` names are shared across every file of a namespace, tests included.
+- In a struct literal `..base` goes last. Editing a record? Use `Rec { field: x, ..old }` so
+  fields added later are carried.
+- Run the app for tests and screenshots with `STEM_HOME` set to a temp dir, or it will load
+  and overwrite the real autosave in `~/Library/Application Support/stem/`.
 - New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
 - The repo root is itself a package (the desktop app, sources in `app/`, namespace `stem`),
   listed as `"."` in `workspace.blood`. That is what makes a bare `blood build` work at the

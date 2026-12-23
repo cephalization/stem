@@ -32,7 +32,7 @@ render() { # render NAME LABEL [PROJECT]
 shots=""
 shot() { # shot NAME LABEL [ENV=VALUE...]: launches the app alone, captures its window, closes it
     name=$1; label=$2; shift 2
-    env "$@" "$ROOT/build/stem-app" > /dev/null 2>&1 </dev/null &
+    env STEM_HOME="$ROOT/build/preview-home" "$@" "$ROOT/build/stem-app" > /dev/null 2>&1 </dev/null &
     pid=$!
     sleep 2
     win=$(perl -e 'alarm 20; exec @ARGV' "$ROOT/build/winid" $pid 2>/dev/null)

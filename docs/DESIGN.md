@@ -38,7 +38,8 @@ Warm charcoal, squarer shapes, monospaced numbers. The source of truth is
 | `GAP` | 3 | Between cells, clips and rows |
 | `TOUCH` | 44 | Smallest side of anything pressed |
 | `EDGE` | 16 | Window gutter |
-| Faces | system; Menlo for numbers | Tempo, position, bar numbers, note names, counts |
+| `HEAD_W` / `LABEL_W` / `LAMP` | 180 / 84 / 8 | Track header width; editor row label width; capture dot |
+| Faces | system; Menlo (slot 16) for numbers | Tempo, position, bar numbers, note names, counts |
 
 Shapes:
 
@@ -46,6 +47,8 @@ Shapes:
   arrangement stays calm; note colour carries the editor.
 - **Note:** a cell filled with the track's colour.
 - **Selection:** a 2-point ring. Yours is `TEXT`; anyone else's is their person colour.
+- **Selected track:** its name sits on a `RAISED` fill.
+- **Capture lamp:** `LINE` when empty, `TEXT` when it holds notes; Keep turns `ACCENT` when there is something to keep.
 - **Person:** a pill outlined in their colour, never filled.
 
 Known gap: synth step cells are 28 points tall, under `TOUCH`, to fit three octaves on screen.

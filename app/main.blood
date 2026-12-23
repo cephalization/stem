@@ -29,11 +29,11 @@ pub fn main() -> u8 {
                     state.status = "working alone; saved on this Mac"
                 }
                 Restored.Nothing => {
-                    state.session.add_starter()
+                    state.session.add_demo()
                     state.unsaved = true
                 }
                 Restored.Damaged { aside } => {
-                    state.session.add_starter()
+                    state.session.add_demo()
                     state.unsaved = true
                     state.status = if aside.is_empty() { "saved project unreadable; started fresh" } else { "saved project unreadable, kept as $aside; started fresh" }
                 }

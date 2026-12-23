@@ -529,7 +529,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
                         s.home_of = s.dialled.clone()
                         s.synced = true
                         if tracks(s.session.replica.project).len() == 0 && !s.seeded {
-                            s.session.add_starter()
+                            s.session.add_demo()
                             s.seeded = true
                         }
                         changed = true

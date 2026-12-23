@@ -6,8 +6,7 @@ Add it under the milestone it blocks.
 
 ## In progress
 
-- Sound: instrument patches, drums, pan, reverb and delay sends, fuller starter song (lead agent's worktree).
-- App: keyboard playing, always-on capture, autosave, undo (lead agent's worktree).
+(nothing claimed)
 
 ## Next: finish milestone 1, "two Macs, one loop"
 
@@ -15,7 +14,6 @@ Add it under the milestone it blocks.
    minimal Xcode project, draw the app, take a touch, connect to the server. This is the
    largest unknown in the project and the phone is Tony's main device, so it comes early.
    First install needs the phone plugged into Xcode once. Record every `ui` gap found.
-3. **Save the project locally** so work done alone or while disconnected survives quitting.
 4. **Names from Tailscale** instead of `$USER`. Behind `scripts/serve` the server sees every
    peer as 127.0.0.1, so `tailscale whois` on the peer address will not work; the client
    would have to report its own tailnet name.
@@ -23,10 +21,12 @@ Add it under the milestone it blocks.
 
 ## Milestone 2: getting ideas down
 
-6. Always-on capture: computer-keyboard and MIDI input into a rolling buffer; "keep that".
+6. MIDI input into the capture buffer (computer keyboard is done). Velocity is fixed at 104.
+6b. Track controls in the app: choose a patch, gain, pan, reverb and delay sends, rename.
+6c. The synth editor is taller than the window; scroll it or shrink rows. Timeline is fixed at 8 bars.
 6a. Finish applying Slate: other people's selection rings and the glow on a note someone
    just changed (needs selections sent as presence), and 44-point synth cells.
-7. Free note positions and lengths, drag to move and resize, undo, track rename and gain.
+7. Free note positions and lengths, drag to move and resize.
 8. Samples and loops: import, sync the audio files between collaborators, a sampler track.
 9. Audio recording into a track, shared as a take.
 10. Takes and variations on a clip.
@@ -50,6 +50,11 @@ Add it under the milestone it blocks.
 - The preview file server is a background process; `scripts/preview` restarts it if a
   reboot stopped it.
 
+- A tempo change moves the delay time abruptly and can glitch ringing echoes. No swing yet.
+- The demo loop costs about a quarter of one core on the audio thread (analog synth voices).
+- The app's autosave (`solo.stem`) is not the server's file format; neither tool reads the other's.
+- Cmd-Z in the server address field undoes the project, not the text.
+
 ## Done
 
 - 2026-12-23: Model with convergent merge; engine (transport, loop, drums, synth);
@@ -59,3 +64,5 @@ Add it under the milestone it blocks.
 - 2026-12-23: Offline render to audio (`stem-render`), preview page, and the scripts in `scripts/`.
 - 2026-12-23: Visual language settled (Slate) and applied to the desktop app; `blood build` works at the repo root.
 - 2026-12-23: Two Macs joined one session over the tailnet through `scripts/serve` (Tony confirmed it connects; latency and glitches while both edit not yet noted).
+- 2026-12-23: Sound: five patches, new stereo drum kit, pan, reverb and delay sends, 8-bar demo loop. Not yet listened to by a person.
+- 2026-12-23: App: play from the computer keyboard, always-on capture with Keep last 1/2/4 bars, autosave and restore, undo/redo, duplicate clip, arrow-key selection. Real key presses and audio not verified by a person.
