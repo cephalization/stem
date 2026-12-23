@@ -1,0 +1,171 @@
+namespace stem.mididev
+
+/// A MIDI 1.0 channel message as one Universal MIDI Packet word.
+priv fn word(status: u32, a: u32, b: u32) -> u32 { 0x2000_0000u32 | status << 16 | a << 8 | b }
+
+priv fn drain() -> Vec<Event> needs { Midi } {
+    let out: Vec<Event> = []
+    loop {
+        let .Some(e) = next() else { break }
+        out.push(e)
+    }
+    out
+}
+
+test "packed events unpack, and nothing waiting is None" {
+    assert decode(0) is .None
+    assert decode(0xf) is .None
+    // Note on, channel 3, note 60, velocity 100, 2500 microseconds ago.
+    let raw: u64 = 2 | 3 << 4 | 60 << 8 | 100 << 16 | 2500 << 32
+    assert decode(raw) == .Some(Event { what: .NoteOn, channel: 3, number: 60, value: 100, age_us: 2500 })
+    assert Event { what: .NoteOn, channel: 0, number: 60, value: 100, age_us: 2500 }.frames_ago(48_000) == 120
+    // Bend: 0 is all the way down, 8192 the centre, 16383 all the way up.
+    assert decode(4 | 8192 << 16) == .Some(Event { what: .Bend, channel: 0, number: 0, value: 0, bend: 0 })
+    assert decode(4 | 0 << 16) == .Some(Event { what: .Bend, channel: 0, number: 0, value: 0, bend: -8192 })
+    assert decode(4 | 16383 << 16) == .Some(Event { what: .Bend, channel: 0, number: 0, value: 0, bend: 8191 })
+}
+
+test "notes come out of the ring in the order they went in, with their velocity and channel" {
+    provide { Midi } {
+        let _ = drain()
+        Midi.test_feed([
+            word(0x90, 60, 100),
+            word(0x91, 64, 1),
+            // A note-on with velocity 0 is a note-off.
+            word(0x90, 60, 0),
+            word(0x81, 64, 40),
+            // A message of another kind, two words long, in the middle: skipped whole.
+            0x4090_3c00u32, 0xffff_0000u32,
+            // Timing clock: skipped.
+            0x10f8_0000u32,
+            word(0x9f, 127, 127),
+            word(0xb0, 64, 127),
+            word(0xb0, 1, 33),
+            word(0xe2, 0, 64),
+            word(0xe2, 127, 127),
+        ])
+        let got = drain()
+        assert got.len() == 9
+        assert got[0].what is .NoteOn && got[0].channel == 0 && got[0].number == 60 && got[0].value == 100
+        assert got[1].what is .NoteOn && got[1].channel == 1 && got[1].number == 64 && got[1].value == 1
+        assert got[2].what is .NoteOff && got[2].channel == 0 && got[2].number == 60
+        assert got[3].what is .NoteOff && got[3].channel == 1 && got[3].number == 64 && got[3].value == 40
+        assert got[4].what is .NoteOn && got[4].channel == 15 && got[4].number == 127 && got[4].value == 127
+        assert got[5].what is .Control && got[5].number == SUSTAIN && got[5].value == 127
+        assert got[6].what is .Control && got[6].number == MOD_WHEEL && got[6].value == 33
+        assert got[7].what is .Bend && got[7].channel == 2 && got[7].bend == 0
+        assert got[8].what is .Bend && got[8].bend == 8191
+        // Fed a moment ago: the age is a real, small number.
+        for e in got { assert e.age_us < 5_000_000 }
+        assert next() is .None
+    }
+}
+
+test "a full ring drops the newest events and counts them" {
+    provide { Midi } {
+        let _ = drain()
+        let before = Midi.dropped()
+        let burst: Vec<u32> = []
+        for i in 0..1100 { burst.push(word(0x90, (i % 128).to_u32(), 1 + (i % 100).to_u32())) }
+        Midi.test_feed(burst)
+        let got = drain()
+        assert got.len() == 1024
+        assert Midi.dropped() - before == 76
+        // What was kept is the oldest, in order.
+        for i in 0..1024 { assert got[i].number.to_u64() == i % 128 && got[i].value.to_u64() == 1 + i % 100 }
+    }
+}
+
+priv fn note(what: What, number: u8) -> Event { Event { what, channel: 0, number, value: 90 } }
+priv fn pedal(value: u8) -> Event { Event { what: .Control, channel: 0, number: SUSTAIN, value } }
+
+test "the sustain pedal holds releases back until it comes up" {
+    let p = Pedal {}
+    let out: Vec<Event> = Vec.with_capacity<Event>(256)
+    // Pedal up: everything passes.
+    p.feed(note(.NoteOn, 60), mut out)
+    p.feed(note(.NoteOff, 60), mut out)
+    assert out.len() == 2 && out[1].what is .NoteOff
+    out.clear()
+
+    p.feed(pedal(127), mut out)
+    assert p.is_down() && out.len() == 0
+    p.feed(note(.NoteOn, 60), mut out)
+    p.feed(note(.NoteOn, 64), mut out)
+    p.feed(note(.NoteOff, 60), mut out)
+    p.feed(note(.NoteOff, 64), mut out)
+    // Both notes started, neither released.
+    assert out.len() == 2 && out[0].what is .NoteOn && out[1].what is .NoteOn
+    // Struck again while it rings: it is a held key again, not one waiting to stop.
+    p.feed(note(.NoteOn, 64), mut out)
+    out.clear()
+    p.feed(pedal(0), mut out)
+    assert !p.is_down()
+    assert out.len() == 1 && out[0].what is .NoteOff && out[0].number == 60
+    out.clear()
+    p.feed(note(.NoteOff, 64), mut out)
+    assert out.len() == 1 && out[0].number == 64
+
+    // Other controllers and bends pass through.
+    out.clear()
+    p.feed(Event { what: .Control, channel: 0, number: MOD_WHEEL, value: 5 }, mut out)
+    p.feed(Event { what: .Bend, channel: 0, number: 0, value: 0, bend: 100 }, mut out)
+    assert out.len() == 2
+}
+
+test "feeding the pedal does not allocate" {
+    let p = Pedal {}
+    let out: Vec<Event> = Vec.with_capacity<Event>(256)
+    let before = std.perf.heap_allocs()
+    p.feed(pedal(127), mut out)
+    for n in 30..90 {
+        p.feed(note(.NoteOn, n.to_u8()), mut out)
+        p.feed(note(.NoteOff, n.to_u8()), mut out)
+    }
+    p.feed(pedal(0), mut out)
+    assert out.len() == 120
+    assert std.perf.heap_allocs() == before
+}
+
+test "notes sent from a virtual source arrive through CoreMIDI in order" {
+    provide { Midi, std.sys.Host } {
+        let started = Midi.start()
+        if started != 0 {
+            // No MIDI server to talk to (a sandbox, or a machine with no login session).
+            std.sys.Stdio.eprintln("SKIPPED: CoreMIDI is not reachable here (Midi.start() returned $started); the virtual-source test did not run")
+            return
+        }
+        defer Midi.stop()
+        let made = Midi.test_source()
+        if made != 0 {
+            std.sys.Stdio.eprintln("SKIPPED: could not create a virtual MIDI source ($made); the virtual-source test did not run")
+            return
+        }
+        assert Midi.sources() >= 1
+        assert source_names().any { n => n == "stem test" }
+        let _ = drain()
+
+        let notes: [(u32, u32); 4] = [(60, 100), (64, 37), (67, 127), (72, 1)]
+        for n in notes { assert Midi.test_send(0x90, n.0, n.1) == 0 }
+        assert Midi.test_send(0x90, 60, 0) == 0
+        assert Midi.test_send(0x80, 64, 0) == 0
+        // Delivery is on CoreMIDI's thread: wait up to two seconds for all six. Other
+        // devices attached to this Mac may be talking too, so keep only our notes.
+        let got: Vec<Event> = []
+        for _ in 0..200 {
+            for e in drain() {
+                if e.what is .NoteOn | .NoteOff { got.push(e) }
+            }
+            if got.len() >= 6 { break }
+            Midi.sleep_us(10_000)
+        }
+        assert got.len() == 6
+        for i in 0..4 {
+            assert got[i].what is .NoteOn
+            assert got[i].number.to_u32() == notes[i].0 && got[i].value.to_u32() == notes[i].1
+            assert got[i].age_us < 3_000_000
+        }
+        assert got[4].what is .NoteOff && got[4].number == 60
+        assert got[5].what is .NoteOff && got[5].number == 64
+    }
+}

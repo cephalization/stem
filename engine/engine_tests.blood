@@ -114,13 +114,15 @@ priv fn solo(kind: stem.model.TrackKind, patch: u8, mix: stem.model.MixRec) -> s
 priv const DRY: stem.model.MixRec = stem.model.MixRec { gain_milli: 800, reverb_milli: 0, delay_milli: 0 }
 
 /// Plays one note on the only track of `r` and returns `frames` frames of what comes out.
-priv fn sound(r: stem.model.Replica, pitch: u8, frames: u64) -> Vec<f32> {
+priv fn sound(r: stem.model.Replica, pitch: u8, frames: u64) -> Vec<f32> { sound_at(r, pitch, 110, frames) }
+
+priv fn sound_at(r: stem.model.Replica, pitch: u8, vel: u8, frames: u64) -> Vec<f32> {
     let a = arrange(r.project)
     let track = a.lanes[0].track
     let kind = a.lanes[0].kind
     let p = Player.new()
     p.set_arrangement(a)
-    p.note_on(track, kind, pitch, 110)
+    p.note_on(track, kind, pitch, vel)
     let out: Vec<f32> = Vec.with_capacity<f32>(frames * 2)
     let block = Vec.filled<f32>(1024, 0.0)
     let done: u64 = 0
@@ -327,9 +329,11 @@ priv fn busy() -> stem.model.Replica {
 
 test "rendering does not allocate once warm" {
     let r = busy()
+    r.commit(stem.model.swing_edit(600))
     let p = Player.new()
     p.set_arrangement(arrange(r.project))
     p.set_loop(0, stem.model.PPQ)
+    p.set_metronome(true)
     p.play()
     let out = Vec.filled<f32>(1024, 0.0)
     // A beat is 47 blocks: warm up over one wrap of the loop, then measure two more.
@@ -338,4 +342,281 @@ test "rendering does not allocate once warm" {
     let before = std.perf.heap_allocs()
     for _ in 0..100 { p.render(mut out, 512) }
     assert std.perf.heap_allocs() == before
+}
+
+/// Renders `frames` frames from `p` in blocks.
+priv fn run(mut p: Player, frames: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(frames * 2)
+    let block = Vec.filled<f32>(1024, 0.0)
+    let done: u64 = 0
+    while done < frames {
+        let n = std.num.min(512, frames - done)
+        p.render(mut block, n)
+        for i in 0..n * 2 { out.push(block[i]) }
+        done += n
+    }
+    out
+}
+
+/// The first frame louder than `floor` on the left.
+priv fn onset(xs: [f32], floor: f32) -> u64 {
+    for i in 0..xs.len() / 2 { if std.f32.abs(xs[i * 2]) > floor { return i } }
+    std.u64.MAX
+}
+
+test "swing bends each eighth: the off-beat sixteenth comes late, the eighths stay" {
+    for tick in [0u64, 100, 240, 300, 480, 720, 960, 5000] { assert swung(tick, 0) == tick }
+    assert swung(0, 1000) == 0 && swung(480, 1000) == 480 && swung(960, 1000) == 960
+    // All the way is a triplet: two thirds of the way through the eighth.
+    assert swung(240, 1000) == 320 && swung(720, 1000) == 800
+    assert swung(240, 500) == 280
+    assert swung(240, 9999) == 320
+    // Nothing overtakes anything else.
+    let last: u64 = 0
+    for tick in 0..1000 {
+        let at = swung(tick, 1000)
+        assert at >= last
+        last = at
+    }
+}
+
+/// One rim shot on the second sixteenth of a one-bar clip, with this much swing.
+priv fn off_beat(swing: u32) -> stem.model.Replica {
+    let r = solo(.Drums, 0, DRY)
+    let track = arrange(r.project).lanes[0].track
+    let c = r.fresh_id()
+    r.commit(.Clip { id: c, rec: stem.model.ClipRec { track, start: 0, len: 4 * stem.model.PPQ } })
+    let n = r.fresh_id()
+    r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: c, pitch: RIM, vel: 110, start: 240, len: 240 } })
+    r.commit(stem.model.swing_edit(swing))
+    r
+}
+
+test "the project's swing moves off-beat notes in the arrangement and in what is heard" {
+    let straight = arrange(off_beat(0).project)
+    assert straight.swing_milli == 0 && straight.lanes.len() == 1
+    assert straight.lanes[0].events[0] == Event { start: 240, len: 240, pitch: RIM, vel: 110 }
+    let swinging = arrange(off_beat(1000).project)
+    assert swinging.swing_milli == 1000 && swinging.lanes.len() == 1
+    // It starts late and still ends on the eighth.
+    assert swinging.lanes[0].events[0] == Event { start: 320, len: 160, pitch: RIM, vel: 110 }
+
+    // At 120 bpm a tick is 25 frames: the straight note starts at frame 6000, the swung at 8000.
+    let p = Player.new()
+    p.set_arrangement(straight)
+    p.set_loop(0, 0)
+    p.play()
+    let heard = onset(run(mut p, 9000), 0.01)
+    assert heard >= 6000 && heard < 6060
+    let q = Player.new()
+    q.set_arrangement(swinging)
+    q.set_loop(0, 0)
+    q.play()
+    let late = onset(run(mut q, 9000), 0.01)
+    assert late >= 8000 && late < 8060
+}
+
+/// How much of a sound is in its top end: energy of the sample-to-sample change over energy.
+priv fn brightness(xs: [f32], frames: u64) -> f32 {
+    let moving: f32 = 0.0
+    for i in 1..frames { moving = moving + (xs[i * 2] - xs[i * 2 - 2]) * (xs[i * 2] - xs[i * 2 - 2]) }
+    moving / (energy(xs, 0, 0, frames) + 0.000001)
+}
+
+test "a harder hit is louder on every drum" {
+    for pitch in DRUM_PITCHES {
+        let soft = sound_at(solo(.Drums, 0, DRY), pitch, 40, 4800)
+        let hard = sound_at(solo(.Drums, 0, DRY), pitch, 120, 4800)
+        assert energy(soft, 0, 0, 4800) > 0.0
+        assert energy(soft, 0, 0, 4800) < energy(hard, 0, 0, 4800) * 0.4
+    }
+}
+
+test "a harder note is louder on every patch, and brighter" {
+    for patch in 0..stem.model.PATCH_NAMES.len() {
+        let soft = sound_at(solo(.Synth, patch.to_u8(), DRY), 57, 40, 9600)
+        let hard = sound_at(solo(.Synth, patch.to_u8(), DRY), 57, 120, 9600)
+        assert energy(soft, 0, 0, 9600) > 0.0
+        assert energy(soft, 0, 0, 9600) < energy(hard, 0, 0, 9600) * 0.5
+        assert brightness(hard, 9600) > brightness(soft, 9600) * 1.1
+    }
+}
+
+/// The biggest jump between neighbouring samples in `xs[from..to]`.
+priv fn roughest(xs: [f32], from: u64, to: u64) -> f32 {
+    let most: f32 = 0.0
+    for i in from + 1..to { most = std.f32.max(most, std.f32.abs(xs[i] - xs[i - 1])) }
+    most
+}
+
+/// Feeds a 220 Hz tone through an echo, changes its delay time at frame 30000 (smoothly or
+/// at once), and returns the left output.
+priv fn retimed(smooth: bool) -> Vec<f32> {
+    let d = PingPong.new()
+    d.jump_to(18_000)
+    let out: Vec<f32> = Vec.with_capacity<f32>(36_000)
+    let phase: f32 = 0.0
+    for i in 0..36_000 {
+        if i == 30_000 {
+            if smooth { d.set_frames(12_345) } else { d.jump_to(12_345) }
+        }
+        let x = audio.fast_sin01(phase) * 0.5
+        phase = audio.wrap01(phase + 220.0 / 48000.0)
+        let (l, _) = d.step(x, x)
+        out.push(l)
+    }
+    out
+}
+
+test "changing the delay time crossfades ringing echoes instead of jumping" {
+    let smooth = retimed(true)
+    let steady = roughest(smooth, 20_000, 30_000)
+    assert steady > 0.001
+    // No rougher through the change than the tone itself.
+    assert roughest(smooth, 29_990, 36_000) < steady * 1.2
+    // The same change made at once is a click.
+    let cut = retimed(false)
+    assert roughest(cut, 29_990, 36_000) > steady * 3.0
+}
+
+test "after the crossfade the echo comes back at the new delay time, and a change during one waits" {
+    let d = PingPong.new()
+    d.jump_to(18_000)
+    d.set_frames(1000)
+    for _ in 0..100 { let _ = d.step(0.0, 0.0) }
+    assert d.frames() == 1000
+    // Asked for mid-fade: not taken up until the fade is over.
+    d.set_frames(3000)
+    let _ = d.step(0.0, 0.0)
+    assert d.frames() == 1000
+    for _ in 0..2000 { let _ = d.step(0.0, 0.0) }
+    assert d.frames() == 3000
+    for _ in 0..2000 { let _ = d.step(0.0, 0.0) }
+    // A click in, and nothing comes back until 3000 frames later.
+    let (first, _) = d.step(1.0, 1.0)
+    let early: f32 = std.f32.abs(first)
+    let late: f32 = 0.0
+    for i in 1..3200 {
+        let (l, _) = d.step(0.0, 0.0)
+        if i < 2990 { early = std.f32.max(early, std.f32.abs(l)) } else { late = std.f32.max(late, std.f32.abs(l)) }
+    }
+    assert early < 0.0001 && late > 0.1
+}
+
+test "a tempo change while echoes ring does not click" {
+    // A pad note into the delay, with nothing dry in the mix to hide a click behind.
+    let r = solo(.Synth, stem.model.PATCH_PAD, stem.model.MixRec { delay_milli: 1000, ..DRY })
+    let a = arrange(r.project)
+    let track = a.lanes[0].track
+    let p = Player.new()
+    p.set_arrangement(a)
+    p.note_on(track, .Synth, 45, 110)
+    let before = run(mut p, 30_000)
+    r.commit(.Tempo { milli_bpm: 97_000 })
+    p.set_arrangement(arrange(r.project))
+    let after = run(mut p, 6000)
+    assert sane(after)
+    let steady = roughest(before, 40_000, 60_000)
+    assert steady > 0.0005
+    assert roughest(after, 0, 12_000) < steady * 1.5
+}
+
+test "the metronome clicks on each beat while playing, higher on the bar, and is off unless asked for" {
+    let p = Player.new()
+    p.set_loop(0, 0)
+    p.play()
+    assert !p.metronome()
+    assert peak(run(mut p, 30_000)) == 0.0
+
+    let q = Player.new()
+    q.set_loop(0, 0)
+    q.set_metronome(true)
+    assert q.metronome()
+    // Stopped: no clicks.
+    assert peak(run(mut q, 2000)) == 0.0
+    q.play()
+    // Beats are 24000 frames apart at 120 bpm: render five of them.
+    let out = run(mut q, 120_000)
+    assert sane(out)
+    for beat in 0..5 {
+        let at = beat * 24_000
+        assert energy(out, 0, at, at + 1500) > 0.5
+        // Over well before the next one.
+        assert energy(out, 0, at + 8000, at + 23_900) < 0.0001
+    }
+    // The first beat of each bar is the loud one, the same in both speakers.
+    assert energy(out, 0, 0, 1500) > energy(out, 0, 24_000, 25_500) * 1.5
+    assert energy(out, 0, 96_000, 97_500) > energy(out, 0, 72_000, 73_500) * 1.5
+    assert energy(out, 0, 0, 1500) == energy(out, 1, 0, 1500)
+
+    // Off again: the click sounding dies away and no more come.
+    q.set_metronome(false)
+    let rest = run(mut q, 48_000)
+    assert energy(rest, 0, 10_000, 48_000) == 0.0
+}
+
+test "the metronome clicks at the top of every pass of the loop" {
+    let p = Player.new()
+    // A loop of one beat and a half: the click comes every 36000 frames, not every 24000.
+    p.set_loop(0, stem.model.PPQ + stem.model.PPQ / 2)
+    p.set_metronome(true)
+    p.play()
+    let out = run(mut p, 80_000)
+    assert energy(out, 0, 36_000, 37_500) > 0.5
+    assert energy(out, 0, 72_000, 73_500) > 0.5
+    assert energy(out, 0, 24_000, 25_500) > 0.2
+    assert energy(out, 0, 48_000, 49_500) < 0.0001
+}
+
+/// Plays one note on `patch`, held for `hold` frames of `frames`, with and without
+/// `trim_tails`. Returns the biggest difference between the two, the loudest sample, and
+/// the frame at which each synth went quiet (`u64.MAX` if it had not by the end).
+priv fn trimmed(patch: u8, hold: u64, frames: u64) -> (f32, f32, u64, u64) {
+    let plain = audio.AnalogPolySynth.with_config(analog_patch(patch), VOICES, 48000.0, 7)
+    let lean = audio.AnalogPolySynth.with_config(analog_patch(patch), VOICES, 48000.0, 7)
+    plain.note_on_midi(57.0, 0.8)
+    lean.note_on_midi(57.0, 0.8)
+    let a = Vec.filled<f32>(480, 0.0)
+    let b = Vec.filled<f32>(480, 0.0)
+    let apart: f32 = 0.0
+    let loudest: f32 = 0.0
+    let plain_end: u64 = std.u64.MAX
+    let lean_end: u64 = std.u64.MAX
+    let done: u64 = 0
+    while done < frames {
+        if done == hold {
+            plain.note_off_midi(57.0)
+            lean.note_off_midi(57.0)
+        }
+        for i in 0..480 { a[i] = 0.0; b[i] = 0.0 }
+        plain.render_stereo_add(mut a, 240)
+        trim_tails(mut lean)
+        lean.render_stereo_add(mut b, 240)
+        for i in 0..480 {
+            apart = std.f32.max(apart, std.f32.abs(a[i] - b[i]))
+            loudest = std.f32.max(loudest, std.f32.abs(a[i]))
+        }
+        done += 240
+        if plain_end == std.u64.MAX && plain.active_voices() == 0 { plain_end = done }
+        if lean_end == std.u64.MAX && lean.active_voices() == 0 { lean_end = done }
+    }
+    (apart, loudest, plain_end, lean_end)
+}
+
+test "a released voice is freed once it is 60 dB down, and nothing louder than that changes" {
+    // The lead: released after 100 ms.
+    let (apart, loudest, plain_end, lean_end) = trimmed(stem.model.PATCH_LEAD, 4800, 36_000)
+    assert loudest > 0.1
+    assert apart < loudest * 0.002
+    assert lean_end < plain_end && plain_end != std.u64.MAX
+    // At least a fifth of the voice's life was spent where it could not be heard.
+    assert lean_end * 5 < plain_end * 4
+}
+
+test "a pluck held past its decay stops costing anything while the key is still down" {
+    let (apart, loudest, plain_end, lean_end) = trimmed(stem.model.PATCH_PLUCK, 60_000, 60_000)
+    assert loudest > 0.1
+    assert apart < loudest * 0.002
+    assert lean_end < 40_000
+    assert plain_end == std.u64.MAX
 }

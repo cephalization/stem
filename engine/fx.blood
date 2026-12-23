@@ -10,6 +10,11 @@ pub struct PingPong {
     priv right: Vec<f32>
     priv head: u64 = 0
     priv len: u64 = 18_000
+    /// The delay time asked for. It becomes `len` when no crossfade is running.
+    priv want: u64 = 18_000
+    /// The delay time being left behind, and how much of it is still heard (1 falling to 0).
+    priv old_len: u64 = 18_000
+    priv old_share: f32 = 0.0
     /// Gain of each bounce.
     priv bounce: f32 = 0.66
     priv dull_l: f32 = 0.0
@@ -22,17 +27,43 @@ pub fn PingPong.new() -> PingPong {
     PingPong { left: Vec.filled<f32>(ECHO_CAP, 0.0), right: Vec.filled<f32>(ECHO_CAP, 0.0) }
 }
 
-/// Sets the time between bounces, in frames.
+/// How long a change of delay time takes: 40 ms.
+priv const FADE_FRAMES: f32 = 1920.0
+
+/// Sets the time between bounces, in frames. Echoes already ringing are not cut or
+/// repitched: for 40 ms the old and new delay times are both read and crossfaded. A change
+/// made during a crossfade waits for it to finish.
 pub fn PingPong.set_frames(mut d: PingPong, frames: u64) {
-    d.len = std.num.clamp(frames, 64, ECHO_CAP - 1)
+    d.want = std.num.clamp(frames, 64, ECHO_CAP - 1)
 }
+
+/// Sets the time between bounces at once, with no crossfade: for when nothing is ringing.
+pub fn PingPong.jump_to(mut d: PingPong, frames: u64) {
+    d.want = std.num.clamp(frames, 64, ECHO_CAP - 1)
+    d.len = d.want
+    d.old_share = 0.0
+}
+
+/// The time between bounces now in force, in frames.
+pub fn PingPong.frames(d: PingPong) -> u64 { d.len }
 
 /// Takes one frame of input and returns one frame of echoes (the input itself is not in it).
 pub fn PingPong.step(mut d: PingPong, in_l: f32, in_r: f32) -> (f32, f32) {
     let mask = ECHO_CAP - 1
+    if d.want != d.len && d.old_share <= 0.0 {
+        d.old_len = d.len
+        d.len = d.want
+        d.old_share = 1.0
+    }
     let at = (d.head + ECHO_CAP - d.len) & mask
     let tap_l = d.left[at]
     let tap_r = d.right[at]
+    if d.old_share > 0.0 {
+        let old = (d.head + ECHO_CAP - d.old_len) & mask
+        tap_l = tap_l + (d.left[old] - tap_l) * d.old_share
+        tap_r = tap_r + (d.right[old] - tap_r) * d.old_share
+        d.old_share = d.old_share - 1.0 / FADE_FRAMES
+    }
     // Each trip round loses some top and some bottom, like tape.
     d.dull_l = d.dull_l + 0.42 * (tap_l - d.dull_l)
     d.dull_r = d.dull_r + 0.42 * (tap_r - d.dull_r)

@@ -140,3 +140,36 @@ test "a track is a bass and a mix is centred with a little reverb unless it says
     assert m.pan_milli == 0 && m.delay_milli == 0 && m.reverb_milli == 120 && m.gain_milli == 800
     assert MixRec { mute: true, ..m }.reverb_milli == 120
 }
+
+test "swing is straight until set, is kept in a snapshot, and never shows up as a track" {
+    let a = Replica.new(1)
+    assert a.project.swing() == 0
+    let t = a.fresh_id()
+    a.commit(.Track { id: t, rec: TrackRec { name: "Drums", kind: .Drums, order: 0 } })
+    a.commit(swing_edit(600))
+    assert a.project.swing() == 600
+    // More than the most is the most.
+    let over = a.commit(swing_edit(5000))
+    assert a.project.swing() == SWING_MAX
+    assert over.body.entity() is .Some(id) && id == SETTINGS
+
+    let b = Project.new()
+    for op in a.project.snapshot() { b.apply(op) }
+    assert b.swing() == SWING_MAX && same(a.project, b)
+    // The slot that holds it is a deleted track, which nothing lists.
+    let live: u64 = 0
+    for s in b.tracks.values_view() { if !s.rec.deleted { live += 1 } }
+    assert live == 1
+    // A fresh id never lands on the settings slot.
+    assert a.fresh_id() != SETTINGS
+}
+
+test "the later swing wins on every replica" {
+    let a = Replica.new(1)
+    let b = Replica.new(2)
+    let x = a.commit(swing_edit(300))
+    let y = b.commit(swing_edit(700))
+    a.receive(y)
+    b.receive(x)
+    assert a.project.swing() == 700 && b.project.swing() == 700
+}
