@@ -55,6 +55,10 @@ Add it under the milestone it blocks.
   rebuild every machine and restart the server together.
 - Long-note end caps can show a 1-pixel nib at some row heights. Dragging across drum cells
   does not paint several hits.
+- The window's traffic lights are not centred on the top bar. `ui.app.Toolbar.Unified` fixes
+  it (see `docs/DESIGN.md`) but needs a real click test that Play still takes presses.
+- The fourth person colour (`#f2c48d`) is close to the accent gold; a peer's pill and ring
+  can read as the primary action.
 - Cmd-Z in the track name field undoes the project, not the text. Faders have no keyboard control.
 - The app's autosave (`solo.stem`) is not the server's file format; neither tool reads the other's.
 - Cmd-Z in the server address field undoes the project, not the text.
@@ -74,3 +78,4 @@ Add it under the milestone it blocks.
 - 2026-12-23: Track strip (rename, patch, gain, pan, reverb, delay), solo, nine-piece drum editor, layout that fits, timeline to 16 bars, other people's selection rings and note glow, follow, names from Tailscale, `IP:PORT` addresses.
 - 2026-12-23: `mididev` (CoreMIDI input, hot-plug, tested with a virtual source), swing, velocity response, smoothed delay time, metronome in the engine, about a quarter less CPU.
 - 2026-12-23: MIDI keyboards play the selected track and are captured with velocity (tested with a virtual source, no hardware); Click and Swing in the top bar; drag for note length and velocity; Keep preview pips.
+- 2026-12-23: UI tightening pass: grouped top bar, shared edges for timeline and editor, spacing scale, contrast fixes, disabled and pressed states, note previews on clips, status line. Hover, pressed and focus looks not seen live.
