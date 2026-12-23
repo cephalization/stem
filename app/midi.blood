@@ -1,0 +1,111 @@
+namespace stem
+
+/// A MIDI key that went down or came up and has already been played to the engine. What
+/// is left is for `update` to capture it. `at` is the audio clock's frame count when the
+/// key moved.
+@derive(Copy, Eq)
+pub struct MidiPlayed { pub on: bool, pub pitch: u8, pub vel: u8, pub at: u64, pub track: stem.model.Id }
+
+/// Where MIDI input meets the engine. A thread of its own reads the devices every
+/// millisecond and plays each note at once (`MidiDesk.take`), so the sound never waits for
+/// the window's 33 ms tick; the UI thread then collects what was played (`midi_in`) and
+/// hands it to `update`, which is the only thing that captures or changes state. The UI
+/// thread says which track the keys play by setting `target` after every message.
+///
+/// Nothing here talks to a device: `stem.mididev.Midi` is used only in `main.blood`, so
+/// this is tested without one and a host with no MIDI (the phone) never needs it.
+pub struct MidiDesk {
+    pub target: Option<(stem.model.Id, stem.model.TrackKind)> = .None
+    /// MIDI devices connected, as last counted.
+    pub sources: u32 = 0
+    pub played: Vec<MidiPlayed> = []
+    /// The sustain pedal is down, and the notes whose keys have come up while it was: they
+    /// ring until it comes up. (`stem.mididev.Pedal` does the same, but only that package
+    /// can make one: it has no constructor.)
+    priv pedal: bool = false
+    priv waiting: Vec<bool>
+    /// The track each sounding pitch was played on. Its note-off goes there, wherever
+    /// `target` has moved to since: a note never sticks because the track changed.
+    priv on: Vec<Option<stem.model.Id>>
+}
+
+/// The most notes that wait for the UI thread. It takes them thirty times a second.
+priv const PLAYED_MOST: u64 = 4096
+
+pub fn MidiDesk.new() -> MidiDesk {
+    MidiDesk { waiting: Vec.filled<bool>(128, false), on: Vec.filled<Option<stem.model.Id>>(128, .None) }
+}
+
+priv fn MidiDesk.note(mut d: MidiDesk, move n: MidiPlayed) {
+    if d.played.len() < PLAYED_MOST { d.played.push(n) }
+}
+
+priv fn MidiDesk.let_go(mut d: MidiDesk, i: u64, at: u64, player: std.sync.Mutex<stem.engine.Player>) {
+    d.waiting[i] = false
+    let .Some(track) = d.on[i] else { return }
+    let pitch = i.to_u8()
+    player.with { mut p => p.note_off(track, pitch) }
+    d.on[i] = .None
+    d.note(MidiPlayed { on: false, pitch, vel: 0, at, track })
+}
+
+/// Plays one event from a device, `now` being the audio clock. The sustain pedal holds
+/// notes until it comes up. A drum track plays only the pitches that are pieces of its kit;
+/// a synth track plays whatever pitch the key is.
+pub fn MidiDesk.take(mut d: MidiDesk, e: stem.mididev.Event, now: u64, player: std.sync.Mutex<stem.engine.Player>) {
+    let pitch = e.number & 0x7f
+    let i = pitch.to_u64()
+    let at = now - std.num.min(e.frames_ago(stem.engine.SAMPLE_RATE), now)
+    match e.what {
+        .NoteOn => {
+            // A key down again without coming up, or still ringing on the pedal, starts over.
+            d.let_go(i, at, player)
+            let .Some((track, kind)) = d.target else { return }
+            if kind is .Drums && !is_drum_pitch(pitch) { return }
+            let vel = std.num.max(std.num.min(e.value, 127u8), 1u8)
+            player.with { mut p => p.note_on(track, kind, pitch, vel) }
+            d.on[i] = .Some(track)
+            d.note(MidiPlayed { on: true, pitch, vel, at, track })
+        }
+        .NoteOff => if d.pedal { d.waiting[i] = d.on[i] is .Some(_) } else { d.let_go(i, at, player) },
+        .Control => {
+            if e.number != stem.mididev.SUSTAIN { return }
+            d.pedal = e.value >= 64
+            if d.pedal { return }
+            for w in 0..128 { if d.waiting[w] { d.let_go(w, at, player) } }
+        }
+        .Bend => {}
+    }
+}
+
+/// Lets go of everything, pedal included: a device has gone, and its key-ups with it.
+pub fn MidiDesk.all_off(mut d: MidiDesk, now: u64, player: std.sync.Mutex<stem.engine.Player>) {
+    d.pedal = false
+    for i in 0..128 { d.let_go(i, now, player) }
+}
+
+/// How many notes are sounding from MIDI keys or the pedal.
+pub fn MidiDesk.sounding(d: MidiDesk) -> u64 {
+    let n: u64 = 0
+    for t in d.on { if t is .Some(_) { n += 1 } }
+    n
+}
+
+/// On the UI thread: gives `update` what the MIDI thread has played since last time, and
+/// tells the MIDI thread which track the keys play now.
+pub fn midi_in(mut s: State, mut cmds: ui.Cmds<Msg>, desk: std.sync.Mutex<MidiDesk>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net } {
+    let played = desk.with { mut d => std.mem.take(mut d.played) }
+    let sources = desk.with { mut d => d.sources }
+    let now = clock.load(.Acquire)
+    for n in played {
+        update(mut s, Msg.MidiNote { on: n.on, pitch: n.pitch, vel: n.vel, frames_ago: now - std.num.min(n.at, now), sounding: .Some(n.track) }, mut cmds, player, tick, clock)
+    }
+    if sources != s.midi_sources { update(mut s, Msg.MidiSources { count: sources }, mut cmds, player, tick, clock) }
+    midi_aim(s, desk)
+}
+
+/// Points MIDI keys at the track the computer's keys play.
+pub fn midi_aim(s: State, desk: std.sync.Mutex<MidiDesk>) {
+    let to = armed_track(s)
+    desk.with { mut d => d.target = to }
+}

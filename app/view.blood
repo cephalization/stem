@@ -2,6 +2,7 @@ namespace stem
 
 /// A minor pentatonic over three octaves, highest first: every cell sounds fine with every other.
 priv const SYNTH_ROWS: [u8; 15] = [67, 64, 62, 60, 57, 55, 52, 50, 48, 45, 43, 40, 38, 36, 33]
+priv const PIP_KEYS: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]
 priv const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 priv fn button(mut v: ui.View<Msg>, key: str, label: str, fill: u32, ink: u32, move msg: Msg) {
@@ -24,44 +25,86 @@ pub fn ring_on(s: State, clip: stem.model.Id) -> Option<u32> {
     .None
 }
 
-priv fn top_bar(s: State, mut v: ui.View<Msg>) {
+/// Play, the click, tempo, swing, position, undo.
+priv fn transport(s: State, mut v: ui.View<Msg>) {
     let p = s.session.replica.project
+    if s.playing {
+        button(mut v, "play", "■ Stop", RAISED, TEXT, Msg.TogglePlay)
+    } else {
+        button(mut v, "play", "▶ Play", ACCENT, BG, Msg.TogglePlay)
+    }
+    // The click is yours alone; it lights like solo when it is on.
+    button(mut v, "click", "Click", if s.metronome { TEXT } else { RAISED }, if s.metronome { BG } else { TEXT }, Msg.ToggleMetronome)
+    button(mut v, "slower", "−", RAISED, TEXT, Msg.Tempo { up: false })
+    v.text("bpm", "${p.tempo.rec / 1000}", type_style(mut v, TEXT, TYPE_BIG, MONO))
+    v.text("bpm-unit", "bpm", type_style(mut v, MUTED, TYPE, SANS))
+    button(mut v, "faster", "+", RAISED, TEXT, Msg.Tempo { up: true })
+    swing_fader(s, mut v)
+    let bar = s.tick / BAR + 1
+    let beat = (s.tick % BAR) / stem.model.PPQ + 1
+    v.text("pos", "$bar.$beat", type_style(mut v, if s.playing { TEXT } else { MUTED }, TYPE_BIG, MONO))
+    button(mut v, "undo", "Undo", RAISED, if s.history.done.len() > 0 { TEXT } else { MUTED }, Msg.Undo)
+    button(mut v, "redo", "Redo", RAISED, if s.history.undone.len() > 0 { TEXT } else { MUTED }, Msg.Redo)
+}
+
+/// Who is here, the connection, and the server to connect to.
+priv fn people(s: State, mut v: ui.View<Msg>) {
+    for peer in s.session.peers {
+        let hue = person_hue(peer.client)
+        let following = s.follow is .Some(who) && who == peer.client
+        let where = s.others.find_index { o => o.client == peer.client && o.playing }
+        let label = match where {
+            .Some(i) => "${peer.name} · bar ${s.others[i].tick / BAR + 1}",
+            .None => peer.name.clone(),
+        }
+        // A person is an outline in their colour, never a fill. Pressing it follows them.
+        v.row_at("peer", peer.client.to_u64(), ui.Box { w: .Hug, h: .Fixed(TOUCH), gap: 6.0, align: .Center, style: person_style(mut v, hue) }) { mut v =>
+            v.on_click(Msg.Follow { client: peer.client })
+            v.text("follow", if following { "Following" } else { "Follow" }, type_style(mut v, if following { TEXT } else { MUTED }, TYPE_SMALL, SANS))
+            v.text("name", label, type_style(mut v, TEXT, TYPE_SMALL, SANS))
+        }
+    }
+    let lamp = if s.session.is_online() { OK } else { MUTED }
+    v.text("status", s.status, type_style(mut v, lamp, TYPE_SMALL, SANS))
+    v.field("server", "Server address", s.server, ui.FieldSpec { w: .Fixed(150.0), h: .Fixed(TOUCH), style: field_style(mut v, SURFACE) }) { move t => Msg.ServerText { text: move t } }
+    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Connect)
+    button(mut v, "connect", if s.session.is_online() { "Reconnect" } else { "Connect" }, RAISED, TEXT, Msg.Connect)
+}
+
+/// One row in a window wide enough for it; in a narrower one the people and the
+/// connection take a row of their own, so no button is ever squeezed.
+priv fn top_bar(s: State, mut v: ui.View<Msg>) {
+    let one_row = v.width() >= TOP_W
     v.row("top", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 84.0, top: 10.0, right: EDGE, bottom: 10.0, specified: true } }) { mut v =>
-        if s.playing {
-            button(mut v, "play", "■ Stop", RAISED, TEXT, Msg.TogglePlay)
-        } else {
-            button(mut v, "play", "▶ Play", ACCENT, BG, Msg.TogglePlay)
+        transport(s, mut v)
+        if one_row {
+            v.space()
+            people(s, mut v)
         }
-        button(mut v, "slower", "−", RAISED, TEXT, Msg.Tempo { up: false })
-        v.text("bpm", "${p.tempo.rec / 1000}", type_style(mut v, TEXT, TYPE_BIG, MONO))
-        v.text("bpm-unit", "bpm", type_style(mut v, MUTED, TYPE, SANS))
-        button(mut v, "faster", "+", RAISED, TEXT, Msg.Tempo { up: true })
-        let bar = s.tick / BAR + 1
-        let beat = (s.tick % BAR) / stem.model.PPQ + 1
-        v.text("pos", "$bar.$beat", type_style(mut v, if s.playing { TEXT } else { MUTED }, TYPE_BIG, MONO))
-        button(mut v, "undo", "Undo", RAISED, if s.history.done.len() > 0 { TEXT } else { MUTED }, Msg.Undo)
-        button(mut v, "redo", "Redo", RAISED, if s.history.undone.len() > 0 { TEXT } else { MUTED }, Msg.Redo)
-        v.space()
-        for peer in s.session.peers {
-            let hue = person_hue(peer.client)
-            let following = s.follow is .Some(who) && who == peer.client
-            let where = s.others.find_index { o => o.client == peer.client && o.playing }
-            let label = match where {
-                .Some(i) => "${peer.name} · bar ${s.others[i].tick / BAR + 1}",
-                .None => peer.name.clone(),
-            }
-            // A person is an outline in their colour, never a fill. Pressing it follows them.
-            v.row_at("peer", peer.client.to_u64(), ui.Box { w: .Hug, h: .Fixed(TOUCH), gap: 6.0, align: .Center, style: person_style(mut v, hue) }) { mut v =>
-                v.on_click(Msg.Follow { client: peer.client })
-                v.text("follow", if following { "Following" } else { "Follow" }, type_style(mut v, if following { TEXT } else { MUTED }, TYPE_SMALL, SANS))
-                v.text("name", label, type_style(mut v, TEXT, TYPE_SMALL, SANS))
-            }
+    }
+    if !one_row {
+        v.row("top2", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: 10.0, specified: true } }) { mut v =>
+            v.space()
+            people(s, mut v)
         }
-        let lamp = if s.session.is_online() { OK } else { MUTED }
-        v.text("status", s.status, type_style(mut v, lamp, TYPE_SMALL, SANS))
-        v.field("server", "Server address", s.server, ui.FieldSpec { w: .Fixed(150.0), h: .Fixed(TOUCH), style: field_style(mut v, SURFACE) }) { move t => Msg.ServerText { text: move t } }
-        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Connect)
-        button(mut v, "connect", if s.session.is_online() { "Reconnect" } else { "Connect" }, RAISED, TEXT, Msg.Connect)
+    }
+}
+
+/// Where the swing fader lands for a pointer at `ratio` along it: whole percents.
+pub fn swing_at(ratio: f32) -> u32 {
+    std.f32.round(std.f32.clamp(ratio, 0.0, 1.0) * 100.0).to_u32() * (stem.model.SWING_MAX / 100)
+}
+
+/// How far the off-beat sixteenths are pushed late, for the whole project. Press or drag.
+priv fn swing_fader(s: State, mut v: ui.View<Msg>) {
+    let value = swing_shown(s)
+    v.stack("swing", ui.Box { w: .Fixed(SWING_W), h: .Fixed(TOUCH), style: fader_style(mut v) }) { mut v =>
+        v.on_drag { ev =>
+            let done = ev.kind is .End || ev.kind is .Cancel
+            let to = if ev.kind is .Cancel { value } else { swing_at(ev.ratio_x()) }
+            if to == value && !done { .None } else { .Some(Msg.Swing { value: to, done }) }
+        }
+        fader_face(mut v, "Swing", "${value / 10}", value.to_f32() / stem.model.SWING_MAX.to_f32(), false, SWING_W)
     }
 }
 
@@ -84,14 +127,27 @@ priv fn capture_strip(s: State, mut v: ui.View<Msg>) {
             v.text("listening", "Listening to $name", type_style(mut v, MUTED, TYPE_SMALL, SANS))
             v.text("heard", "$heard", type_style(mut v, if heard > 0 { TEXT } else { MUTED }, TYPE_SMALL, MONO))
             v.text("unit", if heard == 1 { "note" } else { "notes" }, type_style(mut v, MUTED, TYPE_SMALL, SANS))
+            if s.midi_sources > 0 { v.text("midi", "· ${s.midi_sources} MIDI", type_style(mut v, MUTED, TYPE_SMALL, SANS)) }
         }
         .None => v.text("listening", "Pick a track to play it from the keys", type_style(mut v, MUTED, TYPE_SMALL, SANS)),
     }
     v.spacer("gap", .Fixed(8.0), .Fixed(1.0))
     if heard > 0 {
+        // What "Keep last bar" would keep: the sixteenths of that bar, lit where a note is.
+        let got = capture_preview(s)
+        // Not in a window too narrow for it: the buttons matter more.
+        let pips: u64 = if v.width() >= TOP_W { 16 } else { 0 }
+        v.row("last", ui.Box { w: .Hug, gap: PIP_GAP, align: .Center }) { mut v =>
+            for i in 0..pips {
+                let pip = v.style(ui.Style { radius: PIP_W / 2.0, bg: .Some(rgb(if got.steps[i] { TEXT } else { LINE })) })
+                v.rect(PIP_KEYS[i], ui.Box { w: .Fixed(PIP_W), h: .Fixed(if i % 4 == 0 { LAMP + PIP_W } else { LAMP }), style: pip })
+            }
+        }
+        v.spacer("gap2", .Fixed(4.0), .Fixed(1.0))
+        // The longer keeps are there to press once that many bars hold something.
         button(mut v, "keep1", "Keep last bar", ACCENT, BG, Msg.Keep { bars: 1 })
-        button(mut v, "keep2", "2 bars", RAISED, TEXT, Msg.Keep { bars: 2 })
-        button(mut v, "keep4", "4 bars", RAISED, TEXT, Msg.Keep { bars: 4 })
+        button(mut v, "keep2", "2 bars", RAISED, if got.bars >= 2 { TEXT } else { MUTED }, Msg.Keep { bars: 2 })
+        button(mut v, "keep4", "4 bars", RAISED, if got.bars >= 3 { TEXT } else { MUTED }, Msg.Keep { bars: 4 })
     } else {
         button(mut v, "keep1", "Keep last bar", RAISED, MUTED, Msg.Keep { bars: 1 })
         button(mut v, "keep2", "2 bars", RAISED, MUTED, Msg.Keep { bars: 2 })
@@ -241,37 +297,46 @@ pub fn knob_at(knob: Knob, ratio: f32) -> i32 {
     if knob is .Pan && raw > -80 && raw < 80 { 0 } else { raw }
 }
 
+priv fn fader_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: RADIUS,
+        bg: .Some(rgb(RAISED)),
+        hover_bg: .Some(ui.Color.over_srgb(rgb(RAISED), rgb(TEXT), 0.06)),
+        clip_children: true,
+    })
+}
+
+/// What a fader `w` wide shows: its level, filled from the left (or from the centre),
+/// under its name and its value.
+priv fn fader_face(mut v: ui.View<Msg>, label: str, value: str, ratio: f32, centre: bool, w: f32) {
+    v.row("fill", ui.Box { h: .Fill }) { mut v =>
+        let from: f32 = if centre { 0.5 } else { 0.0 }
+        let lead = std.f32.min(from, ratio) * w
+        let wide = std.f32.max(std.f32.abs(ratio - from) * w, if centre { RING } else { 0.0 })
+        let level = v.style(ui.Style { bg: .Some(rgb(LINE)) })
+        v.spacer("lead", .Fixed(lead), .Fixed(1.0))
+        v.rect("level", ui.Box { w: .Fixed(wide), h: .Fill, style: level })
+    }
+    v.row("text", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.text("label", label, type_style(mut v, MUTED, TYPE_SMALL, SANS))
+        v.space()
+        v.text("value", value, type_style(mut v, TEXT, TYPE_SMALL, MONO))
+    }
+}
+
 /// A fader: press or drag anywhere along it. The level fills from the left, or from the
 /// centre for pan.
 priv fn fader(mut v: ui.View<Msg>, key: str, label: str, track: stem.model.Id, knob: Knob, mix: stem.model.MixRec) {
     let value = knob_value(mix, knob)
     let (low, high) = knob_range(knob)
     let ratio = (value - low).to_f32() / (high - low).to_f32()
-    let body = v.style(ui.Style {
-        radius: RADIUS,
-        bg: .Some(rgb(RAISED)),
-        hover_bg: .Some(ui.Color.over_srgb(rgb(RAISED), rgb(TEXT), 0.06)),
-        clip_children: true,
-    })
-    v.stack(key, ui.Box { w: .Fixed(FADER_W), h: .Fixed(TOUCH), style: body }) { mut v =>
+    v.stack(key, ui.Box { w: .Fixed(FADER_W), h: .Fixed(TOUCH), style: fader_style(mut v) }) { mut v =>
         v.on_drag { ev =>
             let done = ev.kind is .End || ev.kind is .Cancel
             let to = if ev.kind is .Cancel { value } else { knob_at(knob, ev.ratio_x()) }
             if to == value && !done { .None } else { .Some(Msg.Knob { track, knob, value: to, done }) }
         }
-        v.row("fill", ui.Box { h: .Fill }) { mut v =>
-            let from: f32 = if knob is .Pan { 0.5 } else { 0.0 }
-            let lead = std.f32.min(from, ratio) * FADER_W
-            let w = std.f32.max(std.f32.abs(ratio - from) * FADER_W, if knob is .Pan { RING } else { 0.0 })
-            let level = v.style(ui.Style { bg: .Some(rgb(LINE)) })
-            v.spacer("lead", .Fixed(lead), .Fixed(1.0))
-            v.rect("level", ui.Box { w: .Fixed(w), h: .Fill, style: level })
-        }
-        v.row("text", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
-            v.text("label", label, type_style(mut v, MUTED, TYPE_SMALL, SANS))
-            v.space()
-            v.text("value", knob_text(knob, value), type_style(mut v, TEXT, TYPE_SMALL, MONO))
-        }
+        fader_face(mut v, label, knob_text(knob, value), ratio, knob is .Pan, FADER_W)
     }
 }
 
@@ -338,29 +403,72 @@ priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, tr
                 v.text("key", cap, type_style(mut v, if sounding { TEXT } else { MUTED }, TYPE_TINY, MONO))
             }
         }
-        for step in 0..16 {
-            let on = note_at(p, clip, pitch, step) is .Some(_)
-            let rest = if (step / 4) % 2 == 0 { rgb(RAISED) } else { ui.Color.mix_srgb(rgb(RAISED), rgb(SURFACE), 0.6) }
-            let base = if on { rgb(hue) } else { rest }
-            let fill = if here && step == now_step { ui.Color.over_srgb(base, rgb(TEXT), 0.28) } else { base }
-            // A cell someone else just changed wears their colour as an outline that fades.
-            let glow = glow_at(s, clip, pitch, step)
-            let style = v.style(ui.Style {
-                radius: 3.0,
-                bg: .Some(fill),
-                hover_bg: .Some(ui.Color.over_srgb(fill, rgb(TEXT), 0.14)),
-                border_w: if glow is .Some(_) { RING } else { 0.0 },
-                border: match glow {
-                    .Some((who, left)) => .Some(ui.Color.from_rgb(person_hue(who), left)),
-                    .None => .None,
-                },
-            })
-            v.col_ix(step, ui.Box { h: .Fill, style }) { mut v =>
-                v.on_click(Msg.ToggleStep { clip, pitch, step })
+        // A cell is as wide as its share of the row, gap included: a note longer than one
+        // step fills the gaps between its cells and reads as one bar.
+        let cells = row_cells(s, clip, pitch)
+        v.row("cells", ui.Box { h: .Fill }) { mut v =>
+            for step in 0..16 {
+                let c = cells[step]
+                let rest = if (step / 4) % 2 == 0 { rgb(RAISED) } else { ui.Color.mix_srgb(rgb(RAISED), rgb(SURFACE), 0.6) }
+                // How hard a note plays is how solid it is.
+                let base = if c.on { ui.Color.over_srgb(rgb(RAISED), rgb(hue), vel_alpha(c.vel)) } else { rest }
+                let fill = if here && step == now_step { ui.Color.over_srgb(base, rgb(TEXT), 0.28) } else { base }
+                // A cell someone else just changed wears their colour as an outline that fades.
+                let glow = glow_at(s, clip, pitch, step)
+                let left = if c.on && !c.first { 0.0 } else { CELL_RADIUS }
+                let right = if c.on && !c.last { 0.0 } else { CELL_RADIUS }
+                let style = v.style(ui.Style {
+                    radii: .Some(ui.CornerRadii.new(left, right, right, left)),
+                    bg: .Some(fill),
+                    hover_bg: .Some(ui.Color.over_srgb(fill, rgb(TEXT), 0.14)),
+                    inherit_hover: true,
+                    border_w: if glow is .Some(_) { RING } else { 0.0 },
+                    border: match glow {
+                        .Some((who, left)) => .Some(ui.Color.from_rgb(person_hue(who), left)),
+                        .None => .None,
+                    },
+                })
+                let joins_left = c.on && !c.first
+                let joins_right = c.on && !c.last
+                v.stack_ix(step, ui.Box { h: .Fill }) { mut v =>
+                    // A press makes or removes a note; dragged sideways it sets how long the
+                    // note is, and up or down how hard it plays. The cell under the pointer is
+                    // counted from the one pressed, whose width is one step.
+                    v.on_drag { ev =>
+                        let over = step.to_i64() + std.f32.floor((ev.x - ev.rect.x) / std.f32.max(ev.rect.w, 1.0)).to_i64()
+                        let to = std.num.clamp(over, 0i64, 15i64).to_u64()
+                        let up = std.f32.round(ev.start_y - ev.y).to_i32()
+                        let cancel = ev.kind is .Cancel
+                        .Some(Msg.StepDrag { clip, pitch, step, to, up, done: cancel || ev.kind is .End, cancel })
+                    }
+                    // Where a long note carries on into the next cell, a square patch of its
+                    // colour lies under the cell and across the gap. An end cell is round on
+                    // one side only, and a rounded shape has a soft edge all round, which
+                    // would show as a seam on its square side: so only a narrow cap at the
+                    // note's end is drawn rounded, over the end of the patch.
+                    let cap = joins_left != joins_right && glow is .None
+                    if joins_left || joins_right {
+                        let patch = v.style(ui.Style { bg: .Some(fill), inherit_hover: true, hover_bg: .Some(ui.Color.over_srgb(fill, rgb(TEXT), 0.14)) })
+                        v.row("under", ui.Box { h: .Fill }) { mut v =>
+                            if !joins_left { v.spacer("lead", .Fixed(CELL_RADIUS), .Fixed(1.0)) }
+                            v.rect("patch", ui.Box { h: .Fill, style: patch })
+                            if !joins_right { v.spacer("tail", .Fixed(CELL_RADIUS + GAP), .Fixed(1.0)) }
+                        }
+                    }
+                    v.row("top", ui.Box { h: .Fill }) { mut v =>
+                        if cap && joins_left { v.space() }
+                        v.rect("fill", ui.Box { w: if cap { .Fixed(CELL_RADIUS * 2.0) } else { .Fill }, h: .Fill, style })
+                        if cap && joins_right { v.space() }
+                        v.spacer("gap", .Fixed(GAP), .Fixed(1.0))
+                    }
+                }
             }
         }
     }
 }
+
+/// How solid a note of this velocity is drawn: full at 127, and still plain at the softest.
+pub fn vel_alpha(vel: u8) -> f32 { VEL_FAINT + (1.0 - VEL_FAINT) * std.f32.min(vel.to_f32(), 127.0) / 127.0 }
 
 /// One line saying what the home row does on a track of this kind.
 priv fn keys_hint(kind: stem.model.TrackKind, octave: u8) -> str {
@@ -372,6 +480,13 @@ priv fn keys_hint(kind: stem.model.TrackKind, octave: u8) -> str {
             for i in 0..PLAY_KEYS.len() { if key_pitch(.Synth, i, octave) is .Some(_) { top = i } }
             "Keys A to ${KEY_CAPS[top]} play A minor pentatonic from ${pitch_name(low)} · Z X octave"
         }
+    }
+}
+
+priv fn edit_hint(kind: stem.model.TrackKind) -> str {
+    match kind {
+        .Drums => "· Drag a hit up or down for how hard it plays",
+        .Synth => "· Drag across cells for a long note, up or down for velocity",
     }
 }
 
@@ -403,7 +518,22 @@ priv fn editor(s: State, mut v: ui.View<Msg>) {
             let clip_bar = c.rec.start / BAR
             v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.text("what", "Bar ${clip_bar + 1}", type_style(mut v, TEXT, TYPE, SANS))
-                v.text("keys", keys_hint(t.rec.kind, s.octave), type_style(mut v, MUTED, TYPE_SMALL, SANS))
+                // While a note is held, what the drag is setting; otherwise how to play and edit.
+                let reading: Option<str> = match s.note_drag {
+                    .Some(d) => match d.grip {
+                        .Velocity => .Some("Velocity ${d.now.vel}"),
+                        .Length => .Some("Length ${d.now.len / STEP} steps"),
+                        .Undecided => .None,
+                    },
+                    .None => .None,
+                }
+                match move reading {
+                    .Some(text) => v.text("reading", text, type_style(mut v, TEXT, TYPE_SMALL, MONO)),
+                    .None => {
+                        v.text("keys", keys_hint(t.rec.kind, s.octave), type_style(mut v, MUTED, TYPE_SMALL, SANS))
+                        if v.width() >= STRIP_W { v.text("edit", edit_hint(t.rec.kind), type_style(mut v, MUTED, TYPE_SMALL, SANS)) }
+                    }
+                }
                 v.space()
                 button(mut v, "dup", "Duplicate", RAISED, TEXT, Msg.Duplicate)
                 button(mut v, "del", "Delete clip", RAISED, TEXT, Msg.DeleteClip { id: clip })

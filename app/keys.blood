@@ -45,3 +45,40 @@ pub fn key_cap(kind: stem.model.TrackKind, pitch: u8, octave: u8) -> Option<str>
     }
     .None
 }
+
+/// The velocity of a note played from the computer's keys or placed with a click.
+pub const KEY_VEL: u8 = 104
+/// A MIDI key is held under this plus its note number, clear of every character a
+/// keyboard types, so a MIDI key and a home-row key on the same pitch are two notes.
+pub const MIDI_KEY: u32 = 0x10000
+
+pub fn is_drum_pitch(pitch: u8) -> bool {
+    for d in stem.engine.DRUM_PITCHES { if d == pitch { return true } }
+    false
+}
+
+/// The editor row a played pitch is kept on. A MIDI keyboard plays any pitch, but the
+/// synth editor shows A minor pentatonic from `SYNTH_LOW` to `SYNTH_HIGH`: anything else
+/// moves to the nearest note of that scale (the lower one when it is halfway), then by
+/// whole octaves into the editor's range. A pitch already on a row stays where it is.
+pub fn editor_pitch(kind: stem.model.TrackKind, pitch: u8) -> u8 {
+    if kind is .Drums { return pitch }
+    // Semitones above the A below.
+    let above = (pitch.to_u64() + 3) % 12
+    let base = pitch.to_i64() - above.to_i64()
+    let best: i64 = 0
+    let far: i64 = 99
+    for d in PENTATONIC {
+        let apart = std.i64.abs(above.to_i64() - d.to_i64())
+        if apart < far {
+            far = apart
+            best = d.to_i64()
+        }
+    }
+    // The A above is in the scale too.
+    if 12 - above.to_i64() < far { best = 12 }
+    let p = base + best
+    while p > SYNTH_HIGH.to_i64() { p -= 12 }
+    while p < SYNTH_LOW.to_i64() { p += 12 }
+    p.to_u8()
+}

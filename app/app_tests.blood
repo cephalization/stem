@@ -568,7 +568,7 @@ test "the page hears the home row, and the server field keeps what is typed in i
         assert s.session.replica.project.tempo.rec == before
 
         // A click on nothing in particular, or on a step, leaves the keys playing.
-        let .Some(cell) = w.rect_of(ui.key("root").child("editor-wrap").child("editor").child("rows").index(3).index(9)) else { assert false; return }
+        let .Some(cell) = w.rect_of(ui.key("root").child("editor-wrap").child("editor").child("rows").index(3).child("cells").index(9)) else { assert false; return }
         let cx = ((cell.x + 5.0) * 16.0).to_i32()
         let cy = ((cell.y + 5.0) * 16.0).to_i32()
         let last: Vec<ui.engine.HostEvent> = [
@@ -1067,4 +1067,410 @@ test "a server address may carry a port" {
     assert server_addr("127.0.0.1:0") == ("127.0.0.1", stem.wire.PORT)
     assert server_addr("127.0.0.1:99999") == ("127.0.0.1", stem.wire.PORT)
     assert server_addr("127.0.0.1:x") == ("127.0.0.1", stem.wire.PORT)
+}
+
+priv fn midi(on: bool, pitch: u8, vel: u8, frames_ago: u64) -> Msg { Msg.MidiNote { on, pitch, vel, frames_ago, sounding: .None } }
+
+/// Each live note of `clip` as pitch, step, length in steps, velocity.
+priv fn notes_with_vel(p: stem.model.Project, clip: stem.model.Id) -> Vec<(u8, u64, u64, u8)> {
+    let out: Vec<(u8, u64, u64, u8)> = []
+    for n in p.notes.values_view() {
+        if !n.rec.deleted && n.rec.clip == clip { out.push((n.rec.pitch, n.rec.start / STEP, n.rec.len / STEP, n.rec.vel)) }
+    }
+    out.sort()
+    out
+}
+
+test "a MIDI key is captured with its velocity where it was played, and kept on a row the editor has" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(b.s)
+        at(mut b, 0, .Bar { track, bar: 3 }, player)
+        let .Some(open) = b.s.selected else { assert false; return }
+
+        let t0: u64 = 96_000
+        at(mut b, t0, midi(true, 45, 37, 0), player)
+        assert b.s.held.len() == 1 && b.s.held[0].pitch == 45 && b.s.held[0].track == track
+        assert b.s.capture.played.len() == 1 && b.s.capture.played[0].vel == 37 && b.s.capture.played[0].open
+        at(mut b, t0 + 3 * F16, midi(false, 45, 0, 0), player)
+        assert b.s.held.len() == 0 && !b.s.capture.played[0].open
+
+        // Noticed two 16ths late, down and up alike: it is placed where it was played.
+        at(mut b, t0 + 6 * F16, midi(true, 48, 120, 2 * F16), player)
+        at(mut b, t0 + 7 * F16, midi(false, 48, 0, 2 * F16), player)
+        // A black key: the synth plays it as it is, and it is kept on the nearest row.
+        at(mut b, t0 + 8 * F16, midi(true, 49, 90, 0), player)
+        assert b.s.held[0].pitch == 49
+        at(mut b, t0 + 9 * F16, midi(false, 49, 0, 0), player)
+        // Far above the editor: the same note, octaves lower.
+        at(mut b, t0 + 12 * F16, midi(true, 84, 127, 0), player)
+        at(mut b, t0 + 13 * F16, midi(false, 84, 0, 0), player)
+        assert b.s.capture.count(track) == 4
+
+        at(mut b, t0 + 14 * F16, .Keep { bars: 1 }, player)
+        assert notes_with_vel(b.s.session.replica.project, open) == [(45, 0, 3, 37), (48, 4, 1, 120), (48, 8, 1, 90), (60, 12, 1, 127)]
+
+        assert editor_pitch(.Synth, 45) == 45 && editor_pitch(.Synth, 46) == 45 && editor_pitch(.Synth, 47) == 48
+        assert editor_pitch(.Synth, 44) == 43 && editor_pitch(.Synth, 32) == 43 && editor_pitch(.Synth, 67) == 67
+        assert editor_pitch(.Synth, 0) == 36 && editor_pitch(.Synth, 127) == 67 && editor_pitch(.Drums, 41) == 41
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "MIDI on a drum track plays the kit and nothing else, and no MIDI note ever sticks" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(b.s.session.replica.project)[0].id
+        let track = bass(b.s)
+        at(mut b, 0, .SelectTrack { id: drums }, player)
+        at(mut b, 1000, midi(true, 36, 99, 0), player)
+        at(mut b, 1000, midi(true, 40, 99, 0), player)
+        assert b.s.held.len() == 1 && b.s.capture.count(drums) == 1 && b.s.capture.played[0].vel == 99
+        at(mut b, 2000, midi(false, 36, 0, 0), player)
+        at(mut b, 2000, midi(false, 40, 0, 0), player)
+        assert b.s.held.len() == 0
+
+        // A key held while the track changes comes up on the track it went down on.
+        at(mut b, 3000, .SelectTrack { id: track }, player)
+        at(mut b, 3000, midi(true, 45, 80, 0), player)
+        at(mut b, 4000, .SelectTrack { id: drums }, player)
+        assert b.s.held.len() == 1 && b.s.held[0].track == track
+        // The window losing the keyboard, or a long hold, lets go of computer keys only.
+        at(mut b, 5000, .KeyDown { ch: KEY_A }, player)
+        at(mut b, 6000, .KeysOff, player)
+        assert b.s.held.len() == 1 && b.s.held[0].key == MIDI_KEY + 45
+        at(mut b, 6000 + 9 * stem.engine.SAMPLE_RATE, .Tick, player)
+        assert b.s.held.len() == 1
+        at(mut b, 7000 + 9 * stem.engine.SAMPLE_RATE, midi(false, 45, 0, 0), player)
+        assert b.s.held.len() == 0
+
+        // A device that is unplugged takes its key-ups with it: everything it held is let go.
+        at(mut b, 0, .MidiSources { count: 2 }, player)
+        at(mut b, 0, midi(true, 36, 80, 0), player)
+        at(mut b, 0, midi(true, 38, 80, 0), player)
+        assert b.s.held.len() == 2 && b.s.midi_sources == 2
+        at(mut b, 0, .MidiSources { count: 1 }, player)
+        assert b.s.held.len() == 0 && b.s.midi_sources == 1
+        for n in b.s.capture.played { assert !n.open }
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+priv fn device(what: stem.mididev.What, number: u8, value: u8) -> stem.mididev.Event {
+    stem.mididev.Event { what, channel: 0, number, value }
+}
+
+test "the MIDI thread plays at once, the pedal sustains, and update captures what was played" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(b.s)
+        let drums = tracks(b.s.session.replica.project)[0].id
+        at(mut b, 0, .SelectTrack { id: track }, player)
+        let desk = std.sync.Mutex.new(MidiDesk.new())
+        // Nothing is aimed yet: a key plays nothing.
+        desk.with { mut d => d.take(device(.NoteOn, 60, 80), 1000, player) }
+        assert desk.with { mut d => d.sounding() } == 0
+        desk.with { mut d => d.take(device(.NoteOff, 60, 0), 1000, player) }
+        midi_aim(b.s, desk)
+
+        // Played 10 ms before it was read: 480 frames.
+        desk.with { mut d => d.take(stem.mididev.Event { what: .NoteOn, channel: 0, number: 60, value: 80, age_us: 10_000 }, 48_000, player) }
+        desk.with { mut d => d.take(device(.Control, stem.mididev.SUSTAIN, 127), 48_100, player) }
+        desk.with { mut d => d.take(device(.NoteOff, 60, 0), 48_200, player) }
+        let first = desk.with { mut d => d.played[0] }
+        assert first == MidiPlayed { on: true, pitch: 60, vel: 80, at: 47_520, track }
+        // The key is up, the pedal is down: the note rings on.
+        assert desk.with { mut d => d.sounding() } == 1 && desk.with { mut d => d.played.len() } == 1
+
+        let cmds = ui.Cmds.new<Msg>()
+        b.clock.store(50_000, .Release)
+        midi_in(mut b.s, mut cmds, desk, player, b.tick, b.clock)
+        assert b.s.held.len() == 1 && b.s.held[0].key == MIDI_KEY + 60 && b.s.held[0].track == track
+        assert b.s.capture.played.len() == 1 && b.s.capture.played[0].vel == 80 && b.s.capture.played[0].open
+        assert desk.with { mut d => d.played.len() } == 0
+
+        // The track changes under a ringing note; the pedal comes up; the note ends where it began.
+        at(mut b, 50_000, .SelectTrack { id: drums }, player)
+        midi_aim(b.s, desk)
+        desk.with { mut d => d.take(device(.Control, stem.mididev.SUSTAIN, 0), 60_000, player) }
+        let off = desk.with { mut d => d.played[0] }
+        assert off == MidiPlayed { on: false, pitch: 60, vel: 0, at: 60_000, track }
+        assert desk.with { mut d => d.sounding() } == 0
+        b.clock.store(62_000, .Release)
+        midi_in(mut b.s, mut cmds, desk, player, b.tick, b.clock)
+        assert b.s.held.len() == 0 && !b.s.capture.played[0].open
+
+        // Now on drums: only pieces of the kit sound. A device going lets go of everything.
+        desk.with { mut d => d.take(device(.NoteOn, 61, 90), 70_000, player) }
+        desk.with { mut d => d.take(device(.NoteOn, 36, 90), 70_000, player) }
+        desk.with { mut d => d.take(device(.Control, stem.mididev.SUSTAIN, 127), 70_000, player) }
+        assert desk.with { mut d => d.sounding() } == 1
+        desk.with { mut d =>
+            d.sources = 1
+            d.all_off(71_000, player)
+        }
+        assert desk.with { mut d => d.sounding() } == 0
+        midi_in(mut b.s, mut cmds, desk, player, b.tick, b.clock)
+        assert b.s.held.len() == 0 && b.s.midi_sources == 1 && b.s.capture.count(drums) == 1
+        // With the pedal let go by `all_off`, a key up ends its note at once.
+        desk.with { mut d => d.take(device(.NoteOn, 38, 90), 72_000, player) }
+        desk.with { mut d => d.take(device(.NoteOff, 38, 0), 72_100, player) }
+        assert desk.with { mut d => d.sounding() } == 0
+        let _ = std.sync.Mutex.into_inner(move desk)
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "the click is local, and swing is one shared edit per drag that undo takes back" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let clock = s.session.replica.clock
+        send(mut s, .ToggleMetronome, player)
+        assert s.metronome && player.with { mut p => p.metronome() }
+        send(mut s, .ToggleMetronome, player)
+        assert !s.metronome && !player.with { mut p => p.metronome() }
+        assert s.session.replica.clock == clock && s.history.done.len() == 0
+
+        let rows = tracks(s.session.replica.project).len()
+        send(mut s, .Swing { value: 300, done: false }, player)
+        assert swing_shown(s) == 300
+        send(mut s, .Swing { value: 600, done: false }, player)
+        send(mut s, .Swing { value: 600, done: true }, player)
+        assert s.session.replica.project.swing() == 600 && s.swing_drag is .None
+        assert s.history.done.len() == 1 && tracks(s.session.replica.project).len() == rows
+        send(mut s, .Undo, player)
+        assert s.session.replica.project.swing() == 0
+        send(mut s, .Redo, player)
+        assert s.session.replica.project.swing() == 600
+        // A drag that is never let go ends at the next thing done.
+        send(mut s, .Swing { value: 9999, done: false }, player)
+        send(mut s, .TogglePlay, player)
+        assert s.session.replica.project.swing() == stem.model.SWING_MAX && s.history.done.len() == 2
+        assert swing_at(0.5) == 500 && swing_at(0.004) == 0 && swing_at(2.0) == 1000
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+priv fn drag(clip: stem.model.Id, pitch: u8, step: u64, to: u64, up: i32, done: bool) -> Msg {
+    Msg.StepDrag { clip, pitch, step, to, up, done, cancel: false }
+}
+
+test "dragging in the editor: length sideways, velocity up and down, each one undo step" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(s)
+        send(mut s, .Bar { track, bar: 3 }, player)
+        let .Some(clip) = s.selected else { assert false; return }
+        let steps = s.history.done.len()
+
+        // A press on an empty cell makes a 16th at once, in one edit; letting go keeps it.
+        let clock = s.session.replica.clock
+        send(mut s, drag(clip, 45, 2, 2, 0, false), player)
+        assert notes_with_vel(s.session.replica.project, clip) == [(45, 2, 1, KEY_VEL)]
+        send(mut s, drag(clip, 45, 2, 2, 0, true), player)
+        assert s.session.replica.clock == clock + 1 && s.history.done.len() == steps + 1 && s.note_drag is .None
+        // A press and release on it takes it away, in one edit.
+        send(mut s, drag(clip, 45, 2, 2, 0, false), player)
+        send(mut s, drag(clip, 45, 2, 2, 0, true), player)
+        assert notes_with_vel(s.session.replica.project, clip).len() == 0
+        assert s.session.replica.clock == clock + 2 && s.history.done.len() == steps + 2
+
+        // Dragged across four cells: one note four steps long, drawn as one bar.
+        send(mut s, drag(clip, 45, 2, 2, 0, false), player)
+        send(mut s, drag(clip, 45, 2, 4, 3, false), player)
+        assert s.note_drag is .Some(d) && d.grip is .Length && d.now.len == 3 * STEP
+        send(mut s, drag(clip, 45, 2, 5, -9, false), player)
+        send(mut s, drag(clip, 45, 2, 5, 0, true), player)
+        assert notes_with_vel(s.session.replica.project, clip) == [(45, 2, 4, KEY_VEL)]
+        assert s.history.done.len() == steps + 3
+        let cells = row_cells(s, clip, 45)
+        assert !cells[1].on && cells[2].on && cells[2].first && !cells[2].last
+        assert cells[3].on && !cells[3].first && !cells[3].last && cells[5].last && !cells[6].on
+        send(mut s, .Undo, player)
+        assert notes_with_vel(s.session.replica.project, clip).len() == 0
+        send(mut s, .Redo, player)
+        assert notes_with_vel(s.session.replica.project, clip) == [(45, 2, 4, KEY_VEL)]
+
+        // Pressed anywhere along it and dragged down: softer, the same length. Up: harder.
+        send(mut s, drag(clip, 45, 4, 4, 0, false), player)
+        send(mut s, drag(clip, 45, 4, 4, -60, false), player)
+        assert s.note_drag is .Some(d) && d.grip is .Velocity
+        // Once it is a velocity drag, wandering sideways changes nothing else.
+        send(mut s, drag(clip, 45, 4, 7, -60, true), player)
+        assert notes_with_vel(s.session.replica.project, clip) == [(45, 2, 4, KEY_VEL - 63)]
+        assert s.history.done.len() == steps + 4
+        send(mut s, drag(clip, 45, 2, 2, 0, false), player)
+        send(mut s, drag(clip, 45, 2, 2, 500, true), player)
+        assert notes_with_vel(s.session.replica.project, clip) == [(45, 2, 4, 127)]
+        assert vel_alpha(127) == 1.0 && vel_alpha(1) < 0.4 && vel_alpha(1) > 0.25
+        // Dragged back from its end: shorter. Never shorter than a step.
+        send(mut s, drag(clip, 45, 5, 5, 0, false), player)
+        send(mut s, drag(clip, 45, 5, 3, 0, false), player)
+        send(mut s, drag(clip, 45, 5, 0, 0, true), player)
+        assert notes_with_vel(s.session.replica.project, clip) == [(45, 2, 1, 127)]
+        // A press in the middle of a long note removes the whole note.
+        send(mut s, drag(clip, 45, 2, 2, 0, false), player)
+        send(mut s, drag(clip, 45, 2, 15, 0, true), player)
+        assert note_over(s.session.replica.project, clip, 45, 9) is .Some(_) && note_at(s.session.replica.project, clip, 45, 9) is .None
+        send(mut s, .ToggleStep { clip, pitch: 45, step: 9 }, player)
+        assert notes_with_vel(s.session.replica.project, clip).len() == 0
+
+        // A cancelled drag leaves nothing behind and nothing to undo.
+        let before = s.history.done.len()
+        send(mut s, drag(clip, 48, 6, 6, 0, false), player)
+        send(mut s, drag(clip, 48, 6, 9, 0, false), player)
+        send(mut s, .StepDrag { clip, pitch: 48, step: 6, to: 9, up: 0, done: true, cancel: true }, player)
+        assert notes_with_vel(s.session.replica.project, clip).len() == 0 && s.history.done.len() == before && s.note_drag is .None
+
+        // A drum hit has no length: sideways does nothing, up and down still set how hard.
+        let drums = tracks(s.session.replica.project)[0].id
+        send(mut s, .Bar { track: drums, bar: 3 }, player)
+        let .Some(beat) = s.selected else { assert false; return }
+        send(mut s, drag(beat, 36, 0, 0, 0, false), player)
+        send(mut s, drag(beat, 36, 0, 6, 0, false), player)
+        send(mut s, drag(beat, 36, 0, 6, -30, true), player)
+        let hits = s.session.replica.project.notes.values_view()
+        let n: u64 = 0
+        for h in hits {
+            if !h.rec.deleted && h.rec.clip == beat {
+                assert h.rec.len == STEP / 2 && h.rec.start == 0 && h.rec.vel == KEY_VEL - 31
+                n += 1
+            }
+        }
+        assert n == 1
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "in the real window, a drag across cells makes a long note and a drag upward makes it harder" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let tick = std.sync.Atomic.new(0u64)
+        let clock = std.sync.Atomic.new(0u64)
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(s)
+        send(mut s, .Bar { track, bar: 3 }, player)
+        let .Some(clip) = s.selected else { assert false; return }
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, 1180.0, 860.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+
+        // The top row is G4 (67). Cells are one step wide, edge to edge.
+        let cells = ui.key("root").child("editor-wrap").child("editor").child("rows").index(0).child("cells")
+        let .Some(c2) = w.rect_of(cells.index(2)) else { assert false; return }
+        let .Some(c6) = w.rect_of(cells.index(6)) else { assert false; return }
+        let .Some(c3) = w.rect_of(cells.index(3)) else { assert false; return }
+        assert c3.x == c2.x + c2.w && c2.h >= STEP_MIN
+        let y = ((c2.y + c2.h / 2.0) * 16.0).to_i32()
+        let x2 = ((c2.x + c2.w / 2.0) * 16.0).to_i32()
+        let x6 = ((c6.x + c6.w / 2.0) * 16.0).to_i32()
+        let steps = s.history.done.len()
+        let across: Vec<ui.engine.HostEvent> = [
+            host(ui.engine.EV_DOWN, 0, x2, y),
+            host(ui.engine.EV_MOVE, 0, (x2 + x6) / 2, y),
+            host(ui.engine.EV_MOVE, 0, x6, y),
+            host(ui.engine.EV_UP, 0, x6, y),
+        ]
+        for ev in across {
+            let _ = sh.route_event_with(ev, mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+                update(mut s, move msg, mut cmds, player, tick, clock)
+                cmds
+            })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        }
+        assert notes_with_vel(s.session.replica.project, clip) == [(67, 2, 5, KEY_VEL)]
+        assert s.history.done.len() == steps + 1 && s.note_drag is .None
+
+        // Twenty points up from the middle of the note.
+        let x4 = (x2 + x6) / 2
+        let up: Vec<ui.engine.HostEvent> = [
+            host(ui.engine.EV_DOWN, 0, x4, y),
+            host(ui.engine.EV_MOVE, 0, x4, y - 10 * 16),
+            host(ui.engine.EV_MOVE, 0, x4, y - 20 * 16),
+            host(ui.engine.EV_UP, 0, x4, y - 20 * 16),
+        ]
+        for ev in up {
+            let _ = sh.route_event_with(ev, mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+                update(mut s, move msg, mut cmds, player, tick, clock)
+                cmds
+            })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        }
+        assert notes_with_vel(s.session.replica.project, clip) == [(67, 2, 5, KEY_VEL + 21)]
+        assert s.history.done.len() == steps + 2
+
+        // A plain click on it removes it; a click on the swing fader's middle sets half swing.
+        for ev in [host(ui.engine.EV_DOWN, 0, x4, y), host(ui.engine.EV_UP, 0, x4, y)] {
+            let _ = sh.route_event_with(ev, mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+                update(mut s, move msg, mut cmds, player, tick, clock)
+                cmds
+            })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        }
+        assert notes_with_vel(s.session.replica.project, clip).len() == 0
+        let .Some(f) = w.rect_of(ui.key("root").child("top").child("swing")) else { assert false; return }
+        let .Some(click) = w.rect_of(ui.key("root").child("top").child("click")) else { assert false; return }
+        assert f.h == TOUCH && click.x + click.w < f.x
+        let fx = ((f.x + f.w / 2.0) * 16.0).to_i32()
+        let fy = ((f.y + f.h / 2.0) * 16.0).to_i32()
+        for ev in [host(ui.engine.EV_DOWN, 0, fx, fy), host(ui.engine.EV_UP, 0, fx, fy)] {
+            let _ = sh.route_event_with(ev, mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+                update(mut s, move msg, mut cmds, player, tick, clock)
+                cmds
+            })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        }
+        assert s.session.replica.project.swing() == 500
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "the capture strip shows which steps of the last bar would be kept" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(b.s)
+        at(mut b, 0, .SelectTrack { id: track }, player)
+        assert capture_preview(b.s).bars == 0
+        let t0: u64 = 48_000
+        at(mut b, t0, midi(true, 45, 80, 0), player)
+        at(mut b, t0 + F16, midi(false, 45, 0, 0), player)
+        at(mut b, t0 + 20 * F16, midi(true, 48, 80, 0), player)
+        at(mut b, t0 + 21 * F16, midi(false, 48, 0, 0), player)
+        at(mut b, t0 + 26 * F16, midi(true, 50, 80, 0), player)
+        at(mut b, t0 + 27 * F16, midi(false, 50, 0, 0), player)
+        let got = capture_preview(b.s)
+        assert got.bars == 2
+        for i in 0..16 { assert got.steps[i] == (i == 4 || i == 10) }
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "the top bar is one row when it fits and two when it does not, and nothing leaves the window" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        s.session.peers.push(stem.wire.Peer { client: 4, name: "sam" })
+        s.midi_sources = 1
+        let top = ui.key("root").child("top")
+        let wide = laid_out(s, 1180.0, 860.0)
+        let .Some(connect) = wide.rect_of(top.child("connect")) else { assert false; return }
+        let .Some(redo) = wide.rect_of(top.child("redo")) else { assert false; return }
+        let .Some(pill) = wide.rect_of(top.child("peer").index(4)) else { assert false; return }
+        assert connect.x + connect.w <= 1180.0 - EDGE + 0.5 && redo.x + redo.w <= pill.x
+        assert wide.rect_of(ui.key("root").child("top2")) is .None
+
+        let narrow = laid_out(s, 900.0, 860.0)
+        let second = ui.key("root").child("top2")
+        let .Some(c2) = narrow.rect_of(second.child("connect")) else { assert false; return }
+        let .Some(r2) = narrow.rect_of(top.child("redo")) else { assert false; return }
+        let .Some(swing) = narrow.rect_of(top.child("swing")) else { assert false; return }
+        assert c2.x + c2.w <= 900.0 - EDGE + 0.5 && r2.x + r2.w <= 900.0 - EDGE && c2.y >= r2.y + r2.h
+        assert swing.w == SWING_W && swing.h == TOUCH
+    }
 }

@@ -42,7 +42,25 @@ pub enum Msg {
     Duplicate,
     /// Moves the selection to the neighbouring clip or track.
     Arrow { dir: Dir },
+    /// Removes the note over this cell, or puts a 16th note there if it is empty.
     ToggleStep { clip: stem.model.Id, pitch: u8, step: u64 },
+    /// A press on cell `step` of a row of the editor, dragged to cell `to` and `up` points
+    /// upward. A press and release on a note removes it; on an empty cell it makes one.
+    /// Dragged sideways, the note runs to the cell under the pointer; dragged up or down, it
+    /// is played harder or softer. `done` when the pointer is let go: the whole gesture is
+    /// one undo step. `cancel` puts everything back.
+    StepDrag { clip: stem.model.Id, pitch: u8, step: u64, to: u64, up: i32, done: bool, cancel: bool },
+    /// A MIDI key went down or came up, `frames_ago` audio frames before now. `sounding` is
+    /// the track it is already playing on, if whoever read the device played it at once
+    /// (the desktop app does, to keep the delay short); with `.None` it is played here, on
+    /// the selected track.
+    MidiNote { on: bool, pitch: u8, vel: u8, frames_ago: u64, sounding: Option<stem.model.Id> },
+    /// How many MIDI devices are connected. When one goes, every MIDI key is let go.
+    MidiSources { count: u32 },
+    /// The click on every beat while playing. Yours alone: not shared, not saved.
+    ToggleMetronome,
+    /// The swing fader moved to `value` (0 to `stem.model.SWING_MAX`). `done` as for `Knob`.
+    Swing { value: u32, done: bool },
     NoteOff { track: stem.model.Id, pitch: u8 },
     /// A character key went down (`ch` as typed) or came up. The home row plays the selected track.
     KeyDown { ch: u32 },
@@ -76,6 +94,29 @@ pub struct Glow { pub client: u32, pub clip: stem.model.Id, pub pitch: u8, pub s
 @derive(Copy)
 pub struct KnobDrag { pub track: stem.model.Id, pub before: stem.model.MixRec, pub now: stem.model.MixRec, pub sent_at: u64, pub unsent: bool }
 
+/// The swing fader in the middle of a drag.
+@derive(Copy)
+pub struct SwingDrag { pub before: u32, pub now: u32, pub sent_at: u64, pub unsent: bool }
+
+/// What a press on a note is doing to it. It is not known until the pointer moves.
+@derive(Copy, Eq)
+pub enum Grip { Undecided, Length, Velocity }
+
+/// A note in the middle of a press or drag in the editor: the cell pressed, the note as it
+/// was (`deleted` if this press made it) and as the drag has it now.
+@derive(Copy)
+pub struct NoteDrag {
+    pub clip: stem.model.Id
+    pub pitch: u8
+    pub step: u64
+    pub id: stem.model.Id
+    pub before: stem.model.NoteRec
+    pub now: stem.model.NoteRec
+    pub grip: Grip
+    pub sent_at: u64
+    pub unsent: bool
+}
+
 /// A track name being typed, not yet written to the project.
 pub struct Rename { pub track: stem.model.Id, pub text: str, pub at: u64 }
 
@@ -107,6 +148,12 @@ pub struct State {
     pub follow: Option<u32> = .None
     pub glows: Vec<Glow> = []
     pub drag: Option<KnobDrag> = .None
+    pub swing_drag: Option<SwingDrag> = .None
+    pub note_drag: Option<NoteDrag> = .None
+    /// The click is on. Local only.
+    pub metronome: bool = false
+    /// MIDI devices connected, as last told.
+    pub midi_sources: u32 = 0
     pub rename: Option<Rename> = .None
     /// A track to open as soon as a server has sent its project (`STEM_OPEN`, for screenshots).
     pub open_at_join: Option<u64> = .None
@@ -143,6 +190,10 @@ priv const GLOWS_MOST: u64 = 96
 /// A dragged fader writes to the project (and so to the network) at most once in this many
 /// frames: about ten times a second.
 pub const KNOB_EVERY: u64 = 3
+/// Points a note is dragged up to take its velocity from nothing to full.
+pub const VEL_DRAG: i32 = 120
+/// Points the pointer moves before a press on a note becomes a velocity drag.
+pub const DRAG_SLOP: i32 = 5
 /// Frames after the last keystroke before a typed track name is written.
 pub const NAME_AFTER: u64 = 45
 /// How far, in ticks, our playhead may sit from the one we follow before we jump to it.
@@ -358,10 +409,58 @@ priv fn release(mut s: State, h: HeldKey, lin: u64, player: std.sync.Mutex<stem.
     s.capture.note_off(h.key, lin)
 }
 
-priv fn release_all(mut s: State, player: std.sync.Mutex<stem.engine.Player>, clock: std.sync.Atomic<u64>) {
+/// Lets go of every computer key (`midi` false) or every MIDI key (`midi` true). The two
+/// are let go for different reasons: the window losing the keyboard says nothing about a
+/// MIDI keyboard, which goes on playing.
+priv fn release_all(mut s: State, midi: bool, player: std.sync.Mutex<stem.engine.Player>, clock: std.sync.Atomic<u64>) {
     let lin = now_lin(mut s, clock)
     let held = std.mem.take(mut s.held)
-    for h in held { release(mut s, h, lin, player) }
+    let stay: Vec<HeldKey> = []
+    for h in held {
+        if (h.key >= MIDI_KEY) == midi { release(mut s, h, lin, player) } else { stay.push(h) }
+    }
+    s.held = move stay
+}
+
+/// Ticks at the project tempo in `frames` audio frames.
+priv fn ticks_in(s: State, frames: u64) -> u64 {
+    frames * s.session.replica.project.tempo.rec.to_u64() * stem.model.PPQ / (60_000 * stem.engine.SAMPLE_RATE)
+}
+
+/// A MIDI key down or up. It happened `frames_ago`: capture places it there, not now.
+priv fn midi_note(mut s: State, on: bool, pitch: u8, vel: u8, frames_ago: u64, sounding: Option<stem.model.Id>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) {
+    let key = MIDI_KEY + pitch.to_u32()
+    let ago = ticks_in(s, frames_ago)
+    let now = now_lin(mut s, clock)
+    let lin = now - std.num.min(ago, now)
+    // A key down again without having come up is a new note; and this is every key up.
+    if (s.held.find_index { h => h.key == key }) is .Some(i) {
+        let h = s.held[i]
+        s.held.retain { x => x.key != key }
+        if h.kind is .Synth && sounding is .None { player.with { mut p => p.note_off(h.track, h.pitch) } }
+        s.capture.note_off(key, lin)
+    }
+    if !on { return }
+    let to: Option<(stem.model.Id, stem.model.TrackKind)> = match sounding {
+        .Some(track) => match s.session.replica.project.tracks.get_view(track) {
+            .Some(t) => if t.rec.deleted { .None } else { .Some((track, t.rec.kind)) },
+            .None => .None,
+        },
+        .None => armed_track(s),
+    }
+    let .Some((track, kind)) = to else { return }
+    // A drum track hears only the notes that are pieces of its kit.
+    if kind is .Drums && !is_drum_pitch(pitch) { return }
+    let v = std.num.max(std.num.min(vel, 127u8), 1u8)
+    if sounding is .None { player.with { mut p => p.note_on(track, kind, pitch, v) } }
+    s.held.push(HeldKey { key, track, kind, pitch, seen: clock.load(.Acquire) })
+    let playhead: Option<u64> = if s.playing {
+        let span = loop_bars(s.session.replica.project) * BAR
+        let at = heard_tick(s, tick)
+        let back = ago % span
+        .Some(if at >= back { at - back } else { at + span - back })
+    } else { .None }
+    s.capture.note_on(track, kind, pitch, v, key, lin, playhead)
 }
 
 priv fn lower(ch: u32) -> u32 { if ch >= 65 && ch <= 90 { ch + 32 } else { ch } }
@@ -388,10 +487,10 @@ priv fn key_down(mut s: State, ch: u32, player: std.sync.Mutex<stem.engine.Playe
     let .Some((track, kind)) = armed_track(s) else { return }
     let .Some(pitch) = key_pitch(kind, ix, s.octave) else { return }
     let lin = now_lin(mut s, clock)
-    player.with { mut p => p.note_on(track, kind, pitch, 104) }
+    player.with { mut p => p.note_on(track, kind, pitch, KEY_VEL) }
     s.held.push(HeldKey { key, track, kind, pitch, seen: frames })
     let playhead: Option<u64> = if s.playing { .Some(heard_tick(s, tick)) } else { .None }
-    s.capture.note_on(track, kind, pitch, key, lin, playhead)
+    s.capture.note_on(track, kind, pitch, KEY_VEL, key, lin, playhead)
 }
 
 priv fn key_up(mut s: State, ch: u32, player: std.sync.Mutex<stem.engine.Player>, clock: std.sync.Atomic<u64>) {
@@ -404,7 +503,7 @@ priv fn key_up(mut s: State, ch: u32, player: std.sync.Mutex<stem.engine.Player>
 }
 
 priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>, clock: std.sync.Atomic<u64>) {
-    let .Some((track, _)) = armed_track(s) else {
+    let .Some((track, kind)) = armed_track(s) else {
         s.status = "pick a track, play, then keep"
         return
     }
@@ -441,7 +540,10 @@ priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>
     let clips: Vec<(u64, stem.model.Id)> = []
     let taken: Vec<(stem.model.Id, u8, u64)> = []
     let first: Option<(u64, stem.model.Id)> = .None
-    for h in kept.hits {
+    for hit in kept.hits {
+        // A pitch the editor has no row for (a MIDI keyboard plays them all) is kept on
+        // the nearest row, so everything kept can be seen and edited.
+        let h = Hit { pitch: editor_pitch(kind, hit.pitch), ..hit }
         let bar = base + h.bar
         if bar >= BARS { continue }
         let known = clips.find_index { c => c.0 == bar }
@@ -641,6 +743,219 @@ priv fn knob(mut s: State, track: stem.model.Id, k: Knob, value: i32, done: bool
     if done { end_drag(mut s, player) }
 }
 
+priv fn send_swing(mut s: State, d: SwingDrag, player: std.sync.Mutex<stem.engine.Player>) -> SwingDrag {
+    s.session.edit(stem.model.swing_edit(d.now))
+    touch(mut s)
+    resync(s, player)
+    SwingDrag { sent_at: s.frames, unsent: false, ..d }
+}
+
+/// Ends a drag of the swing fader: one undo step.
+priv fn end_swing(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
+    let .Some(held) = s.swing_drag else { return }
+    s.swing_drag = .None
+    let d = if held.unsent { send_swing(mut s, held, player) } else { held }
+    // Said outright, not read back with `slot_now`: swing that was never set has no slot.
+    if d.now != d.before { s.pending.push(Change { before: stem.model.swing_edit(d.before), after: stem.model.swing_edit(d.now) }) }
+}
+
+priv fn swing(mut s: State, value: u32, done: bool, player: std.sync.Mutex<stem.engine.Player>) {
+    let set = s.session.replica.project.swing()
+    let was = match s.swing_drag {
+        .Some(d) => d,
+        .None => SwingDrag { before: set, now: set, sent_at: 0, unsent: false },
+    }
+    let next = std.num.min(value, stem.model.SWING_MAX)
+    let d = if next != was.now { SwingDrag { now: next, unsent: true, ..was } } else { was }
+    let due = done || s.frames >= d.sent_at + KNOB_EVERY
+    s.swing_drag = .Some(if d.unsent && due { send_swing(mut s, d, player) } else { d })
+    if done { end_swing(mut s, player) }
+}
+
+/// The swing the fader shows: where the hand has it, else the project's.
+pub fn swing_shown(s: State) -> u32 {
+    match s.swing_drag {
+        .Some(d) => d.now,
+        .None => s.session.replica.project.swing(),
+    }
+}
+
+/// The live note that sounds over cell `step` of `pitch` in `clip`: one that starts there,
+/// or a longer one that began earlier and is still held. The latest to start, if several.
+pub fn note_over(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u64) -> Option<stem.model.Id> {
+    let found: Option<(u64, stem.model.Id)> = .None
+    let at = step * STEP
+    for id in p.notes.keys_view() {
+        if p.notes.get_view(id) is .Some(s) {
+            let r = s.rec
+            if r.deleted || r.clip != clip || r.pitch != pitch { continue }
+            if r.start / STEP == step || (r.start <= at && at < r.start + r.len) {
+                let later = match found {
+                    .Some(f) => r.start > f.0 || (r.start == f.0 && id < f.1),
+                    .None => true,
+                }
+                if later { found = .Some((r.start, id)) }
+            }
+        }
+    }
+    match found {
+        .Some(f) => .Some(f.1),
+        .None => .None,
+    }
+}
+
+/// The note a press on an empty cell makes: a 16th on a synth, a hit on drums.
+priv fn new_note(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u64) -> stem.model.NoteRec {
+    let drums = match p.clips.get_view(clip) {
+        .Some(c) => kind_of(p, c.rec.track) is .Drums,
+        .None => false,
+    }
+    stem.model.NoteRec { clip, pitch, vel: KEY_VEL, start: step * STEP, len: if drums { STEP / 2 } else { STEP } }
+}
+
+/// Sounds a note for a moment, to hear what was just placed or changed.
+priv fn audition(track: stem.model.Id, kind: stem.model.TrackKind, pitch: u8, vel: u8, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>) {
+    player.with { mut p => p.note_on(track, kind, pitch, vel) }
+    if kind is .Synth { cmds.after(std.time.millis(180), Msg.NoteOff { track, pitch }) }
+}
+
+/// Writes where a dragged note has got to. Not an undo step: the whole gesture is one.
+priv fn send_note(mut s: State, d: NoteDrag, player: std.sync.Mutex<stem.engine.Player>) -> NoteDrag {
+    s.session.edit(.Note { id: d.id, rec: d.now })
+    touch(mut s)
+    resync(s, player)
+    NoteDrag { sent_at: s.frames, unsent: false, ..d }
+}
+
+/// Ends a press or drag on a note. With `cancel`, the note goes back to how it was and
+/// nothing is left to undo; otherwise everything the gesture did is one undo step.
+priv fn end_note_drag(mut s: State, cancel: bool, player: std.sync.Mutex<stem.engine.Player>) {
+    let .Some(held) = s.note_drag else { return }
+    s.note_drag = .None
+    if cancel {
+        // What the project holds is whatever the drag last wrote: write over it.
+        let wrote = match s.session.replica.project.notes.get_view(held.id) {
+            .Some(n) => n.rec != held.before,
+            .None => false,
+        }
+        if wrote { let _ = send_note(mut s, NoteDrag { now: held.before, ..held }, player) }
+        return
+    }
+    let d = if held.unsent { send_note(mut s, held, player) } else { held }
+    if d.now != d.before {
+        s.pending.push(Change { before: .Note { id: d.id, rec: d.before }, after: .Note { id: d.id, rec: d.now } })
+    }
+}
+
+priv fn step_drag(mut s: State, clip: stem.model.Id, pitch: u8, step: u64, to: u64, up: i32, done: bool, cancel: bool, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>) {
+    let going = match s.note_drag {
+        .Some(d) => d.clip == clip && d.pitch == pitch && d.step == step,
+        .None => false,
+    }
+    if !going {
+        // A press: any gesture whose end was never heard is over.
+        end_note_drag(mut s, false, player)
+        if cancel || step >= 16 { return }
+        let .Some(c) = s.session.replica.project.clips.get_view(clip) else { return }
+        if c.rec.deleted { return }
+        let track = c.rec.track
+        let start: Option<NoteDrag> = match note_over(s.session.replica.project, clip, pitch, step) {
+            .Some(id) => match s.session.replica.project.notes.get_view(id) {
+                .Some(n) => .Some(NoteDrag { clip, pitch, step, id, before: n.rec, now: n.rec, grip: .Undecided, sent_at: s.frames, unsent: false }),
+                .None => .None,
+            },
+            .None => {
+                // An empty cell: the note is made at once, so it is seen and heard under the finger.
+                let id = s.session.replica.fresh_id()
+                let rec = new_note(s.session.replica.project, clip, pitch, step)
+                audition(track, kind_of(s.session.replica.project, track), pitch, rec.vel, mut cmds, player)
+                let made = NoteDrag { clip, pitch, step, id, before: stem.model.NoteRec { deleted: true, ..rec }, now: rec, grip: .Undecided, sent_at: 0, unsent: true }
+                .Some(send_note(mut s, made, player))
+            }
+        }
+        s.note_drag = start
+    }
+    let .Some(was) = s.note_drag else { return }
+    if cancel {
+        end_note_drag(mut s, true, player)
+        return
+    }
+    let .Some(home) = s.session.replica.project.clips.get_view(clip) else { return }
+    let track = home.rec.track
+    let synth = kind_of(s.session.replica.project, track) is .Synth
+    let made = was.before.deleted
+    // Which way the pointer first goes says what the drag is for. A drum hit has no length.
+    let grip = match was.grip {
+        .Undecided => if synth && to != step { Grip.Length } else if up >= DRAG_SLOP || up <= 0 - DRAG_SLOP { Grip.Velocity } else { Grip.Undecided },
+        .Length => Grip.Length,
+        .Velocity => Grip.Velocity,
+    }
+    let next = match grip {
+        .Length => if synth {
+            let first = was.now.start / STEP
+            let last = std.num.min(std.num.max(to, first), 15)
+            stem.model.NoteRec { len: (last + 1 - first) * STEP, ..was.now }
+        } else { was.now },
+        .Velocity => {
+            let vel = clamp_i32(was.before.vel.to_i32() + up * 127 / VEL_DRAG, 1, 127)
+            stem.model.NoteRec { vel: vel.to_u8(), ..was.now }
+        }
+        // A press and release on a note that was there takes it away.
+        .Undecided => if done && !made { stem.model.NoteRec { deleted: true, ..was.now } } else { was.now },
+    }
+    let d = if next != was.now { NoteDrag { now: next, grip, unsent: true, ..was } } else { NoteDrag { grip, ..was } }
+    let due = done || s.frames >= d.sent_at + KNOB_EVERY
+    s.note_drag = .Some(if d.unsent && due { send_note(mut s, d, player) } else { d })
+    if done {
+        // Hear how hard it now plays.
+        if grip is .Velocity { audition(track, kind_of(s.session.replica.project, track), pitch, d.now.vel, mut cmds, player) }
+        end_note_drag(mut s, false, player)
+    }
+}
+
+/// One cell of an editor row, for drawing: whether a note sounds there, how hard, and
+/// whether the note starts or ends in this cell (a long note is drawn as one bar).
+@derive(Copy, Eq)
+pub struct Cell { pub on: bool = false, pub vel: u8 = 0, pub first: bool = false, pub last: bool = false }
+
+/// The sixteen cells of `pitch` in `clip`. A note being dragged shows where the hand has it.
+pub fn row_cells(s: State, clip: stem.model.Id, pitch: u8) -> [Cell; 16] {
+    let cells: [Cell; 16] = [Cell {}; 16]
+    let p = s.session.replica.project
+    for id in p.notes.keys_view() {
+        if p.notes.get_view(id) is .Some(n) {
+            let r = match s.note_drag {
+                .Some(d) => if d.id == id { d.now } else { n.rec },
+                .None => n.rec,
+            }
+            if r.deleted || r.clip != clip || r.pitch != pitch { continue }
+            let first = r.start / STEP
+            if first >= 16 { continue }
+            let last = std.num.min((r.start + std.num.max(r.len, 1) - 1) / STEP, 15)
+            for c in first..last + 1 { cells[c] = Cell { on: true, vel: r.vel, first: c == first, last: c == last } }
+        }
+    }
+    cells
+}
+
+/// What the capture strip shows of what would be kept: which 16ths of the last bar played
+/// hold a note, and how many of the last four bars hold any.
+pub struct Heard { pub steps: [bool; 16] = [false; 16], pub bars: u64 = 0 }
+
+pub fn capture_preview(s: State) -> Heard {
+    let out = Heard {}
+    let .Some((track, _)) = armed_track(s) else { return out }
+    if s.capture.count(track) == 0 { return out }
+    let now = s.lin_micro / 1_000_000
+    let span = loop_bars(s.session.replica.project) * BAR
+    let kept = s.capture.keep(track, 4, now, span)
+    let bars: [bool; 16] = [false; 16]
+    for h in kept.hits { if h.bar < 16 { bars[h.bar] = true } }
+    for b in bars { if b { out.bars += 1 } }
+    for h in s.capture.keep(track, 1, now, span).hits { if h.step < 16 { out.steps[h.step] = true } }
+    out
+}
+
 /// Writes a typed track name to the project, if it is a name and is new.
 priv fn end_rename(mut s: State) {
     let .Some(r) = std.mem.take(mut s.rename) else { return }
@@ -804,7 +1119,7 @@ pub fn glow_at(s: State, clip: stem.model.Id, pitch: u8, step: u64) -> Option<(u
 /// button moves keyboard focus to it; typing in a text field must stay in the field.
 priv fn returns_keys(msg: Msg) -> bool {
     match msg {
-        Msg.Tick | Msg.ServerText { .. } | Msg.NameText { .. } | Msg.KeyDown { .. } | Msg.KeyUp { .. } | Msg.KeysOff | Msg.NoteOff { .. } => false,
+        Msg.Tick | Msg.ServerText { .. } | Msg.NameText { .. } | Msg.KeyDown { .. } | Msg.KeyUp { .. } | Msg.KeysOff | Msg.NoteOff { .. } | Msg.MidiNote { .. } | Msg.MidiSources { .. } => false,
         _ => true,
     }
 }
@@ -816,9 +1131,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
     if returns_keys(msg) || (msg is Msg.Tick && s.frames == 0) { cmds.focus(keys_node()) }
     // Doing anything else finishes a name being typed and lets go of a fader, each as an
     // undo step of its own.
-    if returns_keys(msg) && !(msg is Msg.Knob { .. }) {
-        end_rename(mut s)
-        end_drag(mut s, player)
+    if returns_keys(msg) {
+        let dragging = msg is Msg.Knob { .. } || msg is Msg.Swing { .. } || msg is Msg.StepDrag { .. }
+        if !dragging { end_rename(mut s) }
+        if !(msg is Msg.Knob { .. }) { end_drag(mut s, player) }
+        if !(msg is Msg.Swing { .. }) { end_swing(mut s, player) }
+        if !(msg is Msg.StepDrag { .. }) { end_note_drag(mut s, false, player) }
         if s.pending.len() > 0 { s.history.record(std.mem.take(mut s.pending)) }
     }
     apply(mut s, move msg, mut cmds, player, tick, clock)
@@ -856,9 +1174,16 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
                 .None => false,
             }
             if typed { end_rename(mut s) }
-            // Let go of any key whose key-up never came.
+            if s.swing_drag is .Some(d) {
+                if d.unsent && s.frames >= d.sent_at + KNOB_EVERY { s.swing_drag = .Some(send_swing(mut s, d, player)) }
+            }
+            if s.note_drag is .Some(d) {
+                if d.unsent && s.frames >= d.sent_at + KNOB_EVERY { s.note_drag = .Some(send_note(mut s, d, player)) }
+            }
+            // Let go of any key whose key-up never came. A MIDI key always says when it
+            // comes up, and may be held as long as the player likes.
             let frames = clock.load(.Acquire)
-            let stuck = s.held.find_index { h => frames > h.seen + HOLD_MOST_FRAMES }
+            let stuck = s.held.find_index { h => h.key < MIDI_KEY && frames > h.seen + HOLD_MOST_FRAMES }
             if stuck is .Some(i) {
                 let key = s.held[i].key
                 key_up(mut s, key, player, clock)
@@ -968,8 +1293,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         Msg.ToggleStep { clip, pitch, step } => {
             let .Some(c) = s.session.replica.project.clips.get_view(clip) else { return }
             let track = c.rec.track
-            let kind = kind_of(s.session.replica.project, track)
-            match note_at(s.session.replica.project, clip, pitch, step) {
+            match note_over(s.session.replica.project, clip, pitch, step) {
                 .Some(id) => {
                     let gone: Option<stem.model.NoteRec> = match s.session.replica.project.notes.get_view(id) {
                         .Some(n) => .Some(stem.model.NoteRec { deleted: true, ..n.rec }),
@@ -979,11 +1303,9 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
                 }
                 .None => {
                     let id = s.session.replica.fresh_id()
-                    let len = if kind is .Drums { STEP / 2 } else { STEP }
-                    edit(mut s, .Note { id, rec: stem.model.NoteRec { clip, pitch, vel: 104, start: step * STEP, len } })
-                    // Hear what you just placed.
-                    player.with { mut p => p.note_on(track, kind, pitch, 104) }
-                    if kind is .Synth { cmds.after(std.time.millis(180), Msg.NoteOff { track, pitch }) }
+                    let rec = new_note(s.session.replica.project, clip, pitch, step)
+                    edit(mut s, .Note { id, rec })
+                    audition(track, kind_of(s.session.replica.project, track), pitch, rec.vel, mut cmds, player)
                 }
             }
             resync(s, player)
@@ -996,7 +1318,20 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         }
         Msg.KeyDown { ch } => key_down(mut s, ch, player, tick, clock),
         Msg.KeyUp { ch } => key_up(mut s, ch, player, clock),
-        Msg.KeysOff => release_all(mut s, player, clock),
+        Msg.KeysOff => release_all(mut s, false, player, clock),
+        Msg.MidiNote { on, pitch, vel, frames_ago, sounding } => midi_note(mut s, on, pitch, vel, frames_ago, sounding, player, tick, clock),
+        Msg.MidiSources { count } => {
+            // A device that goes away never sends its key-ups.
+            if count < s.midi_sources { release_all(mut s, true, player, clock) }
+            s.midi_sources = count
+        }
+        Msg.ToggleMetronome => {
+            s.metronome = !s.metronome
+            let on = s.metronome
+            player.with { mut p => p.set_metronome(on) }
+        }
+        Msg.Swing { value, done } => swing(mut s, value, done, player),
+        Msg.StepDrag { clip, pitch, step, to, up, done, cancel } => step_drag(mut s, clip, pitch, step, to, up, done, cancel, mut cmds, player),
         Msg.Keep { bars } => keep(mut s, bars, player, clock),
         Msg.Undo => {
             let bodies = s.history.undo(s.session.replica.project)
