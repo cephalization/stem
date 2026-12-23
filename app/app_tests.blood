@@ -9,8 +9,10 @@ priv fn fresh() -> State {
 priv fn send(mut s: State, move msg: Msg, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net } {
     let cmds = ui.Cmds.new<Msg>()
     let tick = std.sync.Atomic.new(0u64)
-    update(mut s, move msg, mut cmds, player, tick)
+    let clock = std.sync.Atomic.new(0u64)
+    update(mut s, move msg, mut cmds, player, tick, clock)
     let _ = std.sync.Atomic.into_inner(move tick)
+    let _ = std.sync.Atomic.into_inner(move clock)
 }
 
 test "clicking a step adds a note and clicking it again removes it" {
@@ -71,6 +73,520 @@ test "deleting a track removes it from view and clears a selection inside it" {
         assert tracks(s.session.replica.project).len() == 1 && s.selected is .None
         send(mut s, .Tempo { up: true }, player)
         assert s.session.replica.project.tempo.rec == 122_000
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+/// A session with its engine and the two clocks the audio thread would keep.
+priv struct Bench {
+    s: State
+    tick: std.sync.Atomic<u64>
+    clock: std.sync.Atomic<u64>
+}
+
+priv fn bench() -> Bench {
+    Bench { s: fresh(), tick: std.sync.Atomic.new(0u64), clock: std.sync.Atomic.new(0u64) }
+}
+
+/// Handles `msg` with the audio clock at `frames`.
+priv fn at(mut b: Bench, frames: u64, move msg: Msg, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net } {
+    b.clock.store(frames, .Release)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut b.s, move msg, mut cmds, player, b.tick, b.clock)
+}
+
+/// Frames in one 16th note at 120 bpm.
+priv const F16: u64 = 6000
+priv const KEY_A: u32 = 97
+priv const KEY_S: u32 = 115
+priv const KEY_D: u32 = 100
+priv const KEY_F: u32 = 102
+
+priv fn bass(s: State) -> stem.model.Id { tracks(s.session.replica.project)[1].id }
+
+priv fn live_notes(p: stem.model.Project, clip: stem.model.Id) -> Vec<(u8, u64, u64)> {
+    let out: Vec<(u8, u64, u64)> = []
+    for n in p.notes.values_view() {
+        if !n.rec.deleted && n.rec.clip == clip { out.push((n.rec.pitch, n.rec.start / STEP, n.rec.len / STEP)) }
+    }
+    out.sort()
+    out
+}
+
+test "the home row maps to the rows the editor shows" {
+    // Synth: A minor pentatonic upward from A2, and never above the editor's top row.
+    let want: [u8; 10] = [45, 48, 50, 52, 55, 57, 60, 62, 64, 67]
+    for i in 0..10 { assert key_pitch(.Synth, i, 1) == .Some(want[i]) }
+    assert key_pitch(.Synth, 10, 1) is .None
+    assert key_pitch(.Synth, 0, 0) == .Some(33) && key_pitch(.Synth, 10, 0) == .Some(57)
+    assert key_pitch(.Synth, 4, 2) == .Some(67) && key_pitch(.Synth, 5, 2) is .None
+    // Drums: kick, snare, clap, hat, open hat.
+    assert key_pitch(.Drums, 0, 1) == .Some(36) && key_pitch(.Drums, 1, 1) == .Some(38)
+    assert key_pitch(.Drums, 2, 1) == .Some(39) && key_pitch(.Drums, 3, 1) == .Some(42)
+    assert key_pitch(.Drums, 4, 1) == .Some(46) && key_pitch(.Drums, 5, 1) is .None
+    // Shift and caps lock still play; other keys do not.
+    assert key_index(KEY_A) == .Some(0) && key_index(65) == .Some(0) && key_index(39) == .Some(10)
+    assert key_index(113) is .None
+    assert key_cap(.Synth, 50, 1) == .Some("D") && key_cap(.Drums, 46, 1) == .Some("G") && key_cap(.Synth, 33, 1) is .None
+}
+
+test "a key plays the selected track until it comes up, and nothing sticks" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        // No track selected: the keys do nothing.
+        at(mut b, 1000, .KeyDown { ch: KEY_A }, player)
+        assert b.s.held.len() == 0
+
+        at(mut b, 1000, .SelectTrack { id: bass(b.s) }, player)
+        assert b.s.armed == .Some(bass(b.s))
+        at(mut b, 2000, .KeyDown { ch: KEY_A }, player)
+        // The key repeating while held is still one note.
+        at(mut b, 30_000, .KeyDown { ch: KEY_A }, player)
+        at(mut b, 32_000, .KeyDown { ch: KEY_S }, player)
+        assert b.s.held.len() == 2 && b.s.held[0].pitch == 45 && b.s.held[1].pitch == 48
+        assert b.s.capture.count(bass(b.s)) == 2
+        at(mut b, 40_000, .KeyUp { ch: KEY_A }, player)
+        assert b.s.held.len() == 1 && b.s.held[0].key == KEY_S
+        // Losing the keyboard lets go of everything.
+        at(mut b, 41_000, .KeysOff, player)
+        assert b.s.held.len() == 0
+        for n in b.s.capture.played { assert !n.open }
+
+        // Z and X move the octave, within the editor's range.
+        at(mut b, 50_000, .KeyDown { ch: 122 }, player)
+        at(mut b, 50_000, .KeyDown { ch: 122 }, player)
+        assert b.s.octave == 0
+        at(mut b, 51_000, .KeyDown { ch: KEY_A }, player)
+        assert b.s.held[0].pitch == 33
+        // A key whose key-up never arrives is let go after a while.
+        at(mut b, 51_000 + 9 * stem.engine.SAMPLE_RATE, .Tick, player)
+        assert b.s.held.len() == 0
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "keeping a phrase played with the transport stopped: timing, grid and bars" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(b.s)
+        at(mut b, 0, .SelectTrack { id: track }, player)
+        let .Some(first) = clip_at(b.s.session.replica.project, track, 0) else { assert false; return }
+        // Select the track only, so the phrase goes to the first bar with nothing in it.
+        b.s.selected = .None
+        let before = live_notes(b.s.session.replica.project, first)
+
+        // Time starts at the first note, whenever that is. Held three 16ths.
+        let t0: u64 = 777_000
+        at(mut b, t0, .KeyDown { ch: KEY_A }, player)
+        at(mut b, t0 + 3 * F16, .KeyUp { ch: KEY_A }, player)
+        // A little late for step 4, and a short tap.
+        at(mut b, t0 + 4 * F16 + 500, .KeyDown { ch: KEY_S }, player)
+        at(mut b, t0 + 4 * F16 + 900, .KeyUp { ch: KEY_S }, player)
+        // Just ahead of the next bar's downbeat: it belongs to that bar.
+        at(mut b, t0 + 16 * F16 - 2400, .KeyDown { ch: KEY_D }, player)
+        at(mut b, t0 + 17 * F16, .KeyUp { ch: KEY_D }, player)
+        // Step 7 of the second bar, still held when kept.
+        at(mut b, t0 + 23 * F16 + 2000, .KeyDown { ch: KEY_F }, player)
+        assert b.s.capture.count(track) == 4
+
+        at(mut b, t0 + 25 * F16, .Keep { bars: 2 }, player)
+        let p = b.s.session.replica.project
+        assert live_notes(p, first) == before
+        let .Some(one) = clip_at(p, track, 1) else { assert false; return }
+        let .Some(two) = clip_at(p, track, 2) else { assert false; return }
+        assert live_notes(p, one) == [(45, 0, 3), (48, 4, 1)]
+        assert live_notes(p, two) == [(50, 0, 1), (52, 7, 2)]
+        assert b.s.selected == .Some(one)
+        // Kept notes leave the buffer.
+        assert b.s.capture.count(track) == 0
+
+        // The whole capture is one undo step, and one redo.
+        at(mut b, t0 + 26 * F16, .Undo, player)
+        assert clip_at(b.s.session.replica.project, track, 1) is .None && clip_at(b.s.session.replica.project, track, 2) is .None
+        assert b.s.selected is .None
+        at(mut b, t0 + 26 * F16, .Redo, player)
+        assert live_notes(b.s.session.replica.project, two) == [(50, 0, 1), (52, 7, 2)]
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "keep last bar takes only the last bar played, into the open clip" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(b.s)
+        at(mut b, 0, .Bar { track, bar: 3 }, player)
+        let .Some(open) = b.s.selected else { assert false; return }
+        let t0: u64 = 50_000
+        at(mut b, t0, .KeyDown { ch: KEY_A }, player)
+        at(mut b, t0 + F16, .KeyUp { ch: KEY_A }, player)
+        at(mut b, t0 + 18 * F16, .KeyDown { ch: KEY_S }, player)
+        at(mut b, t0 + 19 * F16, .KeyUp { ch: KEY_S }, player)
+        // Kept long after the last note: still the bar that note was in.
+        at(mut b, t0 + 200 * F16, .Keep { bars: 1 }, player)
+        assert live_notes(b.s.session.replica.project, open) == [(48, 2, 1)]
+
+        // After a long silence the next note starts a new phrase on a downbeat.
+        let t1 = t0 + 300 * F16 + 1234
+        at(mut b, t1, .KeyDown { ch: KEY_D }, player)
+        at(mut b, t1 + F16, .KeyUp { ch: KEY_D }, player)
+        at(mut b, t1 + 2 * F16, .Keep { bars: 4 }, player)
+        assert live_notes(b.s.session.replica.project, open) == [(48, 2, 1), (50, 0, 1)]
+        // Nothing left to keep: say so, change nothing.
+        let clock = b.s.session.replica.clock
+        at(mut b, t1 + 3 * F16, .Keep { bars: 1 }, player)
+        assert b.s.session.replica.clock == clock
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "keeping what was played over the loop puts it where it was heard" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(b.s.session.replica.project)[0].id
+        // A clip at bar 3 makes the loop three bars long.
+        at(mut b, 0, .Bar { track: drums, bar: 2 }, player)
+        at(mut b, 0, .TogglePlay, player)
+        // 1024 frames of latency are 40 ticks at 120 bpm: the playhead is that far ahead of the ears.
+        let lag: u64 = 40
+        // Heard a touch after step 5 of bar 3.
+        b.tick.store(2 * BAR + 5 * STEP + 20 + lag, .Release)
+        at(mut b, 500_000, .KeyDown { ch: KEY_A }, player)
+        at(mut b, 501_000, .KeyUp { ch: KEY_A }, player)
+        // Heard just before the loop comes round: the downbeat of bar 1.
+        b.tick.store(3 * BAR - 50 + lag, .Release)
+        at(mut b, 500_000 + 11 * F16 - 1750, .KeyDown { ch: KEY_S }, player)
+        at(mut b, 500_000 + 11 * F16, .KeyUp { ch: KEY_S }, player)
+        // Asking for more bars than the loop holds keeps one pass of the loop.
+        at(mut b, 600_000, .Keep { bars: 4 }, player)
+        let p = b.s.session.replica.project
+        let .Some(c1) = clip_at(p, drums, 0) else { assert false; return }
+        let .Some(c3) = clip_at(p, drums, 2) else { assert false; return }
+        assert note_at(p, c3, 36, 5) is .Some(_)
+        // The starter already has a snare on step 4, none on the downbeat.
+        assert note_at(p, c1, 38, 0) is .Some(_)
+        assert clip_at(p, drums, 1) is .None
+
+        // Only the last bar: the second hit alone.
+        at(mut b, 600_000, .Undo, player)
+        assert note_at(b.s.session.replica.project, c3, 36, 5) is .None
+        b.tick.store(2 * BAR + 5 * STEP + lag, .Release)
+        at(mut b, 700_000, .KeyDown { ch: KEY_A }, player)
+        at(mut b, 701_000, .KeyUp { ch: KEY_A }, player)
+        b.tick.store(8 * STEP + lag, .Release)
+        at(mut b, 700_000 + 19 * F16, .KeyDown { ch: KEY_D }, player)
+        at(mut b, 701_000 + 19 * F16, .KeyUp { ch: KEY_D }, player)
+        at(mut b, 900_000, .Keep { bars: 1 }, player)
+        assert note_at(b.s.session.replica.project, c1, 39, 8) is .Some(_)
+        assert note_at(b.s.session.replica.project, c3, 36, 5) is .None
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "undo and redo each kind of edit" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(b.s.session.replica.project)[0].id
+        let .Some(clip) = clip_at(b.s.session.replica.project, drums, 0) else { assert false; return }
+
+        // A note added, and a note removed.
+        at(mut b, 0, .ToggleStep { clip, pitch: 39, step: 3 }, player)
+        at(mut b, 0, .Undo, player)
+        assert note_at(b.s.session.replica.project, clip, 39, 3) is .None
+        at(mut b, 0, .Redo, player)
+        assert note_at(b.s.session.replica.project, clip, 39, 3) is .Some(_)
+        at(mut b, 0, .ToggleStep { clip, pitch: 36, step: 0 }, player)
+        assert note_at(b.s.session.replica.project, clip, 36, 0) is .None
+        at(mut b, 0, .Undo, player)
+        assert note_at(b.s.session.replica.project, clip, 36, 0) is .Some(_)
+
+        // A clip made, and a clip deleted.
+        at(mut b, 0, .Bar { track: drums, bar: 4 }, player)
+        assert clip_at(b.s.session.replica.project, drums, 4) is .Some(_)
+        at(mut b, 0, .Undo, player)
+        assert clip_at(b.s.session.replica.project, drums, 4) is .None && b.s.selected is .None
+        at(mut b, 0, .DeleteClip { id: clip }, player)
+        assert clip_at(b.s.session.replica.project, drums, 0) is .None
+        at(mut b, 0, .Undo, player)
+        assert clip_at(b.s.session.replica.project, drums, 0) == .Some(clip)
+        at(mut b, 0, .Redo, player)
+        assert clip_at(b.s.session.replica.project, drums, 0) is .None
+        at(mut b, 0, .Undo, player)
+
+        // A track added (with its first clip, as one step), and a track deleted.
+        at(mut b, 0, .AddTrack { kind: .Synth }, player)
+        assert tracks(b.s.session.replica.project).len() == 3
+        at(mut b, 0, .Undo, player)
+        assert tracks(b.s.session.replica.project).len() == 2 && b.s.selected is .None
+        at(mut b, 0, .Redo, player)
+        assert tracks(b.s.session.replica.project).len() == 3
+        at(mut b, 0, .Undo, player)
+        at(mut b, 0, .DeleteTrack { id: drums }, player)
+        assert tracks(b.s.session.replica.project).len() == 1
+        at(mut b, 0, .Undo, player)
+        assert tracks(b.s.session.replica.project).len() == 2
+        assert note_at(b.s.session.replica.project, clip, 36, 0) is .Some(_)
+
+        // Mute and tempo.
+        at(mut b, 0, .ToggleMute { id: drums }, player)
+        assert b.s.session.replica.project.mix(drums).mute
+        at(mut b, 0, .Undo, player)
+        assert !b.s.session.replica.project.mix(drums).mute
+        at(mut b, 0, .Redo, player)
+        assert b.s.session.replica.project.mix(drums).mute
+        at(mut b, 0, .Tempo { up: true }, player)
+        at(mut b, 0, .Tempo { up: true }, player)
+        at(mut b, 0, .Undo, player)
+        assert b.s.session.replica.project.tempo.rec == 122_000
+        at(mut b, 0, .Redo, player)
+        assert b.s.session.replica.project.tempo.rec == 124_000
+
+        // A new edit clears what could be redone.
+        at(mut b, 0, .Undo, player)
+        at(mut b, 0, .ToggleStep { clip, pitch: 46, step: 1 }, player)
+        assert b.s.history.undone.len() == 0
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "undo leaves alone what someone else has changed since" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        at(mut b, 0, .Tempo { up: true }, player)
+        let theirs = stem.model.Op { stamp: stem.model.Stamp { time: b.s.session.replica.clock + 1, client: 7 }, body: .Tempo { milli_bpm: 90_000 } }
+        assert b.s.session.replica.receive(theirs)
+        at(mut b, 0, .Undo, player)
+        assert b.s.session.replica.project.tempo.rec == 90_000
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "duplicate copies the clip to the next empty bar, and arrows move the selection" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(b.s.session.replica.project)[0].id
+        let track = bass(b.s)
+        at(mut b, 0, .Bar { track: drums, bar: 0 }, player)
+        let .Some(src) = b.s.selected else { assert false; return }
+        at(mut b, 0, .Bar { track: drums, bar: 1 }, player)
+        at(mut b, 0, .Bar { track: drums, bar: 0 }, player)
+        at(mut b, 0, .Duplicate, player)
+        let .Some(copy) = clip_at(b.s.session.replica.project, drums, 2) else { assert false; return }
+        assert b.s.selected == .Some(copy)
+        assert live_notes(b.s.session.replica.project, copy) == live_notes(b.s.session.replica.project, src)
+        assert live_notes(b.s.session.replica.project, copy).len() == 15
+
+        at(mut b, 0, .Arrow { dir: .Left }, player)
+        assert b.s.selected == clip_at(b.s.session.replica.project, drums, 1)
+        at(mut b, 0, .Arrow { dir: .Left }, player)
+        at(mut b, 0, .Arrow { dir: .Left }, player)
+        assert b.s.selected == .Some(src)
+        at(mut b, 0, .Arrow { dir: .Right }, player)
+        at(mut b, 0, .Arrow { dir: .Right }, player)
+        at(mut b, 0, .Arrow { dir: .Right }, player)
+        assert b.s.selected == .Some(copy)
+        // Down goes to the nearest clip on the next track and takes the keys with it.
+        at(mut b, 0, .Arrow { dir: .Down }, player)
+        assert b.s.selected == clip_at(b.s.session.replica.project, track, 0) && b.s.armed == .Some(track)
+        at(mut b, 0, .Arrow { dir: .Down }, player)
+        at(mut b, 0, .Arrow { dir: .Up }, player)
+        assert b.s.armed == .Some(drums)
+
+        // The copy is one undo step.
+        at(mut b, 0, .Undo, player)
+        assert clip_at(b.s.session.replica.project, drums, 2) is .None
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a project survives being saved and loaded" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(b.s.session.replica.project)[0].id
+        at(mut b, 0, .Bar { track: drums, bar: 5 }, player)
+        at(mut b, 0, .DeleteTrack { id: bass(b.s) }, player)
+        at(mut b, 0, .Tempo { up: false }, player)
+        // An edit asks for a save a moment later, once.
+        assert b.s.unsaved && !b.s.save_now
+        for _ in 0..40 { at(mut b, 0, .Tick, player) }
+        assert b.s.save_now && !b.s.unsaved
+
+        let path = store_file("/home/stem", "")
+        assert path == "/home/stem/solo.stem"
+        assert store_file("/home/stem", "100.64.0.1:7836") == "/home/stem/server-100.64.0.1_7836.stem"
+        assert restore(path) is Restored.Nothing
+        assert save_replica(path, b.s.session.replica)
+        let .Project(back) = restore(path) else { assert false; return }
+        assert back.project.snapshot() == b.s.session.replica.project.snapshot()
+        assert back.client == b.s.session.replica.client
+        // New ids and stamps carry on after the old ones.
+        assert back.next_seq == b.s.session.replica.next_seq && back.clock == b.s.session.replica.clock
+        let _ = std.sync.Mutex.into_inner(move player)
+    } }
+}
+
+test "a damaged or old save is set aside and never crashes loading" {
+    provide { std.sys.MemFs } {
+        let s = fresh()
+        let good = encode_replica(s.session.replica)
+        let path = "/home/stem/solo.stem"
+        try {
+            std.sys.Fs.make_dir_all("/home/stem")?
+            // Not a project at all.
+            std.sys.Fs.write(path, [1u8, 2, 3, 4, 5, 6, 7, 8])?
+            let .Damaged { aside } = restore(path) else { assert false; return }
+            assert aside == "/home/stem/solo.stem.bad-1"
+            assert !std.sys.Fs.exists(path)? && std.sys.Fs.read(aside)? == [1u8, 2, 3, 4, 5, 6, 7, 8]
+
+            // Cut short.
+            std.sys.Fs.write(path, [x for x in good.view_of()[0..good.len() / 2]])?
+            let .Damaged { aside: second } = restore(path) else { assert false; return }
+            assert second == "/home/stem/solo.stem.bad-2"
+
+            // A version this build does not know.
+            let other = good.clone()
+            other[4] = 99
+            std.sys.Fs.write(path, other)?
+            assert restore(path) is Restored.Damaged { .. }
+            // Trailing junk.
+            let long = good.clone()
+            long.push(0)
+            std.sys.Fs.write(path, long)?
+            assert restore(path) is Restored.Damaged { .. }
+            // A good one after all that still loads.
+            std.sys.Fs.write(path, good)?
+            assert restore(path) is Restored.Project(_)
+        } catch { std.sys.IoError { .. } => assert false }
+    }
+}
+
+priv fn host(kind: u32, mods: u32, a: i32, b: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods, a, b, t_ns: 1000 }
+}
+
+/// The real `draw` and `update` behind a window with no screen: keys and clicks arrive as
+/// they would from macOS.
+test "the page hears the home row, and the server field keeps what is typed in it" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let tick = std.sync.Atomic.new(0u64)
+        let clock = std.sync.Atomic.new(0u64)
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(s)
+        s.armed = .Some(track)
+        s.selected = clip_at(s.session.replica.project, track, 0)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, 1180.0, 860.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+
+        // The first tick gives the keyboard to the page.
+        ui.dispatch_with(mut w, mut s, Msg.Tick, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        assert w.focused() == keys_node()
+
+        // Typing A plays; letting go stops.
+        let events: Vec<ui.engine.HostEvent> = [
+            host(ui.engine.EV_TEXT, 0, 0, 97),
+            host(ui.engine.EV_TEXT, 0, 0, 97),
+            host(ui.engine.EV_KEY_UP, 0, 97, 0),
+        ]
+        let held: Vec<u64> = []
+        for ev in events {
+            let _ = sh.route_event_with(ev, mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+                update(mut s, move msg, mut cmds, player, tick, clock)
+                cmds
+            })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+            held.push(s.held.len())
+        }
+        assert held == [1u64, 1, 0]
+        assert s.capture.count(track) == 1
+
+        // Click the server field, hold a key down while doing it, and type: nothing plays,
+        // the held note is let go, and the text goes in the field.
+        let .Some(field) = w.rect_of(ui.key("root").child("top").child("server")) else { assert false; return }
+        let .Some(play) = w.rect_of(ui.key("root").child("top").child("play")) else { assert false; return }
+        let fx = ((field.x + 20.0) * 16.0).to_i32()
+        let fy = ((field.y + 20.0) * 16.0).to_i32()
+        let px = ((play.x + 20.0) * 16.0).to_i32()
+        let py = ((play.y + 20.0) * 16.0).to_i32()
+        let more: Vec<ui.engine.HostEvent> = [
+            host(ui.engine.EV_TEXT, 0, 0, 115),
+            host(ui.engine.EV_DOWN, 0, fx, fy),
+            host(ui.engine.EV_UP, 0, fx, fy),
+            host(ui.engine.EV_TEXT, 0, 0, 97),
+            host(ui.engine.EV_KEY_UP, 0, 97, 0),
+            // Pressing a button hands the keyboard back to the page.
+            host(ui.engine.EV_DOWN, 0, px, py),
+            host(ui.engine.EV_UP, 0, px, py),
+            host(ui.engine.EV_TEXT, 0, 0, 100),
+            host(ui.engine.EV_KEY_UP, 0, 100, 0),
+            // Space is still the transport, and Cmd-Z undo.
+            host(ui.engine.EV_TEXT, 0, 0, 32),
+        ]
+        let seen: Vec<(u64, u64, bool)> = []
+        for ev in more {
+            let _ = sh.route_event_with(ev, mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+                update(mut s, move msg, mut cmds, player, tick, clock)
+                cmds
+            })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+            seen.push((s.held.len(), s.capture.count(track), s.playing))
+        }
+        assert seen == [(1u64, 2u64, false), (0, 2, false), (0, 2, false), (0, 2, false), (0, 2, false), (0, 2, false), (0, 2, true), (1, 3, true), (0, 3, true), (0, 3, false)]
+        assert s.server == "a"
+        assert w.focused() == keys_node()
+
+        let before = s.session.replica.project.tempo.rec
+        ui.dispatch_with(mut w, mut s, Msg.Tempo { up: true }, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        let _ = sh.route_event_with(host(ui.engine.EV_KEY, 1, 122, 0), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        assert s.session.replica.project.tempo.rec == before
+
+        // A click on nothing in particular, or on a step, leaves the keys playing.
+        let .Some(cell) = w.rect_of(ui.key("root").child("editor-wrap").child("editor").index(3).index(9)) else { assert false; return }
+        let cx = ((cell.x + 5.0) * 16.0).to_i32()
+        let cy = ((cell.y + 5.0) * 16.0).to_i32()
+        let last: Vec<ui.engine.HostEvent> = [
+            host(ui.engine.EV_DOWN, 0, 600 * 16, 845 * 16),
+            host(ui.engine.EV_UP, 0, 600 * 16, 845 * 16),
+            host(ui.engine.EV_TEXT, 0, 0, 102),
+            host(ui.engine.EV_KEY_UP, 0, 102, 0),
+            host(ui.engine.EV_DOWN, 0, cx, cy),
+            host(ui.engine.EV_UP, 0, cx, cy),
+            host(ui.engine.EV_TEXT, 0, 0, 103),
+            host(ui.engine.EV_KEY_UP, 0, 103, 0),
+        ]
+        let counts: Vec<u64> = []
+        for ev in last {
+            let _ = sh.route_event_with(ev, mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+                update(mut s, move msg, mut cmds, player, tick, clock)
+                cmds
+            })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+            counts.push(s.capture.count(track))
+        }
+        assert counts == [3u64, 3, 4, 4, 4, 4, 5, 5]
+        let .Some(open) = s.selected else { assert false; return }
+        // Row 3 of the synth editor is C4.
+        assert note_at(s.session.replica.project, open, 60, 9) is .Some(_)
         let _ = std.sync.Mutex.into_inner(move player)
     }
 }

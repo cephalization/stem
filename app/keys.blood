@@ -1,0 +1,46 @@
+namespace stem
+
+/// The home row, left to right: A S D F G H J K L ; '
+pub const PLAY_KEYS: [u32; 11] = [97, 115, 100, 102, 103, 104, 106, 107, 108, 59, 39]
+pub const KEY_CAPS: [str; 11] = ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'"]
+/// Z and X move the synth keys down and up an octave.
+pub const KEY_OCTAVE_DOWN: u32 = 122
+pub const KEY_OCTAVE_UP: u32 = 120
+
+/// Kit pieces under A S D F G: kick, snare, clap, hat, open hat.
+pub const DRUM_KEYS: [u8; 5] = [36, 38, 39, 42, 46]
+/// A minor pentatonic, as semitones above A.
+priv const PENTATONIC: [u8; 5] = [0, 3, 5, 7, 10]
+/// The lowest and highest pitches the synth editor shows. Keys never play outside them, so
+/// everything captured can be seen.
+pub const SYNTH_LOW: u8 = 33
+pub const SYNTH_HIGH: u8 = 67
+/// Octave positions for the synth keys: 0 starts at A1, 1 at A2, 2 at A3.
+pub const OCTAVES: u8 = 3
+
+/// Where a typed character sits on the home row.
+pub fn key_index(ch: u32) -> Option<u64> {
+    // Shift and caps lock still play.
+    let c = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+    for i in 0..PLAY_KEYS.len() { if PLAY_KEYS[i] == c { return .Some(i) } }
+    .None
+}
+
+/// The pitch the `ix`th home-row key plays on a track of this kind.
+pub fn key_pitch(kind: stem.model.TrackKind, ix: u64, octave: u8) -> Option<u8> {
+    match kind {
+        .Drums => if ix < DRUM_KEYS.len() { .Some(DRUM_KEYS[ix]) } else { .None },
+        .Synth => {
+            let p = SYNTH_LOW.to_u64() + 12 * octave.to_u64() + 12 * (ix / 5) + PENTATONIC[ix % 5].to_u64()
+            if ix < PLAY_KEYS.len() && p <= SYNTH_HIGH.to_u64() { .Some(p.to_u8()) } else { .None }
+        }
+    }
+}
+
+/// The key cap that plays `pitch`, for the hint beside each editor row.
+pub fn key_cap(kind: stem.model.TrackKind, pitch: u8, octave: u8) -> Option<str> {
+    for i in 0..PLAY_KEYS.len() {
+        if key_pitch(kind, i, octave) is .Some(p) { if p == pitch { return .Some(KEY_CAPS[i]) } }
+    }
+    .None
+}

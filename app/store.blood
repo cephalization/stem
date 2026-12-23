@@ -1,0 +1,93 @@
+namespace stem
+
+/// A replica as a file: who we were, and the project as edits in a fixed order. The same
+/// approach as the server's save, with our own id in place of its id counter.
+@derive(bind.Pack)
+priv struct SavedReplica { client: u32, ops: Vec<stem.model.Op> }
+
+priv const SAVE_MAGIC: [u8; 4] = b"STMR"
+priv const SAVE_VERSION: u8 = 1
+
+pub fn encode_replica(r: stem.model.Replica) -> Vec<u8> {
+    let out = std.buf.new<u8>()
+    for b in SAVE_MAGIC { out.push(b) }
+    out.push(SAVE_VERSION)
+    SavedReplica { client: r.client, ops: r.project.snapshot() }.pack(mut out)
+    [b for b in out.view_of()]
+}
+
+/// Rebuilds a replica from `encode_replica` bytes. Its clock and id counter carry on from
+/// where they were, so nothing made after loading collides with what was made before.
+pub fn decode_replica(bytes: [u8]) -> stem.model.Replica fails { std.Malformed } {
+    let r = try { bind.reader(bytes)? } catch { bind.TooLarge { .. } => fail std.Malformed { at: 0 } }
+    bind.expect_header(bytes, mut r, SAVE_MAGIC, SAVE_VERSION)?
+    let s: SavedReplica = bind.Pack.unpack(bytes, mut r)?
+    bind.finished(bytes, r)?
+    let out = stem.model.Replica.new(s.client)
+    for op in s.ops { let _ = out.receive(op) }
+    out
+}
+
+/// Where this person's projects are kept: `$STEM_HOME`, else Application Support.
+pub fn store_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("STEM_HOME") is .Some(dir) { return dir }
+    let home = std.sys.home_dir() ?? "."
+    "$home/Library/Application Support/stem"
+}
+
+/// The file for a project: the one made alone, or the local copy of a server's.
+pub fn store_file(dir: str, server: str) -> str {
+    if server.is_empty() { return "$dir/solo.stem" }
+    let name = std.bytes.Bytes.with_capacity(server.len())
+    let raw: [u8] = server
+    for b in raw {
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 46 || b == 45
+        name.push_byte(if plain { b } else { 95 })
+    }
+    let safe = try { name.to_str()? } catch { std.Malformed { .. } => "server" }
+    "$dir/server-$safe.stem"
+}
+
+pub enum Restored {
+    /// No file: this is a first run.
+    Nothing,
+    Project(stem.model.Replica),
+    /// The file could not be read as a project. It has been moved to `aside`, or is still
+    /// where it was if `aside` is empty.
+    Damaged { aside: str },
+}
+
+pub fn restore(path: str) -> Restored needs { std.sys.Fs } {
+    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !there { return .Nothing }
+    let got: Option<stem.model.Replica> = try {
+        let bytes = std.sys.Fs.read(path)?
+        .Some(decode_replica(bytes)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    if move got is .Some(r) { return .Project(move r) }
+    // Keep the bad file: it may be recoverable by hand, and the next save must not replace it.
+    for n in 1..100 {
+        let aside = "$path.bad-$n"
+        let moved = try {
+            if std.sys.Fs.exists(aside)? { false } else {
+                std.sys.Fs.rename(path, aside)?
+                true
+            }
+        } catch { std.sys.IoError { .. } => false }
+        if moved { return .Damaged { aside } }
+    }
+    .Damaged { aside: "" }
+}
+
+/// Writes the replica to `path`, replacing it in one step. Returns whether it worked.
+pub fn save_replica(path: str, r: stem.model.Replica) -> bool needs { std.sys.Fs } {
+    let dir = try { std.path.parent(path)? } catch { std.NotFound {} => "" }
+    try {
+        if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write_atomic(path, encode_replica(r))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
