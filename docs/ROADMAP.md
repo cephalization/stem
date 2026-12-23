@@ -8,29 +8,26 @@ Add it under the milestone it blocks.
 
 (nothing claimed)
 
-## Next: finish milestone 1, "two Macs, one loop"
+## Next
 
+1. **Tony listens and plays.** Nobody has heard the new sound or pressed a real key in the
+   real window; everything below was checked by tests, renders and screenshots only.
 2. **Phone, next steps** (the spike is done; details and the list of `ui` gaps in `docs/IOS.md`):
    install on a real phone (needs it plugged in once and a provisioning profile); a phone
    layout (`draw` takes no size, so the desktop layout is cut off); audio on its own thread;
    save between launches; drag gestures, which `ui` does not deliver on iOS yet.
-4. **Names from Tailscale** instead of `$USER`. Behind `scripts/serve` the server sees every
-   peer as 127.0.0.1, so `tailscale whois` on the peer address will not work; the client
-   would have to report its own tailnet name.
-5. **Follow** another person's playhead (their position is already shown).
+3. MIDI keyboards into the app, metronome and swing controls, long notes and velocity in
+   the editor (lead agent's worktree, in progress).
 
 ## Milestone 2: getting ideas down
 
-6. MIDI input into the capture buffer (computer keyboard is done). Velocity is fixed at 104.
-6b. Track controls in the app: choose a patch, gain, pan, reverb and delay sends, rename.
-6c. The synth editor is taller than the window; scroll it or shrink rows. Timeline is fixed at 8 bars.
-6a. Finish applying Slate: other people's selection rings and the glow on a note someone
-   just changed (needs selections sent as presence), and 44-point synth cells.
-7. Free note positions and lengths, drag to move and resize.
-8. Samples and loops: import, sync the audio files between collaborators, a sampler track.
-9. Audio recording into a track, shared as a take.
-10. Takes and variations on a clip.
-11. Private sketch space, then publish to everyone.
+4. Samples and loops: import, sync the audio files between collaborators, a sampler track.
+5. Audio recording into a track, shared as a take.
+6. Takes and variations on a clip.
+7. Private sketch space, then publish to everyone.
+8. Free note positions off the 16th grid; pitches outside A minor pentatonic; scales.
+9. Pitch bend and mod wheel (`mididev` delivers them; the engine has no per-track bend).
+10. Horizontal timeline scroll (`ui` only scrolls vertically; the timeline grows 8, 12, 16 bars).
 
 ## Milestone 3: phone and scripting
 
@@ -50,8 +47,13 @@ Add it under the milestone it blocks.
 - The preview file server is a background process; `scripts/preview` restarts it if a
   reboot stopped it.
 
-- A tempo change moves the delay time abruptly and can glitch ringing echoes. No swing yet.
-- The demo loop costs about a quarter of one core on the audio thread (analog synth voices).
+- The demo loop costs about 22% of one core on the audio thread; most of it is the `audio`
+  package's ladder filter. Cutting more changes the sound, so it needs a listener.
+- Swing is stored in a reserved, always-deleted track slot (`stem.model.SETTINGS`) to avoid a
+  wire format change. Anything that lists tracks must keep skipping deleted ones.
+- Old and new builds cannot share a session (wire and save formats changed on 2026-12-23):
+  rebuild every machine and restart the server together.
+- Cmd-Z in the track name field undoes the project, not the text. Faders have no keyboard control.
 - The app's autosave (`solo.stem`) is not the server's file format; neither tool reads the other's.
 - Cmd-Z in the server address field undoes the project, not the text.
 
@@ -67,3 +69,5 @@ Add it under the milestone it blocks.
 - 2026-12-23: Sound: five patches, new stereo drum kit, pan, reverb and delay sends, 8-bar demo loop. Not yet listened to by a person.
 - 2026-12-23: App: play from the computer keyboard, always-on capture with Keep last 1/2/4 bars, autosave and restore, undo/redo, duplicate clip, arrow-key selection. Real key presses and audio not verified by a person.
 - 2026-12-23: iOS spike: the desktop app's own state, update and draw run in the iOS Simulator through `scripts/ios`, connect to a server, and take taps (injected, not a real finger). Never run on a phone; audio not listened to.
+- 2026-12-23: Track strip (rename, patch, gain, pan, reverb, delay), solo, nine-piece drum editor, layout that fits, timeline to 16 bars, other people's selection rings and note glow, follow, names from Tailscale, `IP:PORT` addresses.
+- 2026-12-23: `mididev` (CoreMIDI input, hot-plug, tested with a virtual source), swing, velocity response, smoothed delay time, metronome in the engine, about a quarter less CPU.

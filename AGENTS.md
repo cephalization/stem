@@ -25,9 +25,10 @@ the scripts log to `build/logs/` and print the tail.
 `docs/ARCHITECTURE.md` says what each package is. Running things:
 
 ```sh
-build/stem-app [SERVER_IP]      # STEM_SERVER, STEM_NAME, STEM_HOME (autosave dir); STEM_OPEN=n opens track n's clip
+build/stem-app [IP[:PORT]]      # STEM_SERVER, STEM_NAME, STEM_HOME (autosave dir); STEM_OPEN=n opens track n's clip; STEM_SIZE=WxH
+build/midi-probe [SECONDS]      # prints incoming MIDI; build it with: blood build stem.mididev.probe.main -o build/midi-probe
 build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem)
-build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch
+build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch | note TRACK PITCH STEP
 build/stem-render OUT.wav [PROJECT.stem] [PASSES]
 ```
 
@@ -96,6 +97,21 @@ Things that have already cost time here:
   fields added later are carried.
 - Run the app for tests and screenshots with `STEM_HOME` set to a temp dir, or it will load
   and overwrite the real autosave in `~/Library/Application Support/stem/`.
+- `ui` scrolls vertically only (`v.scroll`). Rows with `h: .Fill, min_h, max_h` inside a
+  filled scroll share the height between the bounds and scroll below the minimum.
+- `v.on_drag` goes first inside a container's block, like `on_click`. `DragEvent.ratio_x()`
+  is 0..1 along it; treat `.Cancel` like `.End`.
+- A closure cannot be stored in a `let`; use a `priv fn`. `Vec.remove` fails with `NotFound`;
+  use `try_remove`. `std.sys.Stdio` has no `println`; use `write_out`.
+- Fields of another package's struct with neither `pub` nor `priv` can be read and written
+  from outside. `engine/trim.blood` relies on this for `audio.AnalogPolySynth`; recheck it
+  after a Blood or `audio` bump.
+- Analog synth voices get random phase and detune per slot, so two renders cannot be
+  compared sample by sample; compare levels or a single voice.
+- A callback given to `ui.ios.route_with` cannot use services or change the caller's locals;
+  queue the message and apply it after routing (`ios/app.blood`).
+- Test against a private server (`STEM_BIND=127.0.0.1 STEM_PORT=7911 build/stem-server`,
+  `build/stem-app 127.0.0.1:7911`), never the shared session on 7836.
 - New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
 - The repo root is itself a package (the desktop app, sources in `app/`, namespace `stem`),
   listed as `"."` in `workspace.blood`. That is what makes a bare `blood build` work at the

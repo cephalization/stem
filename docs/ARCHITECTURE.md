@@ -5,7 +5,7 @@ One Blood workspace. The root is the desktop app package (sources in `app/`); ev
 | Package | What it is |
 |---|---|
 | `model` | The project (tracks, clips, notes, tempo) and the merge rules. Every edit overwrites one slot and carries a Lamport stamp; the highest stamp wins, so replicas agree whatever order edits arrive in. |
-| `engine` | Flattens a project into an arrangement (applying the project's swing) and renders it: transport, loop, drum machine, synths, sends, and a metronome that is each player's own. Allocation-free once warm. |
+| `engine` | Flattens a project into an arrangement and renders it: transport, loop, swing, drum kit, five synth patches, pan, reverb and delay sends, limiter, metronome. Allocation-free once warm. |
 | `audiodev` | CoreAudio output. A C shim owns the device; its callback reads a lock-free ring that Blood fills. |
 | `mididev` | CoreMIDI input from every source, including ones plugged in later. A C shim owns the client; its receive callback pushes notes, controllers and pitch bend into a lock-free ring that Blood drains. Also the sustain-pedal logic. |
 | `mididev/probe` | `midi-probe`: prints incoming MIDI for a few seconds (`blood build stem.mididev.probe.main -o build/midi-probe`). |
