@@ -63,6 +63,7 @@ build/stem-render OUT.wav [PROJECT.stem] [PASSES]
 
 Blood is pre-alpha and you will not know it from memory. Look things up.
 
+- `docs/BLOOD.md`: the toolchain and project layout, mapped from pnpm workspaces.
 - `blood guide list`, then `blood guide <topic>`: language, ownership, effects, ffi, ui, traps.
 - Exact signatures: `~/.blood/toolchains/v*/share/skill/std.sig` and `pkg.sig`. Grep them
   instead of guessing an API. Examples are in `share/skill/examples/`.

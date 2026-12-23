@@ -14,4 +14,4 @@ build/stem-app 100.x.y.z   # join it
 Access is whoever can reach the server on your tailnet; there are no accounts.
 
 More: [AGENTS.md](AGENTS.md) (how to work here), [architecture](docs/ARCHITECTURE.md),
-[roadmap](docs/ROADMAP.md), [decisions](docs/DECISIONS.md).
+[roadmap](docs/ROADMAP.md), [decisions](docs/DECISIONS.md), [Blood for pnpm users](docs/BLOOD.md).
