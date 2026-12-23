@@ -6,18 +6,19 @@ Add it under the milestone it blocks.
 
 ## In progress
 
-(nothing claimed)
+- Sound: instrument patches, drums, pan, reverb and delay sends, fuller starter song (lead agent's worktree).
+- App: keyboard playing, always-on capture, autosave, undo (lead agent's worktree).
 
 ## Next: finish milestone 1, "two Macs, one loop"
 
-1. **Run it across two Macs over the tailnet.** Needs Tony at a desk, or a second machine
-   with `scripts/setup` done. Listen for glitches while both edit; note latency.
 2. **iOS spike.** Build the Blood static library for `ios-arm64`, host `ui.ios.Surface` in a
    minimal Xcode project, draw the app, take a touch, connect to the server. This is the
    largest unknown in the project and the phone is Tony's main device, so it comes early.
    First install needs the phone plugged into Xcode once. Record every `ui` gap found.
 3. **Save the project locally** so work done alone or while disconnected survives quitting.
-4. **Names from Tailscale** (`tailscale whois`) instead of `$USER`.
+4. **Names from Tailscale** instead of `$USER`. Behind `scripts/serve` the server sees every
+   peer as 127.0.0.1, so `tailscale whois` on the peer address will not work; the client
+   would have to report its own tailnet name.
 5. **Follow** another person's playhead (their position is already shown).
 
 ## Milestone 2: getting ideas down
@@ -57,3 +58,4 @@ Add it under the milestone it blocks.
   loopback with two app windows and the CLI.
 - 2026-12-23: Offline render to audio (`stem-render`), preview page, and the scripts in `scripts/`.
 - 2026-12-23: Visual language settled (Slate) and applied to the desktop app; `blood build` works at the repo root.
+- 2026-12-23: Two Macs joined one session over the tailnet through `scripts/serve` (Tony confirmed it connects; latency and glitches while both edit not yet noted).
