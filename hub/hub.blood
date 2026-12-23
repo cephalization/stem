@@ -81,7 +81,7 @@ pub fn Hub.on_close(mut h: Hub, conn: u64, mut out: Vec<Out>) {
 priv struct Saved { next_client: u32, ops: Vec<stem.model.Op> }
 
 priv const MAGIC: [u8; 4] = b"STEM"
-priv const VERSION: u8 = 1
+priv const VERSION: u8 = 2
 
 /// The project as a file, and clears `dirty`.
 pub fn Hub.saved(mut h: Hub) -> Vec<u8> {
