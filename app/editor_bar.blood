@@ -70,7 +70,7 @@ pub fn ed_groups(s: State, clip: stem.model.Id, c: stem.model.ClipRec, drums: bo
                 .Label { text: W_STEPS },
                 .Round { key: "fewer", mark: W_SLOWER, name: W_FEWER_STEPS, on: count > stem.model.STEPS_LEAST, act: .StepsBy { by: -1 } },
                 .Value { text: "$count", w: VALUE_W },
-                .Round { key: "more", mark: W_FASTER, name: W_MORE_STEPS, on: count < stem.model.STEPS_MOST, act: .StepsBy { by: 1 } },
+                .Round { key: "more", mark: W_FASTER, name: W_MORE_STEPS, on: count < stem.model.STEPS_MOST && ed_fits(p, clip, p.set_steps_edits(clip, count + 1)), act: .StepsBy { by: 1 } },
                 .Cap { text: W_KEY_FEWER },
                 .Cap { text: W_KEY_MORE },
             ]
@@ -81,7 +81,7 @@ pub fn ed_groups(s: State, clip: stem.model.Id, c: stem.model.ClipRec, drums: bo
             let sizes: Vec<Part> = [.Label { text: W_STEP_SIZE }]
             for i in 0..stem.model.STEP_SIZES.len() {
                 let size = stem.model.STEP_SIZES[i]
-                sizes.push(.Pill { key: "size$i", text: size.name(), hint: "", kind: lit_if(size == c.size), act: .Size { size } })
+                sizes.push(.Pill { key: "size$i", text: size.name(), hint: "", kind: if size == c.size { Press.Lit } else { on_off(ed_fits(p, clip, p.set_step_size_edits(clip, size))) }, act: .Size { size } })
             }
             groups.push(Group { key: "size", parts: move sizes })
         }
@@ -128,11 +128,11 @@ pub fn ed_groups(s: State, clip: stem.model.Id, c: stem.model.ClipRec, drums: bo
         }
         .Time => {
             groups.push(Group { key: "speed", parts: [
-                .Pill { key: "half", text: W_HALF_SPEED, hint: W_KEY_HALF_SPEED, kind: on_off(p.halve_speed_edits(clip).len() > 0), act: .Speed { double: false } },
+                .Pill { key: "half", text: W_HALF_SPEED, hint: W_KEY_HALF_SPEED, kind: on_off(p.halve_speed_edits(clip).len() > 0 && ed_fits(p, clip, p.halve_speed_edits(clip))), act: .Speed { double: false } },
                 .Pill { key: "double", text: W_DOUBLE_SPEED, hint: W_KEY_DOUBLE_SPEED, kind: on_off(p.double_speed_edits(clip).len() > 0), act: .Speed { double: true } },
             ] })
             groups.push(Group { key: "length", parts: [
-                .Pill { key: "double", text: W_DOUBLE_CLIP, hint: W_KEY_DOUBLE_CLIP, kind: on_off(c.count() * 2 <= stem.model.STEPS_MOST), act: .DoubleClip },
+                .Pill { key: "double", text: W_DOUBLE_CLIP, hint: W_KEY_DOUBLE_CLIP, kind: on_off(c.count() * 2 <= stem.model.STEPS_MOST && clip_fits(p, .Some(clip), stem.model.ClipRec { steps: (c.count() * 2).to_u8(), ..c })), act: .DoubleClip },
             ] })
             let off = p.off_grid(clip) > 0
             groups.push(Group { key: "quantize", parts: [

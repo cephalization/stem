@@ -68,7 +68,7 @@ test "a clip's steps and step size are set by one, by four and outright, each a 
         assert ed_clip(s, clip).count() == 16
 
         ed(mut s, .StepsBy { by: 1 }, player)
-        assert ed_clip(s, clip).count() == 17 && ed_line(s) == "Set 17 steps · Bass" && s.history.done.len() == done + 1
+        assert ed_clip(s, clip).count() == 17 && ed_line(s) == "Set 17 steps · Bass bar 1" && s.history.done.len() == done + 1
         ed(mut s, .StepsBy { by: -4 }, player)
         assert ed_clip(s, clip).count() == 13
         ed(mut s, .Steps { to: 64 }, player)
@@ -87,7 +87,7 @@ test "a clip's steps and step size are set by one, by four and outright, each a 
         assert notes_past_end(s.session.replica.project, clip) == 0 && row_cells(s, clip, 45)[6].on
 
         ed(mut s, .Size { size: .EighthTriplet }, player)
-        assert ed_clip(s, clip).size == .EighthTriplet && ed_line(s) == "Set step size 1/8T · Bass"
+        assert ed_clip(s, clip).size == .EighthTriplet && ed_line(s) == "Set step size 1/8T · Bass bar 1"
         // The size it has already is no change.
         let before = s.history.done.len()
         ed(mut s, .Size { size: .EighthTriplet }, player)
@@ -179,7 +179,7 @@ test "a note off the grid is drawn early or late in its step, pressed like any n
         // Half way, then all the way: each one line.
         ed(mut s, .Quantize { strength: 50 }, player)
         assert row_cells(s, clip, 45)[6].off == 20 && row_cells(s, clip, 36)[8].off == -40
-        assert ed_line(s) == "Quantized 2 notes · Bass"
+        assert ed_line(s) == "Quantized 2 notes · Bass bar 1"
         ed(mut s, .Quantize { strength: 100 }, player)
         assert row_cells(s, clip, 45)[6].off == 0 && row_cells(s, clip, 36)[8].off == 0
         assert s.session.replica.project.off_grid(clip) == 0 && !ed_on(s, clip, "quantize", "full")
@@ -212,7 +212,7 @@ test "a clip's scale and root choose its rows and what the home row plays; trans
 
         // The next scale along, and a line for it.
         ed(mut s, .Scale { by: 1 }, player)
-        assert ed_clip(s, clip).scale == .Minor && ed_line(s) == "Set key ${stem.model.key_name(.Minor, 9)} · Bass"
+        assert ed_clip(s, clip).scale == .Minor && ed_line(s) == "Set key ${stem.model.key_name(.Minor, 9)} · Bass bar 1"
         assert play_pitch(s, .Synth, 1) == .Some(47u8)
         // The root up one: A# minor. The A notes are now outside the scale, and keep their row.
         ed(mut s, .Root { by: 1 }, player)
@@ -254,12 +254,12 @@ test "a clip's scale and root choose its rows and what the home row plays; trans
         ed(mut s, .Transpose { by: 1, octave: false }, player)
         let up = [n.1.pitch for n in s.session.replica.project.clip_notes(clip)]
         up.sort()
-        assert up == [35u8, 35, 38, 40, 45, 47] && ed_line(s) == words_transposed_scale(1, "Bass")
+        assert up == [35u8, 35, 38, 40, 45, 47] && ed_line(s) == "Transposed up 1 scale step · Bass bar 1"
         ed(mut s, .Transpose { by: -1, octave: false }, player)
         ed(mut s, .Transpose { by: 1, octave: true }, player)
         let high = [n.1.pitch for n in s.session.replica.project.clip_notes(clip)]
         high.sort()
-        assert high == [45u8, 45, 48, 50, 55, 57] && ed_line(s) == words_transposed(12, "Bass")
+        assert high == [45u8, 45, 48, 50, 55, 57] && ed_line(s) == "Transposed up 12 semitones · Bass bar 1"
         // Another octave would leave the instrument: the control is off and the key does nothing.
         assert !ed_on(s, clip, "octave", "up") && ed_on(s, clip, "octave", "down")
         let before = s.history.done.len()
@@ -308,9 +308,9 @@ test "notes are selected by row, by step and one after another; chance and repea
         ed(mut s, .Chance { by: -1 }, player)
         let soft = row_cells(s, clip, 33)
         assert soft[0].chance == 80 && soft[3].chance == 80 && row_cells(s, clip, 45)[6].chance == 100
-        assert ed_line(s) == "Set chance 80% · Bass" && ed_on(s, clip, "chance", "up")
+        assert ed_line(s) == "Changed 2 notes · Bass bar 1" && ed_on(s, clip, "chance", "up")
         ed(mut s, .Repeats { to: 3 }, player)
-        assert row_cells(s, clip, 33)[0].repeats == 3 && row_cells(s, clip, 33)[3].repeats == 3 && ed_line(s) == "Set repeats 3 · Bass"
+        assert row_cells(s, clip, 33)[0].repeats == 3 && row_cells(s, clip, 33)[3].repeats == 3 && ed_line(s) == "Changed 2 notes · Bass bar 1"
         // What it is already is no change.
         let same = s.history.done.len()
         ed(mut s, .Repeats { to: 3 }, player)
@@ -394,17 +394,17 @@ test "shift, half and double speed and double clip are each one line, and off wh
         let done = s.history.done.len()
 
         ed(mut s, .Shift { by: 1 }, player)
-        assert ed_starts(s, clip) == [1 * STEP, 4 * STEP, 7 * STEP, 9 * STEP, 12 * STEP, 15 * STEP] && ed_line(s) == "Shifted right · Bass"
+        assert ed_starts(s, clip) == [1 * STEP, 4 * STEP, 7 * STEP, 9 * STEP, 12 * STEP, 15 * STEP] && ed_line(s) == "Shifted right 1 step · Bass bar 1"
         // The last step comes round to the first.
         ed(mut s, .Shift { by: 1 }, player)
         assert ed_starts(s, clip)[0] == 0 && s.history.done.len() == done + 2
         ed(mut s, .Shift { by: -1 }, player)
         ed(mut s, .Shift { by: -1 }, player)
-        assert ed_starts(s, clip) == [0, 3 * STEP, 6 * STEP, 8 * STEP, 11 * STEP, 14 * STEP] && ed_line(s) == "Shifted left · Bass"
+        assert ed_starts(s, clip) == [0, 3 * STEP, 6 * STEP, 8 * STEP, 11 * STEP, 14 * STEP] && ed_line(s) == "Shifted left 1 step · Bass bar 1"
 
         // Twice the clip: the same notes again after it.
         ed(mut s, .DoubleClip, player)
-        assert ed_clip(s, clip).count() == 32 && s.session.replica.project.clip_notes(clip).len() == 12 && ed_line(s) == "Doubled clip · Bass"
+        assert ed_clip(s, clip).count() == 32 && s.session.replica.project.clip_notes(clip).len() == 12 && ed_line(s) == "Doubled clip · Bass bar 1"
         assert ed_starts(s, clip)[6] == 16 * STEP
         ed(mut s, .DoubleClip, player)
         assert ed_clip(s, clip).count() == 64
@@ -418,9 +418,9 @@ test "shift, half and double speed and double clip are each one line, and off wh
         assert ed_on(s, clip, "speed", "half") && ed_on(s, clip, "speed", "double")
         let len = ed_clip(s, clip).len()
         ed(mut s, .Speed { double: true }, player)
-        assert ed_clip(s, clip).len() == len / 2 && ed_clip(s, clip).size == .ThirtySecond && ed_line(s) == "Doubled speed · Bass"
+        assert ed_clip(s, clip).len() == len / 2 && ed_clip(s, clip).size == .ThirtySecond && ed_line(s) == "Doubled speed · Bass bar 1"
         ed(mut s, .Speed { double: false }, player)
-        assert ed_clip(s, clip).len() == len && ed_line(s) == "Halved speed · Bass"
+        assert ed_clip(s, clip).len() == len && ed_line(s) == "Halved speed · Bass bar 1"
         // Half speed again reaches eighths; past that 64 steps have no room to double into.
         ed(mut s, .Speed { double: false }, player)
         assert ed_clip(s, clip).size == .Eighth && ed_clip(s, clip).count() == 64 && !ed_on(s, clip, "speed", "half")
@@ -429,7 +429,7 @@ test "shift, half and double speed and double clip are each one line, and off wh
         assert s.history.done.len() == slow
 
         // An empty clip has nothing to shift.
-        send(mut s, .Bar { track: bass(s), bar: 5 }, player)
+        send(mut s, .Bar { track: bass(s), bar: 10 }, player)
         let .Some(empty) = s.selected else { assert false; return }
         s.ed.tab = .Move
         assert !ed_on(s, empty, "shift", "left") && !ed_on(s, empty, "transpose", "up")
@@ -456,7 +456,10 @@ test "the editor's keys: what each one asks for, and none of them a bare letter"
     assert editor_key(.Char { ch: 100 }, cmd, 16) is .None && editor_key(.Char { ch: 122 }, cmd, 16) is .None
     assert editor_key(.Char { ch: 91 }, cmd, 16) == .Some(EdAct.Speed { double: false }) && editor_key(.Char { ch: 93 }, cmd, 16) == .Some(EdAct.Speed { double: true })
 
-    assert editor_char(91, 16) == .Some(EdAct.StepsBy { by: -1 }) && editor_char(125, 16) == .Some(EdAct.StepsBy { by: 4 })
+    // The step count's keys are the timeline's: Option-Command with left and right.
+    assert editor_key(.Right, ui.Mods { cmd: true, opt: true }, 16) is .None && editor_char(91, 16) is .None && editor_char(125, 16) is .None
+    assert timeline_key(.Right, ui.Mods { cmd: true, opt: true }) == .Some(Msg.StretchClip { steps: 1 })
+    assert timeline_key(.Left, ui.Mods { cmd: true, opt: true, shift: true }) == .Some(Msg.StretchClip { steps: -4 })
     assert editor_char(44, 16) == .Some(EdAct.PickNext { by: -1, cols: 16 }) && editor_char(46, 16) == .Some(EdAct.PickNext { by: 1, cols: 16 })
     assert editor_char(45, 16) == .Some(EdAct.Chance { by: -1 }) && editor_char(61, 16) == .Some(EdAct.Chance { by: 1 })
     assert editor_char(49, 16) == .Some(EdAct.Repeats { to: 1 }) && editor_char(52, 16) == .Some(EdAct.Repeats { to: 4 }) && editor_char(53, 16) is .None
@@ -498,17 +501,17 @@ test "in the real window: the tabs, the Grid and Time controls and their keys" {
         assert s.ed.tab is .Grid && w.rect_of(strip) is .None && w.rect_of(ed_bar_node()) is .Some(_)
         assert w.focused() == keys_node()
 
-        // Steps: the round buttons, the brackets, the braces and the counts offered.
+        // Steps: the round buttons, the timeline's keys and the counts offered.
         let .Some(more) = w.rect_of(ctl(0, "steps", "more")) else { assert false; return }
         assert more.h == TOUCH && more.w == TOUCH
         assert press(mut w, mut sh, mut s, ctl(0, "steps", "more"), desk, player)
         assert ed_clip(s, clip).count() == 17
         assert press(mut w, mut sh, mut s, ctl(0, "steps", "fewer"), desk, player)
-        typed(mut w, mut sh, mut s, "]", desk, player)
-        typed(mut w, mut sh, mut s, "}", desk, player)
-        assert ed_clip(s, clip).count() == 21
-        typed(mut w, mut sh, mut s, "[", desk, player)
-        typed(mut w, mut sh, mut s, "{", desk, player)
+        key(mut w, mut sh, mut s, K_RIGHT, M_CMD + M_OPT, desk, player)
+        key(mut w, mut sh, mut s, K_RIGHT, M_CMD + M_OPT + M_SHIFT, desk, player)
+        assert ed_clip(s, clip).count() == 21 && ed_line(s) == "Set 21 steps · Bass bar 1"
+        key(mut w, mut sh, mut s, K_LEFT, M_CMD + M_OPT, desk, player)
+        key(mut w, mut sh, mut s, K_LEFT, M_CMD + M_OPT + M_SHIFT, desk, player)
         assert ed_clip(s, clip).count() == 16
         assert press(mut w, mut sh, mut s, ctl(0, "steps", "to32"), desk, player)
         assert ed_clip(s, clip).count() == 32
@@ -549,7 +552,7 @@ test "in the real window: the tabs, the Grid and Time controls and their keys" {
         key(mut w, mut sh, mut s, K_RIGHT, M_SHIFT, desk, player)
         assert s.ed.first == 32
         key(mut w, mut sh, mut s, 93, M_CMD, desk, player)
-        assert ed_clip(s, clip).len() == 32 * STEP && ed_line(s) == "Doubled speed · Bass"
+        assert ed_clip(s, clip).len() == 32 * STEP && ed_line(s) == "Doubled speed · Bass bar 1"
         key(mut w, mut sh, mut s, 91, M_CMD, desk, player)
         assert ed_clip(s, clip).len() == 64 * STEP
 
@@ -566,7 +569,7 @@ test "in the real window: the tabs, the Grid and Time controls and their keys" {
         let quiet = s.history.done.len()
         assert press(mut w, mut sh, mut s, ctl(0, "quantize", "half"), desk, player)
         assert row_cells(s, clip, 45)[6].off == 20 && s.history.done.len() == quiet + 1
-        assert s.session.replica.project.off_grid(clip) == 4 && ed_line(s) == "Quantized 4 notes · Bass"
+        assert s.session.replica.project.off_grid(clip) == 4 && ed_line(s) == "Quantized 4 notes · Bass bar 1"
         key(mut w, mut sh, mut s, 117, M_CMD, desk, player)
         assert s.session.replica.project.off_grid(clip) == 0
 
@@ -605,7 +608,7 @@ test "in the real window: the Key, Move and Notes controls and their keys" {
         assert press(mut w, mut sh, mut s, ctl(0, "shift", "right"), desk, player)
         assert ed_starts(s, clip)[0] == STEP
         key(mut w, mut sh, mut s, K_LEFT, M_OPT, desk, player)
-        assert ed_starts(s, clip)[0] == 0 && ed_line(s) == "Shifted left · Bass"
+        assert ed_starts(s, clip)[0] == 0 && ed_line(s) == "Shifted left 1 step · Bass bar 1"
         assert press(mut w, mut sh, mut s, ctl(0, "transpose", "up"), desk, player)
         assert note_at(s.session.replica.project, clip, 36, 0) is .Some(_)
         key(mut w, mut sh, mut s, K_DOWN, M_OPT, desk, player)
@@ -704,5 +707,62 @@ test "the editor's controls stay inside a narrow pane, each still a touch target
                 assert found == groups.len()
             }
         }
+    }
+}
+
+/// What a script's `song` call writes in the ledger for the starter's bass clip.
+priv fn script_line(s: State, code: str) -> str needs { std.sys.Clock } {
+    match stem.script.run(s.session.replica.project, code, stem.script.Context { client: 9, next_seq: 1 }, stem.script.Limits {}) {
+        .Ok(run) => if run.lines.len() == 1 { run.lines[0].clone() } else { "${run.lines.len()} lines" },
+        .Err(_) => "failed",
+    }
+}
+
+test "a tool run in the editor and the same tool run by a script write the same line" {
+    provide { std.sys.Host } {
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        // Each pair starts from the same song: what a script would write, then what the editor does.
+        let acts: Vec<(EdAct, str)> = [
+            (.Shift { by: 1 }, "song.shift('Bass', 1, 1)"),
+            (.Shift { by: -1 }, "song.shift('Bass', 1, -1)"),
+            (.Transpose { by: 1, octave: true }, "song.transpose('Bass', 1, 12)"),
+            (.Transpose { by: 1, octave: false }, "song.transposeScale('Bass', 1, 1)"),
+            (.Speed { double: true }, "song.doubleSpeed('Bass', 1)"),
+            (.Speed { double: false }, "song.halveSpeed('Bass', 1)"),
+            (.DoubleClip, "song.doubleLength('Bass', 1)"),
+            (.StepsBy { by: 4 }, "song.setClip('Bass', 1, { steps: 20 })"),
+            (.Size { size: .EighthTriplet }, "song.setClip('Bass', 1, { stepSize: '1/8T' })"),
+            (.Scale { by: 1 }, "song.setClip('Bass', 1, { scale: 'minor' })"),
+        ]
+        for a in acts {
+            let s = fresh()
+            let _ = ed_open(mut s, player)
+            let scripted = script_line(s, a.1)
+            ed(mut s, a.0, player)
+            assert ed_line(s) == scripted && scripted.ends_with(" · Bass bar 1")
+        }
+        // Quantize, with two notes off the grid.
+        let q = fresh()
+        let clip = ed_open(mut q, player)
+        for n in q.session.replica.project.clip_notes(clip) {
+            if n.1.pitch == 33 { q.session.edit(.Note { id: n.0, rec: stem.model.NoteRec { start: n.1.start + 30, ..n.1 } }) }
+        }
+        let scripted = script_line(q, "song.quantize('Bass', 1)")
+        ed(mut q, .Quantize { strength: 100 }, player)
+        assert ed_line(q) == scripted && scripted == "Quantized 2 notes · Bass bar 1"
+        // Chance and repeats are notes changed, to both.
+        let n = fresh()
+        let _ = ed_open(mut n, player)
+        let changed = script_line(n, "song.changeNotes('Bass', 1, { note: 'A1' }, { chance: 90 })")
+        ed(mut n, .PickRow { pitch: 33 }, player)
+        ed(mut n, .Chance { by: -1 }, player)
+        assert ed_line(n) == changed && changed == "Changed 2 notes · Bass bar 1"
+        ed(mut n, .Repeats { to: 2 }, player)
+        let again = fresh()
+        let twice = script_line(again, "song.changeNotes('Bass', 1, { note: 'A1' }, { repeats: 2 })")
+        assert twice == "Changed 2 notes · Bass bar 1"
+        assert ledger_rows(n).len() == 2
+        assert ed_line(n) == twice
+        let _ = std.sync.Mutex.into_inner(move player)
     }
 }

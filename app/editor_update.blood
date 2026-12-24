@@ -546,11 +546,29 @@ priv fn ed_tool(mut s: State, move bodies: Vec<stem.model.Body>, line: str, play
     resync(s, player)
 }
 
+/// Whether a tool's edits leave the clip where it fits: inside the song and over no other
+/// clip of its track. Edits that do not touch the clip's length always do.
+pub fn ed_fits(p: stem.model.Project, clip: stem.model.Id, bodies: Vec<stem.model.Body>) -> bool {
+    for b in bodies {
+        if b is .Clip { id, rec } {
+            if id == clip && !rec.deleted && !clip_fits(p, .Some(clip), rec) { return false }
+        }
+    }
+    true
+}
+
+/// A tool that may change the clip's length: nothing happens if the clip would no longer fit.
+priv fn ed_length_tool(mut s: State, clip: stem.model.Id, move bodies: Vec<stem.model.Body>, line: str, player: std.sync.Mutex<stem.engine.Player>) {
+    if !ed_fits(s.session.replica.project, clip, bodies) { return }
+    ed_tool(mut s, move bodies, line, player)
+}
+
 /// Does what a control or a key of the editor asked, to the open clip.
 priv fn ed_act(mut s: State, act: EdAct, player: std.sync.Mutex<stem.engine.Player>) {
     let .Some(clip) = s.selected else { return }
     let .Some(c) = s.session.replica.project.live_clip(clip) else { return }
-    let name = track_name(s.session.replica.project, c.track)
+    // The clip, as every line of the ledger names it.
+    let name = words_clip(track_name(s.session.replica.project, c.track), c.start)
     let drums = kind_of(s.session.replica.project, c.track) is .Drums
     match act {
         EdAct.Tab { tab } => {
@@ -558,15 +576,11 @@ priv fn ed_act(mut s: State, act: EdAct, player: std.sync.Mutex<stem.engine.Play
             s.ed.open = true
         }
         EdAct.TabClose => s.ed.open = false,
-        EdAct.Steps { to } => {
-            let n = std.num.clamp(to, stem.model.STEPS_LEAST, stem.model.STEPS_MOST)
-            ed_tool(mut s, s.session.replica.project.set_steps_edits(clip, n), words_set_steps(n, name), player)
-        }
-        EdAct.StepsBy { by } => {
-            let n = std.num.clamp(c.count().to_i64() + by, stem.model.STEPS_LEAST.to_i64(), stem.model.STEPS_MOST.to_i64()).to_u64()
-            ed_tool(mut s, s.session.replica.project.set_steps_edits(clip, n), words_set_steps(n, name), player)
-        }
-        EdAct.Size { size } => ed_tool(mut s, s.session.replica.project.set_step_size_edits(clip, size), words_set_step_size(size, name), player),
+        // The step count is the timeline's to change (`stretch`): it stops a clip growing
+        // into the next one, and writes the line.
+        EdAct.Steps { to } => stretch(mut s, (to.to_i64() - c.count().to_i64()).to_i32(), player),
+        EdAct.StepsBy { by } => stretch(mut s, by.to_i32(), player),
+        EdAct.Size { size } => ed_length_tool(mut s, clip, s.session.replica.project.set_step_size_edits(clip, size), words_set_step_size(size, name), player),
         EdAct.Root { by } => {
             if drums { return }
             let root = ((c.key().to_i64() + by) % 12 + 12) % 12
@@ -591,17 +605,17 @@ priv fn ed_act(mut s: State, act: EdAct, player: std.sync.Mutex<stem.engine.Play
             s.ed.top = if top >= 127 - 12 { 127 } else { top + 12 }
             if s.ed.top >= SYNTH_HIGH { s.ed.top = 127 }
         }
-        EdAct.Shift { by } => ed_tool(mut s, s.session.replica.project.shift_edits(clip, by), words_shifted(by < 0, name), player),
+        EdAct.Shift { by } => ed_tool(mut s, s.session.replica.project.shift_edits(clip, by), words_shifted(by, name), player),
         EdAct.Speed { double } => {
             if double {
-                ed_tool(mut s, s.session.replica.project.double_speed_edits(clip), words_doubled_speed(name), player)
+                ed_length_tool(mut s, clip, s.session.replica.project.double_speed_edits(clip), words_doubled_speed(name), player)
             } else {
-                ed_tool(mut s, s.session.replica.project.halve_speed_edits(clip), words_halved_speed(name), player)
+                ed_length_tool(mut s, clip, s.session.replica.project.halve_speed_edits(clip), words_halved_speed(name), player)
             }
         }
         EdAct.DoubleClip => {
             let bodies = s.session.replica.double_length_edits(clip)
-            ed_tool(mut s, move bodies, words_doubled_clip(name), player)
+            ed_length_tool(mut s, clip, move bodies, words_doubled_clip(name), player)
         }
         EdAct.Transpose { by, octave } => {
             if drums { return }
@@ -661,7 +675,8 @@ priv fn ed_act(mut s: State, act: EdAct, player: std.sync.Mutex<stem.engine.Play
             for n in notes {
                 for b in s.session.replica.project.set_chance_edits(n.0, to) { bodies.push(b.clone()) }
             }
-            ed_tool(mut s, move bodies, words_set_chance(to, name), player)
+            let count = bodies.len()
+            ed_tool(mut s, move bodies, words_notes_changed(count, name), player)
         }
         EdAct.Repeats { to } => {
             let notes = picked_notes(s)
@@ -680,7 +695,8 @@ priv fn ed_act(mut s: State, act: EdAct, player: std.sync.Mutex<stem.engine.Play
                 let rec = stem.model.NoteRec { repeats: n.to_u8(), len, ..was }
                 if rec != was { bodies.push(.Note { id: note.0, rec }) }
             }
-            ed_tool(mut s, move bodies, words_set_repeats(n, name), player)
+            let count = bodies.len()
+            ed_tool(mut s, move bodies, words_notes_changed(count, name), player)
         }
         EdAct.DeletePicked => {
             let bodies: Vec<stem.model.Body> = []

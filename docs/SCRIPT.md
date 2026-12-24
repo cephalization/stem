@@ -27,19 +27,29 @@ request depends on what is there.
 ### Units
 
 - track: a track's name (case does not matter) or its number, counting from 1 at the top.
-- bar: 1 to 16. A clip is exactly one bar, and a track has at most one clip in a bar.
-- step: 1 to 16, the sixteenth notes of a bar. The beats are steps 1, 5, 9 and 13.
+- clip: 1 to 64 steps of one step size, and exactly that long. It can start anywhere, but
+  clips on one track must not overlap. With no options a clip is 16 steps of "1/16": one bar.
+- step size: "1/8", "1/16", "1/32", and the triplets "1/8T" and "1/16T". A beat is 2, 4, 8,
+  3 and 6 of them, and a bar is 4 beats: 12 steps of "1/8T" are one bar.
+- at: where a clip starts. A bar number, 1 to 16, is the clip that starts in that bar. Off
+  the bar line it is `{ bar, beat }` with beats from 1, fractions allowed: `{ bar: 2, beat: 3 }`.
+  A Clip is such an object, so one can be passed as `at`.
+- step: 1 to the clip's step count, on the clip's own grid. In a bar of "1/16" the beats are
+  steps 1, 5, 9 and 13. A fraction is off the grid: 5.5 is half a step after step 5.
 - note: on a synth track a name such as "A2", "C#3" or "Bb2" (C4 is MIDI 60), or a MIDI
   number, from A1 to G4 (33 to 67). On a drum track a piece: "Kick", "Rim", "Snare",
   "Clap", "Hat", "Low Tom", "Open Hat", "Crash", "High Tom".
-- length: in steps, 1 if left out. A note must end inside its bar. Drum hits have no length.
+- length: in steps, fractions allowed, 1 if left out. A note is cut at its clip's end.
 - velocity: 1 to 127, 104 if left out.
+- chance: 1 to 100, the percent of passes on which the note plays. 100 if left out.
+- repeats: 1 to 4 strikes spread evenly over the note's length. 1 if left out.
+- scale: "Chromatic", "Minor pentatonic", "Minor", "Major", "Dorian", "Mixolydian". root:
+  "C", "C#", "D" and so on. A new clip is in A minor pentatonic. The editor shows a clip's
+  scale as its rows; a note outside the scale still plays and is shown marked. Use the
+  notes of the clip's scale unless asked for others.
 - volume, reverb, delay, swing: 0 to 100. pan: -100 (left) to 100 (right), 0 is the centre.
 - tempo: 40 to 240 BPM.
 - sound: "Drums" makes a drum track; "Bass", "Keys", "Pad", "Lead" and "Pluck" are synths.
-
-The step editor draws rows only for A minor pentatonic (A C D E G, from A1 to G4). Other
-notes in range play but are not drawn, so prefer those five unless asked for others.
 
 ### Reading
 
@@ -48,12 +58,18 @@ song.tempo()             // 120
 song.swing()             // 0
 song.tracks()            // [Track, ...] from the top
 song.track(track)        // Track: { number, name, kind: "drums" | "synth", sound, volume,
-                         //          pan, mute, reverb, delay, clips: [1, 2] }
-song.clips(track)        // [1, 2, 5]: the bars that have a clip
-song.notes(track, bar)   // [Note, ...] by step: { note: "A2", pitch: 45, step: 1,
-                         //   length: 2, velocity: 104 }. Throws if the bar has no clip.
-song.limits()            // { stepsPerBar, bars, tempo: [40, 240], notes: ["A1", "G4"],
-                         //   pitch: [33, 67], editorNotes, velocity, sounds, drums }
+                         //          pan, mute, reverb, delay, clips: [Clip, ...] }
+song.clips(track)        // [Clip, ...] in the order they start
+song.clip(track, at)     // Clip: { track: 2, bar: 1, beat: 1, steps: 16, stepSize: "1/16",
+                         //   beats: 4, end: { bar: 2, beat: 1 }, scale: "Minor pentatonic",
+                         //   root: "A", scaleNotes: ["A", "C", "D", "E", "G"], heard: true,
+                         //   notes: 5 }. beats is its length; end is where the next clip
+                         //   can start; heard is false if another clip overlaps it.
+song.notes(track, at)    // [Note, ...] by step: { note: "A2", pitch: 45, step: 1, length: 2,
+                         //   velocity: 104, chance: 100, repeats: 1 }
+song.limits()            // { bars, beatsPerBar, steps: [1, 64], stepSizes, stepsPerBeat,
+                         //   scales, roots, tempo: [40, 240], notes: ["A1", "G4"],
+                         //   pitch: [33, 67], velocity, chance, repeats, sounds, drums }
 ```
 
 ### Writing
@@ -72,68 +88,87 @@ song.setMute(track, true | false)
 song.setReverb(track, amount)
 song.setDelay(track, amount)
 
-song.addClip(track, bar)                    // an empty clip. Throws if the bar has one.
-song.copyClip(track, bar, toBar, toTrack?)  // replaces what is at the destination
-song.moveClip(track, bar, toBar, toTrack?)  // replaces what is at the destination
-song.removeClip(track, bar)
+song.addClip(track, at, options?)           // options: { steps?, stepSize?, scale?, root? }
+song.setClip(track, at, options)            // changes only what is given; notes stay put
+song.copyClip(track, at, to, toTrack?)      // to: a bar number or { bar, beat }
+song.moveClip(track, at, to, toTrack?)
+song.removeClip(track, at)
 
-song.setNotes(track, bar, notes)            // replaces the bar's notes; makes the clip
-song.addNotes(track, bar, notes)            // adds to the bar's notes; makes the clip
-song.removeNotes(track, bar, which?)        // which: { note?, step? }. All notes if left out.
-song.hits(track, bar, piece, steps, velocity?)  // drum hits on the steps given
-song.transpose(track, bar, semitones)       // synth tracks only
-song.shift(track, bar, steps)               // later (+) or earlier (-), inside the bar
+song.setNotes(track, at, notes)             // replaces the clip's notes
+song.addNotes(track, at, notes)             // adds to the clip's notes
+song.hits(track, at, piece, steps, options?)  // drum hits; options: a velocity, or
+                                            //   { velocity?, chance?, repeats?, length? }
+song.changeNotes(track, at, which, change)  // change: { velocity?, chance?, repeats?, length? }
+song.removeNotes(track, at, which?)         // which: { note?, step? }; step may be a list.
+                                            //   All notes if left out or null.
+
+song.quantize(track, at, strength?)         // starts move to the grid; strength 1 to 100,
+                                            //   100 if left out, 50 moves them half way
+song.shift(track, at, steps)                // later (+) or earlier (-), wrapping at the end
+song.transpose(track, at, semitones)        // synth tracks only
+song.transposeScale(track, at, scaleSteps)  // along the clip's scale; 0 moves every note
+                                            //   into the scale. Synth tracks only.
+song.doubleSpeed(track, at)                 // same pattern twice as fast; the clip halves
+song.halveSpeed(track, at)                  // half as fast; the clip doubles
+song.doubleLength(track, at)                // twice the steps, the pattern repeated
 ```
 
-`notes` is an array of `{ note, step, length?, velocity? }`. What `song.notes` returns can
-be passed straight back to `song.setNotes` or `song.addNotes`. The note functions return
-how many notes they wrote, removed or moved. A note written at the pitch and step of an
-existing one replaces it.
+`notes` is an array of `{ note, step, length?, velocity?, chance?, repeats? }`. What
+`song.notes` returns can be passed straight back. A note written at the pitch and step of
+an existing one replaces it.
+
+`setNotes`, `addNotes` and `hits` make a one-bar clip of "1/16" when none starts at `at`;
+for any other clip call `song.addClip` first. Every other call that takes `at` throws if
+no clip starts there, and the message lists the track's clips. A call that would make two
+clips overlap throws and names the clip in the way. `copyClip` and `moveClip` replace a
+clip that starts exactly at `to`.
+
+The clip functions return the Clip as it now is. The note functions and `quantize`,
+`shift` and the transposes return how many notes they wrote, removed or moved.
 
 ### Examples
 
-Four on the floor with off-beat hats in bars 1 to 4:
+A drum pattern in a new clip at bar 3:
 
 ```js
-for (let bar = 1; bar <= 4; bar++) {
-  song.hits("Drums", bar, "Kick", [1, 5, 9, 13]);
-  song.hits("Drums", bar, "Hat", [3, 7, 11, 15], 80);
-}
+song.hits("Drums", 3, "Kick", [1, 5, 9, 13]);
+song.hits("Drums", 3, "Snare", [5, 13]);
+song.hits("Drums", 3, "Hat", [3, 7, 11, 15], 80);
 ```
 
-A new bass line:
+Make the bass busier in bar 1: echo each note two steps later, quieter.
 
 ```js
-const bass = song.addTrack("Bass");
-song.setNotes(bass.number, 1, [
-  { note: "A1", step: 1, length: 2 },
-  { note: "A1", step: 4 },
-  { note: "C2", step: 7, length: 2 },
-  { note: "E2", step: 11, length: 2 },
-  { note: "G2", step: 15 },
-]);
+const clip = song.clip("Bass", 1);
+const echoes = song.notes("Bass", 1)
+  .filter(n => n.step + 2 <= clip.steps)
+  .map(n => ({ note: n.note, step: n.step + 2, velocity: 70 }));
+song.addNotes("Bass", 1, echoes);
 ```
 
-Repeat bar 1 of every track through bar 4, then lift the last bar of the bass an octave:
+A bar of eighth-note triplets on the pad, in D minor:
 
 ```js
-for (const t of song.tracks()) {
-  if (!t.clips.includes(1)) continue;
-  for (let bar = 2; bar <= 4; bar++) song.copyClip(t.number, 1, bar);
-}
-song.transpose("Bass", 4, 12);
+song.addClip("Pad", 1, { steps: 12, stepSize: "1/8T", scale: "Minor", root: "D" });
+const line = ["D3", "F3", "A3", "D4"];
+song.setNotes("Pad", 1, line.map((note, i) => ({ note, step: 1 + i * 3, length: 3 })));
 ```
 
-Read, then change: make the pad quieter and wider, and thin out the hats:
+Tighten the bass in bar 1, then put a copy a fifth up after the last bass clip:
 
 ```js
-const pad = song.track("Pad");
-song.setVolume("Pad", pad.volume - 15);
-song.setReverb("Pad", 60);
-for (const bar of song.clips("Drums")) {
-  for (const n of song.notes("Drums", bar)) {
-    if (n.note === "Hat" && n.step % 4 === 0) song.removeNotes("Drums", bar, { note: "Hat", step: n.step });
-  }
+song.quantize("Bass", 1);
+const last = song.clips("Bass").pop();
+const copy = song.copyClip("Bass", 1, last.end);
+song.transpose("Bass", copy, 7);
+```
+
+Looser hats in every drum clip, with a two-stroke roll on the last step:
+
+```js
+for (const clip of song.clips("Drums")) {
+  song.changeNotes("Drums", clip, { note: "Hat" }, { chance: 70 });
+  song.hits("Drums", clip, "Hat", [clip.steps], { velocity: 70, repeats: 2 });
 }
 ```
 <!-- reference:end -->
@@ -166,16 +201,53 @@ build/stem-script reference                    # prints stem.script.REFERENCE
 
 With no project it uses `stem.script.demo()`, the small song the tests use.
 
+### How a clip is addressed
+
+Every clip call is `(track, at, ...)`. `at` is one of two things:
+
+- A bar number: the clip that starts in that bar, wherever in the bar. This is all a song
+  of one-bar clips ever needs, and it is what a person says ("the bass in bar 2"). If two
+  clips start in the bar the call is refused and the message gives both places to pass.
+- `{ bar, beat }`: the clip that starts exactly there. A `Clip` from `song.clips`,
+  `song.clip` or any clip call carries `bar` and `beat`, so it is itself an `at`; that is
+  the handle, and it is how a script walks every clip of a track without doing arithmetic.
+
+Clips are not addressed by their order on the track: an index moves when a clip is added
+or removed earlier in the same script, and a model that read the song a moment ago would
+name the wrong clip without an error. A place is checked: no clip there throws, and the
+message lists the track's clips and, when the place is inside a longer clip, which step of
+that clip it is. The track always comes first and is never taken from the `Clip`, so every
+call has the same shape; passing a `Clip` as the track is refused with the right form.
+
+The three calls that write notes (`setNotes`, `addNotes`, `hits`) make a one-bar clip of
+sixteenths when no clip starts at `at`, as they always have, but only where one fits.
+
+A script cannot make two clips on a track overlap: `addClip`, `setClip`, `copyClip`,
+`moveClip`, `halveSpeed` and `doubleLength` check the clip as it would be and throw, naming
+the clip in the way. `copyClip` and `moveClip` replace a clip that starts exactly at the
+destination. Overlap that people made is still read: such a clip has `heard: false`.
+
+Scripts see only the notes that start inside a clip. Notes left past the end by a shorter
+step count stay in the model and come back when the clip grows; `copyClip`, `moveClip` and
+the tools from `model/tools.blood` carry them along.
+
 ### The song as text
 
 `stem.script.describe(project)` writes the song out for a prompt: tempo and swing, then
-each track with its number, name, sound and mix, the bars that have clips, and the notes
-of each bar. It is made from the same reads as `song.tracks()` and `song.notes()`, so the
-numbers and units are the ones a script must use. `DESCRIBE_KEY` says how to read it and
-goes in the system prompt. `stem.agent` builds the whole prompt from these.
+each track with its number, name, sound and mix, and under it one line for each clip:
+where it starts, its steps and step size if it is not 16 of 1/16, its key if it is not
+A minor pentatonic (never for a drum clip), `overlapped` if it is not fully heard, and its
+notes. A step or a length is written to three decimals at most, which is fine enough to
+land on the tick it came from. Velocity, chance and repeats are written only where they
+are not 104, 100 and 1. It is made from the same reads as `song.tracks()` and
+`song.notes()`, so the numbers and units are the ones a script must use. `DESCRIBE_KEY`
+says how to read it and goes in the system prompt. `stem.agent` builds the whole prompt
+from these.
 
 A file of canned replies for `STEM_AGENT_STUB` (see `AGENTS.md`) looks like this: a
 script in a `js` block, or one line starting with `ASK:`, separated by `---` lines.
+`scripts/stub/` has three: `script.txt`, `question.txt` and `triplets.txt` (a triplet clip,
+then chance and repeats on the hats).
 
 ````
 ```js
@@ -207,6 +279,9 @@ It is a workspace member, so `blood check` covers it; its own tests were left ou
 4. A write checks all its arguments first, then makes `stem.model.Body` values. Each is
    applied to the working copy with a stamp later than anything in it and pushed on `edits`,
    so later reads see it. A call that would change nothing writes nothing and reports nothing.
+   The note tools (`quantize`, `shift`, the transposes, double and halve) are the pure
+   functions of `model/tools.blood`: the call checks what would stop the tool, so it can
+   say why, then writes the edits the tool returns.
 5. A failure is a `Wrong { kind, message }`. The script sees a thrown `Error` with that
    message and can catch it; uncaught, it ends the run.
 
@@ -230,26 +305,30 @@ compile the script, run it, collect the edits.
 
 | Script | Edits | Median | Fastest | Slowest |
 |---|---|---|---|---|
-| 5 lines: two `hits` calls in a loop over 4 bars, then `setTempo` | 27 | 0.13 ms | 0.12 ms | 1.2 ms |
-| 5 lines of reads, printed as JSON | 0 | 0.13 ms | 0.12 ms | 0.8 ms |
-| 11 lines rewriting 16 bars on three tracks | 772 | 0.44 ms | 0.40 ms | 1.0 ms |
+| 5 lines: two `hits` calls in a loop over 4 bars, then `setTempo` | 27 | 0.13 ms | 0.12 ms | 1.9 ms |
+| 5 lines reading every clip's notes, printed as JSON | 0 | 0.15 ms | 0.13 ms | 0.5 ms |
+| 11 lines rewriting 16 bars on three tracks | 875 | 0.49 ms | 0.45 ms | 0.7 ms |
+| 11 lines: a triplet clip, quantize, a copy transposed along its scale, chance and repeats on the hats | 38 | 0.16 ms | 0.14 ms | 0.4 ms |
 
 The slowest figure is the first run in a process. A single run from a cold start
-(`stem-script run`) took 0.3 to 1.8 ms. Nothing is cached between runs and nothing needs
+(`stem-script run`) took 0.3 to 2.4 ms. Nothing is cached between runs and nothing needs
 to be: the model call beside it takes a thousand times longer.
 
 ### Adding or changing a `song` function
 
 1. Add the name to `FUNCTIONS` and a branch to `Desk.dispatch` in `script/desk.blood`.
 2. Put its change line in `script/words.blood`. Lines follow the Words rules in
-   `docs/DESIGN.md`; Tony reads them.
+   `docs/DESIGN.md`; Tony reads them. A clip is named `Bass bar 2`, or `Bass bar 2 beat 3`
+   when it does not start on a bar line (`clip_name`).
 3. Add it to `REFERENCE` in `script/reference.blood` and copy the text here (the test
    `the reference in docs/SCRIPT.md is the one in the package` says if you forgot).
 4. Test it in `script/script_tests.blood`, including what it says when given something wrong.
 
 ### Constants copied from elsewhere
 
-`script/music.blood` repeats limits that live in packages `script` cannot depend on: bars
-per timeline, tempo range, the synth pitch range and the editor's rows (`app/`), default
-velocity, and the drum pieces (`engine/drums.blood`). A test checks the drum table against
-the engine. The others have no test: change them together.
+`script/music.blood` repeats limits that live in packages `script` cannot depend on: the
+last bar a clip may start in, tempo range and the synth pitch range (`app/`), default
+velocity, the length of a drum hit, and the drum pieces (`engine/drums.blood`). A test
+checks the drum table against the engine. The others have no test: change them together.
+Step sizes, scales, roots and the limits of steps, chance and repeats come from
+`stem.model`, which `script` does depend on.

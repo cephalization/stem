@@ -73,6 +73,39 @@ if [ "$built" = pass ]; then
         rm -rf "$run/home"
         shot main-900 "900 by 700: the instrument's page" STEM_HOME="$run/home" STEM_SIZE=900x700 STEM_NAME=tony STEM_OPEN=1 STEM_AGENT_STUB="$stub/script.txt" "STEM_SHOW=tempo;ask=$asked"
         rm -rf "$run/home"
+        # The timeline (the steps are in app/show.blood): clips of many lengths and starts,
+        # a drag held where it will land, a press on an empty place, a kept phrase.
+        shot lanes "Timeline: a triplet clip, half a bar from beat 3, four bars; on Pad, two clips cut short" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=lanes"
+        rm -rf "$run/home"
+        shot drag "A clip held mid-drag: it shows where it will land, bar 4, not under the pointer in bar 5" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=lanes;press=1@2;pull=1@70"
+        rm -rf "$run/home"
+        shot press "A press on an empty place, held: the clip it will make" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=lanes;press=1@52"
+        rm -rf "$run/home"
+        shot kept "Keep 2 bars: a phrase played off the grid, in a new clip at bar 9" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=played;keep=2"
+        rm -rf "$run/home"
+        shot lanes-900 "900 by 700: the same timeline" STEM_HOME="$run/home" STEM_SIZE=900x700 STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=lanes"
+        rm -rf "$run/home"
+        # The step editor (the steps are in app/show.blood): each tab's controls, and
+        # clips of other shapes than sixteen sixteenths.
+        ed() { # ed NAME LABEL OPEN SHOW [ENV=VALUE...]
+            local name=$1 label=$2 open=$3 show=$4
+            shift 4
+            shot "$name" "$label" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN="$open" "STEM_SHOW=$show" "$@"
+            rm -rf "$run/home"
+        }
+        ed ed-grid "Editor, Grid: 16 steps of 1/16" 1 "tab=grid"
+        ed ed-triplet "Editor: 12 steps of 1/8T, beats in threes" 1 "steps=12;size=1/8T;tab=grid"
+        ed ed-64 "Editor: 64 steps, the first page of two" 1 "lanes;tab=grid"
+        ed ed-64b "Editor: 64 steps, the second page" 1 "lanes;tab=grid;page=32"
+        ed ed-loose "Editor, Time: all 12 notes, played off the grid" 3 "key=chromatic;loose;tab=time"
+        ed ed-quantized "Editor, Time: the same after Quantize 100%" 3 "key=chromatic;loose;tab=time;quantize"
+        ed ed-kept "Editor, Time: a kept phrase, as it was played" 1 "played;keep=2;tab=time"
+        ed ed-notes "Editor, Notes: chance and repeats, every note selected" 3 "dice;pick;tab=notes"
+        ed ed-key "Editor, Key: root, scale and where the home row sits" 3 "key=minor;tab=key"
+        ed ed-move "Editor, Move" 1 "tab=move"
+        ed ed-drums "Editor: drums with chance and repeats" 0 "dice;tab=notes"
+        ed ed-64-900 "900 by 700: 64 steps" 1 "lanes;tab=grid" STEM_SIZE=900x700
+        ed ed-notes-900 "900 by 700: Notes" 3 "dice;pick;tab=notes" STEM_SIZE=900x700
         SHOT_WAIT=2
     fi
     # PREVIEW_IOS=1 also builds the phone app, runs it in the simulator and adds its screen.

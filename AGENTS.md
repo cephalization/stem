@@ -30,7 +30,7 @@ build/stem-app [IP[:PORT]]      # STEM_SERVER, STEM_NAME, STEM_HOME (autosave di
 build/midi-probe [SECONDS]      # prints incoming MIDI; build it with: blood build stem.mididev.probe.main -o build/midi-probe
 build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem);
                                 # with ANTHROPIC_API_KEY it offers its model to everyone who joins (STEM_MODEL picks it)
-build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch | note TRACK PITCH STEP
+build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch | note TRACK PITCH STEP [CLIP]
 build/stem-cli IP[:PORT] ask "make the bass busier in bar 2"   # the agent, without the window; --local skips the server's model
 build/stem-cli IP[:PORT] ledger # every line, newest first; then: undo N | redo N
 build/stem-render OUT.wav [PROJECT.stem] [PASSES]
@@ -197,6 +197,18 @@ Things that have already cost time here:
   its own thread (`agent_loop`) and comes back on a tick, the way MIDI does.
 - The wire protocol has a version (`stem.wire.VERSION`, sent in `Hello`). Bump it when a
   message changes; a server hangs up on any other number, so rebuild every machine together.
+- `v.on_input` goes after the node it listens on (it attaches to the node just closed),
+  unlike `on_click` and `on_drag`. Its event has the pointer relative to that node, the
+  node's rect and the modifiers; a Down that replies `.Send` keeps the pointer until Up.
+  `on_drag` reports no modifiers. `app/timeline.blood` (`lane_reply`) is the example.
+- A headless pointer is `ui.engine.HostEvent { kind: EV_DOWN | EV_MOVE | EV_UP, mods, a, b }`
+  with `a`, `b` the position times 16 and `mods` the host's bits: cmd 1, shift 2, opt 4,
+  ctrl 8 (not `ui.tokens.MOD_*`). Call `route_event_with` in the test itself: a helper
+  that takes the closures is refused (`block_expand`).
+- `.Some(x)` or `.None` inside a tuple literal does not infer; bind it to a typed `let`
+  first. `match f { .. } {` with a trailing closure does not parse; bind the call first.
+- The session scratchpad is shared by every agent of a session: keep your files in a
+  folder of your own there, or another agent's script of the same name replaces yours.
 - New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
 - The repo root is itself a package (the desktop app, sources in `app/`, namespace `stem`),
   listed as `"."` in `workspace.blood`. That is what makes a bare `blood build` work at the
@@ -272,6 +284,20 @@ Things that have already cost time here:
   file, not just the experiment. Make a WIP commit before trying something you mean to revert.
 - A `Map.get_view` result is a `view T`; to keep a plain number from it, write `e + 0`
   or copy it out in a `match` with a typed `let`.
+
+- `ui` cannot place or read a scroll's position. A node it has not seen starts at the top,
+  so `app/editor.blood` names the grid's node anew for each clip opened.
+- A Cmd, Option or Ctrl chord reaches `on_input` as `Key` with the unshifted character
+  (⇧⌘] is `]`); a plain character arrives as `Text`. Host `mods` bits: 1 Cmd, 2 Shift,
+  4 Option, 8 Ctrl; arrows are 63232 to 63235 (up, down, left, right).
+- A bare `.None` in an `if` used as a `match` subject has no type: bind it to a typed
+  `let` first. A `str` parameter stored in a struct or state needs `.clone()` (or `move`).
+- In a headless test a state changed behind `update`'s back is not redrawn by
+  `Scene.step_with` enough for a control that was off to hear a press: send a tick.
+- A clip may not lie over another on its track (`clip_fits`, `app/timeline_update.blood`).
+  Anything that lengthens a clip checks it; the step count goes through `stretch`.
+- A person's ledger line and a script's for the same action must read the same: write the
+  line in `script/words.blood` and call it from `app/words_ledger.blood`.
 
 ## Rules of the codebase
 

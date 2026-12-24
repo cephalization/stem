@@ -13,6 +13,13 @@ namespace stem
 //   ledger                the keys go to the ledger (Tab)
 //   settings              the settings page
 //   nokeys                forget every key and the stub: the state with no agent
+//   lanes                 tracks 2 and 3 get clips of many lengths and starts: a 12-step
+//                         triplet clip, a 4-bar clip, a clip that starts on a beat, and
+//                         two cut short by a clip that starts inside them
+//   press=ROW@N           the pointer goes down on track ROW's lane (from 0), N sixteenths
+//   pull=ROW@N  drop=ROW@N  along the timeline; then moves, held; then is let go
+//   played                a phrase played off the grid on the selected track, not yet kept
+//   keep=BARS             Keep
 //
 // The step editor, on the open clip (s2-editor):
 //
@@ -51,6 +58,86 @@ priv fn show_other(mut s: State) {
     let line = ledger_line(s.session.replica.project, changes)
     let entry = s.session.replica.new_entry(stem.model.EntryRec { number: 0, by: 7, name: "sam", line, changes: move changes })
     s.session.edit(move entry)
+}
+
+priv fn show_clip(mut s: State, track: stem.model.Id, start: u64, steps: u8, size: stem.model.StepSize, notes: Vec<(u8, u64, u64)>) -> stem.model.Id {
+    let id = s.session.replica.fresh_id()
+    s.session.edit(.Clip { id, rec: stem.model.ClipRec { track, start, steps, size } })
+    for n in notes {
+        let note = s.session.replica.fresh_id()
+        s.session.edit(.Note { id: note, rec: stem.model.NoteRec { clip: id, pitch: n.0, vel: 100, start: n.1, len: n.2 } })
+    }
+    id
+}
+
+/// Clears tracks 2 and 3 and lays clips of many shapes on them.
+priv fn show_lanes(mut s: State) {
+    let rows = tracks(s.session.replica.project)
+    if rows.len() < 3 { return }
+    let beat = stem.model.PPQ
+    for row in [rows[1].id, rows[2].id] {
+        for c in lane_clips(s.session.replica.project, row) {
+            s.session.edit(.Clip { id: c.0, rec: stem.model.ClipRec { deleted: true, ..c.1 } })
+        }
+    }
+    let low = rows[1].id
+    let _ = show_clip(mut s, low, 0, 16, .Sixteenth, [(33, 0, 440), (33, 720, 200), (45, 1440, 200), (36, 1920, 440), (38, 2640, 200), (43, 3360, 200)])
+    // Twelve eighth-note triplets: one bar.
+    let _ = show_clip(mut s, low, BAR, 12, .EighthTriplet, [(33, 0, 300), (45, 640, 300), (36, 960, 300), (43, 1600, 300), (38, 1920, 300), (45, 2560, 300), (33, 2880, 300), (36, 3520, 300)])
+    // Half a bar, starting on the third beat.
+    let _ = show_clip(mut s, low, 2 * BAR + 2 * beat, 8, .Sixteenth, [(40, 0, 200), (43, 480, 200), (45, 960, 200), (48, 1440, 200)])
+    let long: Vec<(u8, u64, u64)> = []
+    for bar in 0..4 {
+        long.push((if bar % 2 == 0 { 33u8 } else { 36u8 }, bar * BAR, 440))
+        long.push((45, bar * BAR + 1440, 200))
+        long.push((43, bar * BAR + 2400 + bar * 70, 200))
+        long.push((40, bar * BAR + 3120, 200))
+    }
+    let four = show_clip(mut s, low, 4 * BAR, 64, .Sixteenth, long)
+    let pad = rows[2].id
+    // Two bars, cut short by a clip that starts in its second bar and covers the rest of it.
+    let _ = show_clip(mut s, pad, 0, 32, .Sixteenth, [(52, 0, BAR), (57, 0, BAR), (55, BAR, BAR), (60, BAR, BAR)])
+    let _ = show_clip(mut s, pad, BAR + 2 * beat, 16, .Sixteenth, [(50, 0, BAR), (57, 0, BAR)])
+    // Four bars, cut short by half a bar that starts in its second: the rest never comes back.
+    let _ = show_clip(mut s, pad, 4 * BAR, 64, .Sixteenth, [(52, 0, BAR), (55, BAR, BAR), (57, 2 * BAR, BAR), (60, 3 * BAR, BAR)])
+    let _ = show_clip(mut s, pad, 5 * BAR, 8, .Sixteenth, [(62, 0, 2 * beat)])
+    s.selected = .Some(four)
+    s.armed = .Some(low)
+}
+
+/// A phrase on the selected track as a hand plays it: early, late, and held as long as it was.
+priv fn show_played(mut s: State) {
+    let .Some((track, kind)) = armed_track(s) else { return }
+    let phrase: [(u64, u64, u64); 9] = [(0, 0, 410), (2, 505, 190), (4, 930, 260), (1, 1475, 150), (3, 1890, 520), (5, 2710, 170), (2, 3330, 300), (0, 3905, 700), (4, 5190, 240)]
+    let from: u64 = 100_000
+    for i in 0..phrase.len() {
+        let n = phrase[i]
+        let .Some(pitch) = key_pitch(kind, n.0, s.octave) else { continue }
+        let key = 0x20000u32 + i.to_u32()
+        s.capture.note_on(track, kind, pitch, 96, key, from + n.1, .None)
+        s.capture.note_off(key, from + n.1 + n.2)
+    }
+}
+
+/// `ROW@N`: a track by its row, and a place N sixteenths along the timeline.
+priv fn show_place(s: State, text: str) -> Option<(u64, u64)> {
+    let parts = std.text.split(text, "@")
+    if parts.len() != 2 { return .None }
+    let row = try { std.num.parse_u64(parts[0])? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
+    let at = try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
+    if row >= tracks(s.session.replica.project).len() { .None } else { .Some((row, at * STEP)) }
+}
+
+/// A pointer on a lane, as the lane's handler would send it.
+priv fn show_pointer(s: State, phase: LanePhase, text: str) -> Option<Msg> {
+    let .Some((row, tick)) = show_place(s, text) else { return .None }
+    let rows = tracks(s.session.replica.project)
+    // A held pointer still speaks for the lane it went down on.
+    let home: u64 = match s.clip_drag {
+        .Some(d) => (rows.find_index { r => r.id == d.before.track }) ?? row,
+        .None => row,
+    }
+    .Some(Msg.Lane { track: rows[home].id, phase, tick, rows: row.to_i32() - home.to_i32(), grip: STEP, slop: STEP / 2, beat: false })
 }
 
 priv fn show_number(text: str) -> u64 {
@@ -114,6 +201,15 @@ pub fn show_next(mut s: State) -> Option<Msg> {
     if step == "open" { return .Some(Msg.LedgerToggle) }
     if step == "ledger" { return .Some(Msg.PaneNext) }
     if step == "settings" { return .Some(Msg.SettingsOpen) }
+    if std.text.starts_with(step, "press=") { return show_pointer(s, .Down, step[6..step.len()]) }
+    if std.text.starts_with(step, "pull=") { return show_pointer(s, .Move, step[5..step.len()]) }
+    if std.text.starts_with(step, "drop=") { return show_pointer(s, .Up, step[5..step.len()]) }
+    if std.text.starts_with(step, "keep=") {
+        let bars = try { std.num.parse_u64(step[5..step.len()])? } catch { std.Malformed { .. } => 1, std.Overflow {} => 1 }
+        return .Some(Msg.Keep { bars })
+    }
+    if step == "lanes" { show_lanes(mut s) }
+    if step == "played" { show_played(mut s) }
     if std.text.starts_with(step, "steps=") { return .Some(Msg.Ed { act: .Steps { to: show_number(step[6..step.len()]) } }) }
     if std.text.starts_with(step, "page=") { return .Some(Msg.Ed { act: .Page { by: 1, cols: show_number(step[5..step.len()]) } }) }
     if std.text.starts_with(step, "size=") {

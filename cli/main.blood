@@ -16,45 +16,53 @@ priv fn pump_until(mut s: stem.client.Session, ms: u64, done: |stem.client.Sessi
     false
 }
 
+/// The live tracks, top to bottom.
+priv fn tracks(p: stem.model.Project) -> Vec<(u32, stem.model.Id)> {
+    let rows: Vec<(u32, stem.model.Id)> = []
+    for id in p.tracks.keys_view() {
+        if p.tracks.get_view(id) is .Some(t) { if !t.rec.deleted { rows.push((t.rec.order, id)) } }
+    }
+    rows.sort()
+    rows
+}
+
+/// The live clips of `track`, in the order they start.
+priv fn clips(p: stem.model.Project, track: stem.model.Id) -> Vec<(u64, stem.model.Id)> {
+    let out: Vec<(u64, stem.model.Id)> = []
+    for id in p.clips.keys_view() {
+        if p.clips.get_view(id) is .Some(c) { if !c.rec.deleted && c.rec.track == track { out.push((c.rec.start, id)) } }
+    }
+    out.sort()
+    out
+}
+
+/// `show`: the tempo, then each track from the top with its clips under it.
 priv fn show(s: stem.client.Session) needs { std.sys.Stdio } {
     let p = s.replica.project
     let live_notes: u64 = 0
     for n in p.notes.values_view() { if !n.rec.deleted { live_notes += 1 } }
     let out = "tempo ${p.tempo.rec / 1000} bpm, ${live_notes} notes\n"
-    for op in p.snapshot() {
-        if op.body is .Track { id, rec } {
-            if !rec.deleted { out.push("track ${id.client}.${id.seq} ${rec.name}\n") }
+    for row in tracks(p) {
+        let .Some(t) = p.tracks.get_view(row.1) else { continue }
+        out.push("track ${row.1.client}.${row.1.seq} ${t.rec.name}\n")
+        for clip in clips(p, row.1) {
+            let .Some(c) = p.clips.get_view(clip.1) else { continue }
+            let inside: u64 = 0
+            for n in p.clip_notes(clip.1) { if n.1.start < c.rec.len() { inside += 1 } }
+            let key = if t.rec.kind is .Drums { "" } else { stem.model.key_name(c.rec.scale, c.rec.root) }
+            out.push("${show_clip(stem.script.spot_name(c.rec.start), stem.script.shape_name(c.rec.count(), c.rec.size), key, inside)}\n")
         }
     }
     for peer in s.peers { out.push("here: ${peer.name}\n") }
     std.sys.Stdio.write_out(out) ?? ()
 }
 
-/// The earliest live clip on the `n`th live track, top to bottom.
-priv fn first_clip(p: stem.model.Project, n: u64) -> Option<stem.model.Id> {
-    let rows: Vec<(u32, stem.model.Id)> = []
-    for id in p.tracks.keys_view() {
-        if p.tracks.get_view(id) is .Some(t) { if !t.rec.deleted { rows.push((t.rec.order, id)) } }
-    }
-    rows.sort()
-    if n >= rows.len() { return .None }
-    let track = rows[n].1
-    let found: Option<(u64, stem.model.Id)> = .None
-    for id in p.clips.keys_view() {
-        if p.clips.get_view(id) is .Some(c) {
-            if !c.rec.deleted && c.rec.track == track {
-                let earlier = match found {
-                    .Some(f) => (c.rec.start, id) < f,
-                    .None => true,
-                }
-                if earlier { found = .Some((c.rec.start, id)) }
-            }
-        }
-    }
-    match found {
-        .Some(f) => .Some(f.1),
-        .None => .None,
-    }
+/// The `n`th live clip (from 0) on the `track`th live track (from 0), in the order they start.
+priv fn nth_clip(p: stem.model.Project, track: u64, n: u64) -> Option<stem.model.Id> {
+    let rows = tracks(p)
+    if track >= rows.len() { return .None }
+    let all = clips(p, rows[track].1)
+    if n >= all.len() { .None } else { .Some(all[n].1) }
 }
 
 /// `stem-cli IP[:PORT] COMMAND`. `ask`, `ledger`, `undo` and `redo` are in `ask.blood`.
@@ -106,22 +114,30 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clo
             return 2
         }
         s.edit(.Tempo { milli_bpm: bpm.to_u32() * 1000 })
-    } else if cmd == "note" && args.len() == 5 {
-        // Adds a sixteenth note to the first clip of the TRACKth track (from 0), at STEP of 16.
+    } else if cmd == "note" && (args.len() == 5 || args.len() == 6) {
+        // Adds a note one step long to a clip of the TRACKth track (from 0): the CLIPth in
+        // the order they start (from 0, the first if left out), at STEP of the clip's own
+        // steps (from 0).
         let nums: Vec<u64> = []
-        for i in 2..5 {
+        for i in 2..args.len() {
             nums.push(try { std.num.parse_u64(args[i])? } catch { std.Malformed { .. } => 999, std.Overflow {} => 999 })
         }
-        if nums[1] > 127 || nums[2] > 15 {
+        let nth = if nums.len() == 4 { nums[3] } else { 0 }
+        if nums[1] > 127 {
             usage()
             return 2
         }
-        let .Some(clip) = first_clip(s.replica.project, nums[0]) else {
-            std.sys.Stdio.eprintln("stem: no clip on track ${nums[0]}")
+        let .Some(clip) = nth_clip(s.replica.project, nums[0], nth) else {
+            std.sys.Stdio.eprintln(no_clip(nth, nums[0]))
+            return 1
+        }
+        let .Some(c) = s.replica.project.live_clip(clip) else { return 1 }
+        if nums[2] >= c.count() {
+            std.sys.Stdio.eprintln(no_step(c.count() - 1))
             return 1
         }
         let id = s.replica.fresh_id()
-        s.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch: nums[1].to_u8(), vel: 100, start: nums[2] * stem.model.PPQ / 4, len: stem.model.PPQ / 4 } })
+        s.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch: nums[1].to_u8(), vel: 100, start: nums[2] * c.step(), len: c.step() } })
     } else if cmd == "ask" && (args.len() == 3 || (args.len() == 4 && args[2] == "--local")) {
         let code = ask(mut s, args[args.len() - 1], args.len() == 4)
         if code != 0 { return code }

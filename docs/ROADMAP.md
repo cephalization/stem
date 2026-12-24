@@ -13,12 +13,45 @@ Add it under the milestone it blocks.
   as before. Checked by tests and by loading a real old server file in a private server;
   nobody has listened to chance, repeats or an overlap. `docs/SEQUENCER.md` ("Built on
   `s1-model`") has the calls, the rules chosen for what was open, and what is left.
-- S2. `s2-editor`: unclaimed. Steps and step size controls, off-grid notes, 12 notes and
-  scales, chance and repeats, the tools and their keys.
-- S3. `s3-timeline`: unclaimed. Free clip placement, snapping, overlap; Keep with the
-  player's timing.
-- S4. `s4-script`: unclaimed. The `song` API, prompt, CLI and ledger words for clips with
-  a start and steps.
+- S2. `s2-editor`: done on the branch, 2026-12-23, not merged. Steps and step size, a
+  column per step with pages past what fits, off-grid notes and Quantize, scales and all
+  12 notes with folded rows, chance and repeats on selected notes, the tools and their
+  keys, in tabs over the grid. `docs/SEQUENCER.md` ("Built on `s2-editor`") has the rules
+  as built. Checked by tests and `STEM_SHOW` screenshots only. Known after S2:
+  - Step size has no key; no shift-press or drag to select notes; a mixed selection
+    shows the first note's chance and repeats.
+  - The grid opens folded to its notes because `ui` cannot place a scroll.
+  - The face's Key readout is fixed text, and Keep makes clips in A minor pentatonic.
+  - At 900 by 700 the grid has four or five rows in view unless the tab's row is folded.
+- S3. `s3-timeline`: done on the branch, 2026-12-23, not merged. Lanes with clips as long
+  as their steps, anywhere; press to make, drag to move and resize, keys; Keep with the
+  player's timing. `docs/SEQUENCER.md` ("Built on `s3-timeline`") has the rules as built.
+  Checked by tests and `STEM_SHOW` screenshots only. Known after S3:
+  - The timeline's keys are ⌘ with the arrows because the editor has Option with them.
+    (Length is ⌥⌘←→ only: the editor's `[` `]` went when S2 merged main.)
+  - The song may be 64 bars in the app (paged, 16 a page); `stem.script.BARS` is still 16.
+  - Keep over a playing loop puts notes where they were heard, into the clips already
+    there if those bars are taken, not into a new clip at the next free place. Tony's to
+    confirm.
+  - No snap control and no beat snap by touch (Shift is the only way).
+  - Starter and demo songs are still one-bar clips.
+- S4. `s4-script`: done on the branch, 2026-12-23, not merged. The `song` API, the song as
+  text in the agent's prompt, the change lines and `stem-cli` speak of clips with a start,
+  steps, a step size and a key; notes take fractional steps, chance and repeats; the note
+  tools are `song` calls. `docs/SCRIPT.md` has the reference and "How a clip is addressed".
+  Checked by tests and by `stem-cli ask` against a private server with a stub model.
+  Known after S4:
+  - No model has written a script against this API: the reference, the song as text and
+    every error message are untried on one.
+  - `stem.agent.Ask` still says where the person is as a track and a bar. When the app
+    can open a clip that is not on a bar line, it should pass the beat too.
+  - A clip may start in bars 1 to 16 (`stem.script.BARS`, the app's `BARS`); if the
+    timeline grows, change them together.
+  - The change lines name a clip `Bass bar 2`, or `Bass bar 2 beat 3` off the bar line.
+    Since S3 the app's ledger words call `stem.script.clip_name`, so the two agree.
+  - A drum hit written with repeats and no length lasts one step; without repeats, half a
+    sixteenth, as the app's hits do. A hit the app made needs a length before repeats on
+    it can be heard apart.
 
 Known after S1, for whoever takes the next three:
 
@@ -27,6 +60,7 @@ Known after S1, for whoever takes the next three:
 - Until S2 the editor shows a clip that is not sixteen sixteenths on the sixteenth grid
   and ignores presses in it. Until S3 a clip shows only in the lane of the bar it starts
   in, however long it is, and a press on a lane it runs over makes a new clip that cuts it.
+  (S3 is built: see above.)
 - Nothing in the app runs the note tools yet, so nothing writes their ledger lines.
 - The rules chosen for what the spec left open (overlap, the dice, swing on triplets,
   quantize collisions, tools that cannot be done whole) are Tony's to confirm.
@@ -49,14 +83,11 @@ of 2026-12-23). Four branches run in parallel, then get joined.
   - A run sees the project as it was when it started. Edits other people make while the
     model is thinking are merged, not re-read: a script can add notes to a clip someone
     has just removed.
-  - A script may write any note from A1 to G4. The step editor has rows only for A minor
-    pentatonic, so the others play but cannot be seen or edited.
   - The change lines (`script/words.blood`) and every error message a script can get
     (`script/desk.blood`) are new user-facing text Tony has not read.
-  - `script/music.blood` repeats limits from `app/` (bars, tempo range, pitch range, editor
-    rows, default velocity). Only the drum table is checked by a test.
-  - Scripts see clips that start on a bar line and are one bar long, which is all the app
-    makes. Removing a clip or track leaves its notes in the project, as the app does.
+  - `script/music.blood` repeats limits from `app/` (bars, tempo range, pitch range,
+    default velocity). Only the drum table is checked by a test.
+  - Removing a clip or track leaves its notes in the project, as the app does.
   - The VM is upstream's code for Blood 0.0.19, vendored at one commit; it runs on 0.0.20
     unchanged, but a Blood bump can break it (`third_party/psychoscript/README.md`).
 - L4. `llm` package: provider settings (Claude, OpenAI, OpenAI subscription, OpenAI-compatible)

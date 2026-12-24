@@ -2,7 +2,8 @@ namespace stem
 
 pub const BAR: u64 = 4 * stem.model.PPQ
 pub const STEP: u64 = stem.model.PPQ / 4
-/// The most bars a timeline holds. It shows 8, 12 or all 16 of them: see `shown_bars`.
+/// The most bars the timeline shows at once. It shows 8, 12 or 16; a longer song (up to
+/// `SONG_BARS`) is shown a page at a time: see `shown_bars` and `page_from`.
 pub const BARS: u64 = 16
 
 @derive(Copy, Eq)
@@ -41,10 +42,10 @@ pub enum Msg {
     Follow { client: u32 },
     /// Makes this the track the keys play and capture keeps to.
     SelectTrack { id: stem.model.Id },
-    /// Selects the clip at this bar of the track, creating it if the bar is empty.
+    /// Selects the clip over the start of this bar of the track, or makes one there.
     Bar { track: stem.model.Id, bar: u64 },
     DeleteClip { id: stem.model.Id },
-    /// Copies the selected clip to the next empty bar of its track.
+    /// Copies the selected clip into the next free place after itself.
     Duplicate,
     /// Moves the selection to the neighbouring clip or track.
     Arrow { dir: Dir },
@@ -136,6 +137,17 @@ pub enum Msg {
     /// never in the settings file.
     SetKey { provider: stem.llm.Provider, secret: str },
     RemoveKey { provider: stem.llm.Provider },
+    // The timeline (`timeline_update.blood`).
+    /// A pointer on a track's lane: see `lane_pointer`.
+    Lane { track: stem.model.Id, phase: LanePhase, tick: u64, rows: i32, grip: u64, slop: u64, beat: bool },
+    /// Moves the selected clip a bar (a beat, with `beat`) left or right, or to the
+    /// nearest track of its kind above or below.
+    NudgeClip { dir: Dir, beat: bool },
+    /// Gives the selected clip this many more steps, or takes them away.
+    StretchClip { steps: i32 },
+    DeleteSelected,
+    /// Turns the timeline to the next page of bars, or the one before.
+    Page { next: bool },
     // s2-editor.
     /// Something asked of the step editor: its tabs, steps, key, tools and selected notes
     /// (`EdAct` in `editor_update.blood`).
@@ -248,6 +260,11 @@ pub struct State {
     /// A server has answered in this run, so what we hold is its project and worth saving
     /// as the local copy of it.
     priv synced: bool = false
+    // The timeline (`timeline_update.blood`).
+    /// A press on a lane that has not been let go.
+    pub clip_drag: Option<ClipDrag> = .None
+    /// Which page of bars the timeline shows, when the song is longer than one.
+    pub page: u64 = 0
     // s2-editor.
     /// What the step editor remembers about the open clip: its tab, page, fold and
     /// selected notes (`Ed` in `editor_update.blood`).
@@ -355,6 +372,7 @@ priv fn track_name(p: stem.model.Project, track: stem.model.Id) -> str {
 priv fn select(mut s: State, clip: Option<stem.model.Id>) {
     s.selected = clip
     if clip is .Some(id) {
+        reveal(mut s, id)
         if clip_place(s.session.replica.project, id) is .Some((track, _)) { s.armed = .Some(track) }
     }
 }
@@ -885,7 +903,7 @@ pub fn keys_node() -> ui.Id { ui.key("root") }
 /// the timeline or the editor gives them to the instrument, a press in the ledger to it.
 priv fn pane_of(msg: Msg) -> Option<Pane> {
     match msg {
-        Msg.SelectTrack { .. } | Msg.Bar { .. } | Msg.DeleteClip { .. } | Msg.Duplicate | Msg.ToggleStep { .. } | Msg.StepDrag { .. } | Msg.Knob { .. } | Msg.SetPatch { .. } | Msg.AddTrack { .. } | Msg.DeleteTrack { .. } | Msg.ToggleMute { .. } | Msg.ToggleSolo { .. } | Msg.Keep { .. } | Msg.NameDone => .Some(.Instrument),
+        Msg.Lane { .. } | Msg.NudgeClip { .. } | Msg.StretchClip { .. } | Msg.DeleteSelected | Msg.Page { .. } | Msg.SelectTrack { .. } | Msg.Bar { .. } | Msg.DeleteClip { .. } | Msg.Duplicate | Msg.ToggleStep { .. } | Msg.StepDrag { .. } | Msg.Knob { .. } | Msg.SetPatch { .. } | Msg.AddTrack { .. } | Msg.DeleteTrack { .. } | Msg.ToggleMute { .. } | Msg.ToggleSolo { .. } | Msg.Keep { .. } | Msg.NameDone => .Some(.Instrument),
         Msg.LedgerPress { .. } | Msg.LedgerUndo | Msg.LedgerBringBack => .Some(.Ledger),
         // s2-editor.
         Msg.Ed { .. } => .Some(.Instrument),
@@ -910,6 +928,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         if !(msg is Msg.Knob { .. }) { end_drag(mut s, player) }
         if !(msg is Msg.Swing { .. }) { end_swing(mut s, player) }
         if !(msg is Msg.StepDrag { .. }) { end_note_drag(mut s, false, player) }
+        if !(msg is Msg.Lane { .. }) { end_clip_drag(mut s) }
         record(mut s)
     }
     apply(mut s, move msg, mut cmds, player, tick, clock)
@@ -1191,6 +1210,18 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             if !secret.trim().is_empty() { s.agent.chores.push(.SetKey { provider, secret: secret.trim() }) }
         }
         Msg.RemoveKey { provider } => s.agent.chores.push(.RemoveKey { provider }),
+        // The timeline.
+        Msg.Lane { track, phase, tick, rows, grip, slop, beat } => lane_pointer(mut s, track, phase, tick, rows, grip, slop, beat, player),
+        Msg.NudgeClip { dir, beat } => nudge(mut s, dir, beat, player),
+        Msg.StretchClip { steps } => stretch(mut s, steps, player),
+        Msg.DeleteSelected => {
+            if s.selected is .Some(id) { delete_clip(mut s, id, player) }
+        }
+        Msg.Page { next } => {
+            let last = pages(s.session.replica.project) - 1
+            let at = std.num.min(s.page, last)
+            s.page = if next { std.num.min(at + 1, last) } else if at > 0 { at - 1 } else { 0 }
+        }
         // s2-editor.
         Msg.Ed { act } => ed_act(mut s, act, player),
     }

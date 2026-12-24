@@ -314,7 +314,7 @@ priv fn editor_body(s: State, mut v: ui.View<Msg>, w: f32) {
     let notes = editor_notes(s, clip)
     // The clip's row and its tabs; then what the lit tab shows: the track's strip, or a
     // row of controls for the clip.
-    ed_head(s, mut v, clip, w_clip_title(t.rec.name, c.start / BAR + 1), drums, w)
+    ed_head(s, mut v, clip, w_clip_title(t.rec.name, c.start), drums, w)
     if s.ed.open {
         if ed_tab(s, drums) is .Track { strip(s, mut v, w) } else { ed_bar(s, mut v, clip, c, drums, w) }
     }

@@ -153,14 +153,11 @@ pub fn editor_key(key: ui.KeyIn, mods: ui.Mods, cols: u64) -> Option<EdAct> {
     }
 }
 
-/// What a typed character asks of the editor: the brackets set the step count, comma and
-/// full stop walk the notes, minus and equals set chance, 1 to 4 set repeats.
+/// What a typed character asks of the editor: comma and full stop walk the notes, minus
+/// and equals set chance, 1 to 4 set repeats. (The step count is the timeline's ⌥⌘ with
+/// left and right: `timeline_key`.)
 pub fn editor_char(ch: u32, cols: u64) -> Option<EdAct> {
-    if ch == 91 { .Some(.StepsBy { by: -1 }) }
-    else if ch == 93 { .Some(.StepsBy { by: 1 }) }
-    else if ch == 123 { .Some(.StepsBy { by: -4 }) }
-    else if ch == 125 { .Some(.StepsBy { by: 4 }) }
-    else if ch == 44 { .Some(.PickNext { by: -1, cols }) }
+    if ch == 44 { .Some(.PickNext { by: -1, cols }) }
     else if ch == 46 { .Some(.PickNext { by: 1, cols }) }
     else if ch == 45 { .Some(.Chance { by: -1 }) }
     else if ch == 61 { .Some(.Chance { by: 1 }) }
