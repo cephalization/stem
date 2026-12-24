@@ -2,12 +2,12 @@ namespace stem
 
 // The timeline's drawing: the ruler, a lane for each track with its clips where they are
 // and as long as they are, and the capture strip under them. Its messages are handled in `timeline_update.blood`; the shared pieces (`label`,
-// `pill`, `lamp_toggle`, `ruler_col`) are in `view.blood`.
+// `pill`, `toggle`, `ruler_col`) are in `view.blood`.
 
 /// Capture is always listening: what it has heard on the selected track, and the buttons
 /// that keep the last bars of it. Keeping is the primary action here, and only when there
 /// is something to keep.
-priv fn capture_strip(s: State, mut v: ui.View<Msg>, w: f32) {
+priv fn capture_strip(s: State, mut v: ui.View<Msg>, z: Sizes, w: f32) {
     let p = s.session.replica.project
     let heard: u64 = match armed_track(s) {
         .Some((track, _)) => s.capture.count(track),
@@ -23,9 +23,9 @@ priv fn capture_strip(s: State, mut v: ui.View<Msg>, w: f32) {
                     .None => "",
                 }
                 // Beside the ledger there is room for the count and no more.
-                if w >= TOP_W { v.text("track", name, type_style(mut v, MUTED, TYPE, MONO)) }
+                if w >= CAPTURE_W { v.text("track", name, type_style(mut v, MUTED, TYPE, MONO)) }
                 v.text("heard", w_notes(heard), type_style(mut v, if heard > 0 { TEXT } else { MUTED }, TYPE, MONO))
-                if s.midi_sources > 0 && w >= TOP_W { v.text("midi", w_midi(s.midi_sources), type_style(mut v, MUTED, TYPE, MONO)) }
+                if s.midi_sources > 0 && w >= CAPTURE_W { v.text("midi", w_midi(s.midi_sources), type_style(mut v, MUTED, TYPE, MONO)) }
             }
             .None => v.text("track", W_NO_TRACK, type_style(mut v, MUTED, TYPE, MONO)),
         }
@@ -33,7 +33,7 @@ priv fn capture_strip(s: State, mut v: ui.View<Msg>, w: f32) {
     // What "Keep 1 bar" would keep: the sixteenths of that bar, lit where a note is.
     let got = capture_preview(s)
     // Not where there is too little room for it: the buttons matter more.
-    if heard > 0 && w >= TOP_W {
+    if heard > 0 && w >= CAPTURE_W {
         v.row("last", ui.Box { w: .Hug, gap: PIP_GAP, align: .Center }) { mut v =>
             for i in 0..16 {
                 v.rect(PIP_KEYS[i], ui.Box { w: .Fixed(PIP_W), h: .Fixed(if i % 4 == 0 { LAMP + PIP_W } else { LAMP }), style: fill_style(mut v, if got.steps[i] { PHOSPHOR } else { LINE }) })
@@ -42,15 +42,17 @@ priv fn capture_strip(s: State, mut v: ui.View<Msg>, w: f32) {
     }
     v.spacer("gap", .Fixed(SP4), .Fixed(HAIR))
     // The longer keeps are there to press once that many bars hold something.
-    pill(mut v, "keep1", w_keep(1), .None, if heard > 0 { Press.Primary } else { Press.Off }, Msg.Keep { bars: 1 })
-    pill(mut v, "keep2", w_keep(2), .None, if heard > 0 && got.bars >= 2 { Press.Plain } else { Press.Off }, Msg.Keep { bars: 2 })
-    pill(mut v, "keep4", w_keep(4), .None, if heard > 0 && got.bars >= 3 { Press.Plain } else { Press.Off }, Msg.Keep { bars: 4 })
+    let keep = strip_open(mut v, z, "keep")
+    pill(mut v, z, "keep1", w_keep(1), .None, if heard > 0 { Press.Primary } else { Press.Off }, .First, Msg.Keep { bars: 1 })
+    pill(mut v, z, "keep2", w_keep(2), .None, if heard > 0 && got.bars >= 2 { Press.Plain } else { Press.Off }, .Mid, Msg.Keep { bars: 2 })
+    pill(mut v, z, "keep4", w_keep(4), .None, if heard > 0 && got.bars >= 3 { Press.Plain } else { Press.Off }, .Last, Msg.Keep { bars: 4 })
+    v.end(move keep)
 }
 
 /// The head of a channel: the track's colour, its number, its name, Mute and Solo.
-priv fn track_head(s: State, mut v: ui.View<Msg>, t: TrackRow, number: u64, hue: u32, quiet: bool, touched: Touched) {
+priv fn track_head(s: State, mut v: ui.View<Msg>, z: Sizes, t: TrackRow, number: u64, hue: u32, quiet: bool, touched: Touched) {
     // The lane takes the last `LANE_LEAD` of the header's width: see `lane`.
-    v.row("head", ui.Box { w: .Fixed(HEAD_W - LANE_LEAD), align: .Center, style: fill_style(mut v, BG) }) { mut v =>
+    v.row("head", ui.Box { w: .Fixed(HEAD_W - LANE_LEAD), gap: z.gap, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 2.0 * z.gap, bottom: 0.0, specified: true }, style: fill_style(mut v, BG) }) { mut v =>
         // Pressing the name makes this the track the keys play; it shows as raised.
         let armed = s.armed is .Some(a) && a == t.id
         let ground = if armed { RAISED } else { BG }
@@ -60,7 +62,7 @@ priv fn track_head(s: State, mut v: ui.View<Msg>, t: TrackRow, number: u64, hue:
             pressed_bg: .Some(blend(RAISED, TEXT, PRESSED)),
             clip_children: true,
         })
-        v.row("pick", ui.Box { w: .Fill, h: .Fixed(TOUCH), gap: SP8, align: .Center, style: pick }) { mut v =>
+        v.row("pick", ui.Box { w: .Fill, h: .Fixed(z.lane), gap: SP8, align: .Center, style: pick }) { mut v =>
             v.on_click(Msg.SelectTrack { id: t.id })
             v.rect("swatch", ui.Box { w: .Fixed(STRIPE), h: .Fixed(SWATCH_H), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(hue, if quiet { DISABLED } else { 1.0 })) }) })
             v.text_box("n", "$number", .Fixed(SP16), .Hug, num_style(mut v, MUTED, TYPE_TINY, .Right))
@@ -73,13 +75,13 @@ priv fn track_head(s: State, mut v: ui.View<Msg>, t: TrackRow, number: u64, hue:
             for o in s.others {
                 if o.track is .Some(theirs) {
                     if theirs == t.id {
-                        v.col_at("on", o.client.to_u64(), ui.Box { w: .Fixed(RING + HAIR), h: .Fixed(TOUCH / 2.0), style: fill_style(mut v, person_hue(o.client)) }) { mut _v => }
+                        v.col_at("on", o.client.to_u64(), ui.Box { w: .Fixed(RING + HAIR), h: .Fixed(SWATCH_H), style: fill_style(mut v, person_hue(o.client)) }) { mut _v => }
                     }
                 }
             }
         }
-        lamp_toggle(mut v, "mute", W_MUTE, W_MUTE_NAME, t.mute, BAD, Msg.ToggleMute { id: t.id })
-        lamp_toggle(mut v, "solo", W_SOLO, W_SOLO_NAME, s.solo.contains(t.id), PHOSPHOR, Msg.ToggleSolo { id: t.id })
+        toggle(mut v, z, "mute", W_MUTE, W_MUTE_NAME, t.mute, BAD, Msg.ToggleMute { id: t.id })
+        toggle(mut v, z, "solo", W_SOLO, W_SOLO_NAME, s.solo.contains(t.id), TEXT, Msg.ToggleSolo { id: t.id })
     }
 }
 
@@ -266,7 +268,7 @@ priv fn lane_reply(e: ui.InputEvent, track: stem.model.Id, from: u64, pitch: f32
 /// no free positioning: each clip is a row of the lane's stack that starts with a spacer
 /// as wide as the clip is far along. One handler on the lane hears the pointer for all of
 /// it; `update` works out what was pressed from the tick.
-priv fn lane(s: State, mut v: ui.View<Msg>, t: TrackRow, g: Span, hue: u32, quiet: bool, touched: Touched, ends: Map<stem.model.Id, u64>) {
+priv fn lane(s: State, mut v: ui.View<Msg>, z: Sizes, t: TrackRow, g: Span, hue: u32, quiet: bool, touched: Touched, ends: Map<stem.model.Id, u64>) {
     let p = s.session.replica.project
     let to = g.from + g.bars * BAR
     // The track's clips as they are to be drawn: one being dragged is where it would land.
@@ -287,7 +289,7 @@ priv fn lane(s: State, mut v: ui.View<Msg>, t: TrackRow, g: Span, hue: u32, quie
     let track = t.id
     let from = g.from
     let pitch = g.pitch
-    v.stack("lane", ui.Box { h: .Fixed(TOUCH) }) { mut v =>
+    v.stack("lane", ui.Box { h: .Fixed(z.lane) }) { mut v =>
         v.row("ground", ui.Box { h: .Fill, gap: GAP }) { mut v =>
             // Room for a ring round a clip that starts at bar 1, on the header's ground.
             v.rect("lead", ui.Box { w: .Fixed(LANE_LEAD), h: .Fill, style: fill_style(mut v, BG) })
@@ -344,7 +346,7 @@ priv fn clip_keys(mut v: ui.View<Msg>) {
 
 /// The channels: a ruler of bar numbers, then one row a track, parted by hairlines. A clip
 /// is a flat block of its track's colour, as long as its steps, where it starts.
-priv fn timeline(s: State, mut v: ui.View<Msg>, w: f32) {
+priv fn timeline(s: State, mut v: ui.View<Msg>, z: Sizes, w: f32) {
     let p = s.session.replica.project
     let first = page_from(s)
     let bars = shown_bars(p)
@@ -363,8 +365,10 @@ priv fn timeline(s: State, mut v: ui.View<Msg>, w: f32) {
         if count > 1 {
             let page = first / BARS
             v.row("pages", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: HEAD_W + GAP, top: 0.0, right: 0.0, bottom: SP4, specified: true } }) { mut v =>
-                round(mut v, "back", MARK_TEXT, W_PAGE_BACK, W_PAGE_BACK_NAME, if page > 0 { Press.Plain } else { Press.Off }, Msg.Page { next: false })
-                round(mut v, "on", MARK_TEXT, W_PAGE_ON, W_PAGE_ON_NAME, if page + 1 < count { Press.Plain } else { Press.Off }, Msg.Page { next: true })
+                let turn = strip_open(mut v, z, "turn")
+                square(mut v, z, "back", MARK_TEXT, W_PAGE_BACK, W_PAGE_BACK_NAME, if page > 0 { Press.Plain } else { Press.Off }, .First, Msg.Page { next: false })
+                square(mut v, z, "on", MARK_TEXT, W_PAGE_ON, W_PAGE_ON_NAME, if page + 1 < count { Press.Plain } else { Press.Off }, .Last, Msg.Page { next: true })
+                v.end(move turn)
                 v.text("bars", w_bars(first + 1, first + bars), type_style(mut v, MUTED, TYPE, MONO))
             }
         }
@@ -383,7 +387,7 @@ priv fn timeline(s: State, mut v: ui.View<Msg>, w: f32) {
         }
         let rows = tracks(p)
         // With more tracks than fit in the upper part of the window, the tracks scroll.
-        let most = std.f32.max(TRACKS_MIN * (TOUCH + HAIR), v.height() * TRACKS_SHARE - TRACKS_LESS)
+        let most = std.f32.max(TRACKS_MIN * (z.lane + HAIR), v.height() * TRACKS_SHARE - TRACKS_LESS)
         // The rules between the channels and between the bars are the ground showing
         // through the gaps.
         v.scroll("tracks", ui.Box { gap: HAIR, max_h: most, pad: ui.Insets.xy(0.0, HAIR), style: rules }) { mut v =>
@@ -392,24 +396,24 @@ priv fn timeline(s: State, mut v: ui.View<Msg>, w: f32) {
                 let hue = track_hue(t.id)
                 let quiet = t.mute || solo_silences(s, t.id)
                 v.row_ix(i, ui.Box { align: .Center }) { mut v =>
-                    track_head(s, mut v, t, i + 1, hue, quiet, touched)
-                    lane(s, mut v, t, g, hue, quiet, touched, ends)
+                    track_head(s, mut v, z, t, i + 1, hue, quiet, touched)
+                    lane(s, mut v, z, t, g, hue, quiet, touched, ends)
                 }
             }
         }
         // In a narrow pane capture takes a row of its own under the add buttons.
         let one_row = w >= FOOT_W
         v.row("add", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: 0.0, top: SP8, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-            pill(mut v, "drums", W_ADD_DRUMS, .None, .Plain, Msg.AddTrack { kind: .Drums })
-            pill(mut v, "synth", W_ADD_SYNTH, .None, .Plain, Msg.AddTrack { kind: .Synth })
+            pill(mut v, z, "drums", W_ADD_DRUMS, .None, .Plain, .Alone, Msg.AddTrack { kind: .Drums })
+            pill(mut v, z, "synth", W_ADD_SYNTH, .None, .Plain, .Alone, Msg.AddTrack { kind: .Synth })
             if one_row {
                 v.space()
-                capture_strip(s, mut v, w)
+                capture_strip(s, mut v, z, w)
             }
         }
         if !one_row {
             v.row("add2", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: 0.0, top: SP8, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-                capture_strip(s, mut v, w)
+                capture_strip(s, mut v, z, w)
             }
         }
     }

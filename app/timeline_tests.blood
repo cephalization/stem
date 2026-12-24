@@ -530,11 +530,11 @@ test "in the real window a clip is drawn from its start to its end, and a ring n
             // The selected clip's ring stands clear of it, and of the clips either side.
             let .Some(ring) = w.rect_of(clip_node(1, trip).child("ring")) else { assert false; return }
             assert std.f32.abs(ring.x - (t.x - 2.0 * RING)) < 0.5 && std.f32.abs(ring.x + ring.w - (t.x + t.w + 2.0 * RING)) < 0.5
-            assert ring.x >= a.x + a.w && ring.x + ring.w <= h.x && ring.h <= TOUCH
+            assert ring.x >= a.x + a.w && ring.x + ring.w <= h.x && ring.h <= LANE
             // The first clip's ring has room before bar 1, inside the lane.
             let .Some(lane) = w.rect_of(lane_node(1)) else { assert false; return }
             let .Some(first) = w.rect_of(clip_node(1, riff).child("ring")) else { assert false; return }
-            assert first.x >= lane.x && lane.h == TOUCH
+            assert first.x >= lane.x && lane.h == LANE
         }
         // What the keys do to it is printed beside the bar numbers.
         let w = laid_out(s, WINDOW_W, WINDOW_H)
@@ -706,7 +706,7 @@ test "a playhead crosses its lane where it is, and a press under it still reache
         let .Some(bar2) = w.rect_of(lane_node(1).child("ground").index(1)) else { assert false; return }
         let .Some(line) = w.rect_of(lane_node(1).child("now").index(0).child("line")) else { assert false; return }
         // Half way through bar 2, in every track's lane.
-        assert line.w == RING && std.f32.abs(line.x - (bar2.x + bar2.w / 2.0)) < 2.0 && line.h == TOUCH
+        assert line.w == RING && std.f32.abs(line.x - (bar2.x + bar2.w / 2.0)) < 2.0 && line.h == LANE
         assert w.rect_of(lane_node(0).child("now").index(0).child("line")) is .Some(_)
         let x = ((line.x + 1.0) * 16.0).to_i32()
         let y = ((line.y + line.h / 2.0) * 16.0).to_i32()
@@ -737,8 +737,8 @@ test "a song longer than sixteen bars is shown a page at a time, and the page fo
         let far = put_clip(mut s, low, 15 * BAR + 2 * BEAT, 16, .Sixteenth)
         assert song_room(s.session.replica.project) == 20 && shown_bars(s.session.replica.project) == 16 && pages(s.session.replica.project) == 2
         let one = laid_out(s, WINDOW_W, WINDOW_H)
-        let .Some(back) = one.rect_of(main_node().child("timeline").child("pages").child("back")) else { assert false; return }
-        assert back.w == TOUCH && back.h == TOUCH
+        let .Some(back) = one.rect_of(main_node().child("timeline").child("pages").child("turn").child("back")) else { assert false; return }
+        assert back.w == CTRL - 2.0 * HAIR && back.h == back.w
         // On the first page it runs to the right edge; on the second it comes in from the left.
         let .Some(bar16) = one.rect_of(lane_node(1).child("ground").index(15)) else { assert false; return }
         let .Some(a) = one.rect_of(clip_node(1, far).child("ring").child("clip")) else { assert false; return }

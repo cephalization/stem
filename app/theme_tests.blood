@@ -1,0 +1,95 @@
+namespace stem
+
+// The palette's contrast rules, computed from the tokens (WCAG 2 relative luminance).
+// `docs/DESIGN.md`, Contrast, says what each rule is for. A token that breaks one fails here.
+
+priv fn channel(c: u32) -> f64 {
+    let v = c.to_f64() / 255.0
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+priv fn luminance(c: u32) -> f64 {
+    0.2126 * channel((c >> 16) & 0xff) + 0.7152 * channel((c >> 8) & 0xff) + 0.0722 * channel(c & 0xff)
+}
+
+/// The WCAG contrast ratio of two colours, 1 to 21.
+priv fn contrast(a: u32, b: u32) -> f64 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    (std.f64.max(la, lb) + 0.05) / (std.f64.min(la, lb) + 0.05)
+}
+
+/// `top` over `under` at `by` strength, mixed the way `blend` mixes: in sRGB, a channel at a time.
+priv fn mixed(under: u32, top: u32, by: f64) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let u = ((under >> shift) & 0xff).to_f64()
+        let t = ((top >> shift) & 0xff).to_f64()
+        out = out | (std.f64.round(u + (t - u) * by).to_u32() << shift)
+    }
+    out
+}
+
+test "contrast is computed the WCAG way" {
+    assert std.f64.abs(contrast(0x000000, 0xffffff) - 21.0) < 0.001
+    assert std.f64.abs(contrast(0x777777, 0xffffff) - 4.478) < 0.01
+    assert mixed(0x000000, 0xffffff, 0.5) == 0x808080
+}
+
+test "text is legible on every ground it is written on" {
+    let grounds: [u32; 4] = [BG, PANEL, RAISED, LCD]
+    let inks: [u32; 7] = [TEXT, MUTED, PHOSPHOR, PHOSPHOR_DIM, OK, BAD, AGENT]
+    for g in grounds {
+        for ink in inks { assert contrast(ink, g) >= 4.5 }
+        // Marks that recede are still seen.
+        assert contrast(FAINT, g) >= 3.0
+    }
+}
+
+test "dark ink is legible on every fill that carries it" {
+    assert contrast(BG, TEXT) >= 4.5 && contrast(BG, ACCENT) >= 4.5 && contrast(BG, BAD) >= 4.5
+    for hue in TRACK_HUES { assert contrast(BG, hue) >= 4.5 }
+}
+
+test "track and person colours are legible on the pane" {
+    for hue in TRACK_HUES { assert contrast(hue, PANEL) >= 4.5 }
+    for hue in PERSON_HUES { assert contrast(hue, PANEL) >= 4.5 && contrast(hue, BG) >= 4.5 }
+}
+
+test "an empty field is found by its outline" {
+    assert contrast(BOUND, BG) >= 3.0 && contrast(BOUND, PANEL) >= 3.0 && contrast(BOUND, LCD) >= 3.0
+}
+
+test "grey text keeps its rule on a selected line and under the pointer" {
+    // The selected line of the ledger, and that line under the pointer.
+    let picked = mixed(PANEL, PHOSPHOR, SELECTED.to_f64())
+    let over = mixed(picked, TEXT, HOVER.to_f64())
+    // A lane, a track's head or a row label under the pointer; a button under it.
+    let raised = mixed(RAISED, TEXT, HOVER.to_f64())
+    // The block opened under the selected line.
+    let opened = mixed(PANEL, PHOSPHOR, OPENED.to_f64())
+    for g in [picked, over, raised, opened] {
+        assert contrast(TEXT, g) >= 4.5 && contrast(MUTED, g) >= 4.5
+    }
+    for hue in PERSON_HUES { assert contrast(hue, over) >= 4.5 }
+    assert contrast(AGENT, over) >= 4.5 && contrast(FAINT, picked) >= 3.0 && contrast(FAINT, raised) >= 3.0
+}
+
+test "a disabled label is dim and still read" {
+    // A button that is off is drawn at `DISABLED` strength over its ground.
+    for g in [BG, PANEL] {
+        let fill = mixed(g, RAISED, DISABLED.to_f64())
+        let ink = mixed(g, TEXT, DISABLED.to_f64())
+        assert contrast(ink, fill) >= 3.0 && contrast(ink, fill) < contrast(MUTED, RAISED)
+    }
+}
+
+test "one place decides how large a control is: compact under a pointer, 44 points under a finger" {
+    let mac = sizes(false, WINDOW_W)
+    assert mac.ctrl == CTRL && mac.play == PLAY && mac.lane == LANE && mac.toggle == TOGGLE && mac.row == LIST_ROW
+    // The phone, whatever way up it is held, and a window as narrow as one.
+    for z in [sizes(true, WINDOW_W), sizes(true, 400.0), sizes(false, NARROW_W - 1.0)] {
+        assert z.ctrl == TOUCH && z.play == TOUCH && z.lane == TOUCH && z.toggle == TOUCH && z.row == TOUCH && z.head == TOUCH
+    }
+    assert sizes(false, NARROW_W).ctrl == CTRL
+}

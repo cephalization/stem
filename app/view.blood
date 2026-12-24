@@ -2,7 +2,7 @@ namespace stem
 
 priv const PIP_KEYS: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]
 
-/// What a round button shows.
+/// What a square button shows.
 priv const MARK_TEXT: u8 = 0
 priv const MARK_PLAY: u8 = 1
 priv const MARK_STOP: u8 = 2
@@ -35,35 +35,64 @@ priv fn cap(mut v: ui.View<Msg>, key: str, text: str) {
     }
 }
 
-/// The line under a control of the face: its name, and its key if it has one.
-priv fn legend(mut v: ui.View<Msg>, text: str, key: Option<str>, color: u32) {
-    v.row("legend", ui.Box { w: .Hug, h: .Fixed(LEGEND_H), gap: SP4, align: .Center }) { mut v =>
-        if !text.is_empty() { label(mut v, "t", text, color, TYPE_LEGEND) }
-        if key is .Some(k) { cap(mut v, "k", k) }
+/// A button: its label in small capitals, and its key if it has one. `Press.Off` looks
+/// inert and is. Seated, it is one of a strip opened with `strip_open`.
+priv fn pill(mut v: ui.View<Msg>, z: Sizes, key: str, text: str, hint: Option<str>, kind: Press, seat: Seat, move msg: Msg) {
+    let alone = seat is .Alone
+    let off = kind is .Off
+    let g = v.open_row(key, ui.Box {
+        w: .Hug, h: if alone { ui.Sizing.Fixed { pt: z.ctrl } } else { ui.Sizing.Fill }, min_w: if alone { z.ctrl } else { z.ctrl - 2.0 * HAIR }, gap: SP8, align: .Center, justify: .Center,
+        style: if alone { press_style(mut v, kind, z.pad) } else { seg_style(mut v, kind, z.pad, seat) },
+    })
+    if !off { v.on_click(move msg) }
+    if off && !alone {
+        v.row("in", ui.Box { w: .Hug, gap: SP8, align: .Center, style: seg_off_style(mut v) }) { mut v => pill_face(mut v, text, hint, kind) }
+    } else {
+        pill_face(mut v, text, hint, kind)
     }
-}
-
-/// A capsule button: its label in small capitals, and its key if it has one. `Press.Off`
-/// looks inert and is.
-priv fn pill(mut v: ui.View<Msg>, key: str, text: str, hint: Option<str>, kind: Press, move msg: Msg) {
-    let g = v.open_row(key, ui.Box { w: .Hug, h: .Fixed(TOUCH), gap: SP8, align: .Center, style: press_style(mut v, kind, SP12) })
-    if !(kind is .Off) { v.on_click(move msg) }
-    v.text("t", std.text.upper(text), press_text(mut v, kind))
-    if hint is .Some(k) { cap(mut v, "k", k) }
     v.end(move g)
 }
 
-/// A round button, `TOUCH` across, with a mark in the middle: a glyph, the play triangle,
-/// the stop square or a lamp.
-/// `name` is what a screen reader calls it, since its face carries no word.
-priv fn round(mut v: ui.View<Msg>, key: str, mark: u8, text: str, name: str, kind: Press, move msg: Msg) {
-    let g = v.open_stack(key, ui.Box { w: .Fixed(TOUCH), h: .Fixed(TOUCH), style: press_style(mut v, kind, 0.0) })
+priv fn pill_face(mut v: ui.View<Msg>, text: str, hint: Option<str>, kind: Press) {
+    v.text("t", std.text.upper(text), press_text(mut v, kind))
+    if hint is .Some(k) {
+        // On a button filled with ink the cap is written in the button's own dark ink.
+        if press_ink(kind) == BG {
+            v.row("k", ui.Box { w: .Hug, align: .Center, style: cap_on_style(mut v) }) { mut v =>
+                v.text("k", k, type_style(mut v, BG, TYPE_CAP, MONO))
+            }
+        } else {
+            cap(mut v, "k", k)
+        }
+    }
+}
+
+/// The frame of a strip: buttons that belong together, joined. What goes in it is seated
+/// (`seat_of`), and it is closed with `v.end`.
+priv fn strip_open(mut v: ui.View<Msg>, z: Sizes, key: str) -> ui.Group {
+    v.open_row(key, ui.Box { w: .Hug, h: .Fixed(z.ctrl), gap: HAIR, style: strip_style(mut v) })
+}
+
+/// The width of a strip of `n` buttons whose own widths add up to `inside`.
+priv fn strip_w(inside: f32, n: u64) -> f32 { inside + (n + 1).to_f32() * HAIR }
+
+/// A square button with a mark in the middle: a glyph, the play triangle, the stop square
+/// or a lamp. Play's is the large one. `name` is what a screen reader calls it, since its
+/// face carries no word.
+priv fn square(mut v: ui.View<Msg>, z: Sizes, key: str, mark: u8, text: str, name: str, kind: Press, seat: Seat, move msg: Msg) {
+    let alone = seat is .Alone
+    let side = if mark == MARK_PLAY || mark == MARK_STOP { z.play } else { z.ctrl }
+    let g = v.open_stack(key, ui.Box {
+        w: .Fixed(if alone { side } else { side - 2.0 * HAIR }), h: if alone { ui.Sizing.Fixed { pt: side } } else { ui.Sizing.Fill },
+        style: if alone { press_style(mut v, kind, 0.0) } else { seg_style(mut v, kind, 0.0, seat) },
+    })
     if !(kind is .Off) {
         v.on_click(move msg)
         v.describe(0u8, name)
     }
     let ink = press_ink(kind)
-    v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+    let dim = if kind is .Off && !alone { seg_off_style(mut v) } else { ui.StyleId.none() }
+    v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center, style: dim }) { mut v =>
         if mark == MARK_PLAY {
             let c = rgb(ink)
             // The triangle sits a little right of centre, where its weight is.
@@ -75,31 +104,20 @@ priv fn round(mut v: ui.View<Msg>, key: str, mark: u8, text: str, name: str, kin
         } else if mark == MARK_LAMP {
             v.rect("lamp", ui.Box { w: .Fixed(LAMP), h: .Fixed(LAMP), style: disc_style(mut v, if kind is .Lit { BG } else { FAINT }) })
         } else {
-            v.text("t", text, type_style(mut v, ink, TYPE_BIG, MONO))
+            v.text("t", text, type_style(mut v, ink, TYPE_MARK, MONO))
         }
     }
     v.end(move g)
 }
 
-/// Mute or Solo: a small round face in a `TOUCH` square, lit when it is on.
-priv fn lamp_toggle(mut v: ui.View<Msg>, key: str, text: str, name: str, on: bool, lit: u32, move msg: Msg) {
-    let g = v.open_stack(key, ui.Box { w: .Fixed(TOUCH), h: .Fixed(TOUCH), style: fill_style(mut v, BG) })
+/// Mute or Solo: a small square, filled when it is on. Under a finger the square that
+/// takes the press is larger than the one drawn.
+priv fn toggle(mut v: ui.View<Msg>, z: Sizes, key: str, text: str, name: str, on: bool, lit: u32, move msg: Msg) {
+    let g = v.open_row(key, ui.Box { w: .Fixed(z.toggle), h: .Fixed(z.toggle), align: .Center, justify: .Center, style: fill_style(mut v, BG) })
     v.on_click(move msg)
     v.describe(if on { ui.CHECKED } else { 0u8 }, name)
-    let fill = if on { lit } else { PANEL }
-    let face = v.style(ui.Style {
-        corners: .Circle,
-        bg: .Some(rgb(fill)),
-        hover_bg: .Some(blend(fill, TEXT, HOVER)),
-        pressed_bg: .Some(blend(fill, TEXT, PRESSED)),
-        inherit_hover: true,
-        border_w: HAIR,
-        border: .Some(rgb(if on { lit } else { LINE })),
-    })
-    v.row("c", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        v.row("face", ui.Box { w: .Fixed(ROUND_SMALL), h: .Fixed(ROUND_SMALL), align: .Center, justify: .Center, style: face }) { mut v =>
-            v.text("t", text, label_style(mut v, if on { BG } else { MUTED }, TYPE_LEGEND))
-        }
+    v.row("face", ui.Box { w: .Fixed(z.toggle_face), h: .Fixed(z.toggle_face), align: .Center, justify: .Center, style: toggle_style(mut v, on, lit) }) { mut v =>
+        v.text("t", text, label_style(mut v, if on { BG } else { MUTED }, TYPE_LEGEND))
     }
     v.end(move g)
 }
@@ -115,68 +133,54 @@ pub fn ring_on(s: State, clip: stem.model.Id) -> Option<u32> {
     .None
 }
 
-/// One number of the display, over its label.
+/// One number of the display, after its label. The two stand on one baseline.
 priv fn readout(mut v: ui.View<Msg>, key: str, value: str, name: str, w: f32, lit: bool) {
-    v.col(key, ui.Box { w: .Fixed(w), gap: SP4 }) { mut v =>
-        v.row("n", ui.Box { h: .Fixed(TOUCH), align: .Center }) { mut v =>
-            v.text_box("v", value, .Fill, .Hug, num_style(mut v, if lit { PHOSPHOR } else { PHOSPHOR_DIM }, TYPE_BIG, .Left))
-        }
-        v.row("l", ui.Box { h: .Fixed(LEGEND_H), align: .Center }) { mut v => label(mut v, "t", name, PHOSPHOR_DIM, TYPE_LEGEND) }
+    v.row(key, ui.Box { w: .Hug, gap: SP4, align: .Baseline }) { mut v =>
+        label(mut v, "l", name, PHOSPHOR_DIM, TYPE_LEGEND)
+        v.text_box("v", value, .Fixed(w), .Hug, num_style(mut v, if lit { PHOSPHOR } else { PHOSPHOR_DIM }, TYPE_BIG, .Left))
     }
 }
 
 /// The left of the face: transport (play, the click), the display (tempo, position, swing,
-/// key), tempo and swing, and history (undo, redo). Every control stands over its label and
-/// the key that works it; the controls share one centre line with the window's buttons.
-priv fn transport(s: State, mut v: ui.View<Msg>) {
+/// key), tempo and swing, and history (undo, redo), on one centre line with the window's
+/// own buttons.
+priv fn transport(s: State, mut v: ui.View<Msg>, z: Sizes) {
     let p = s.session.replica.project
-    v.col("c-play", ui.Box { w: .Fixed(PLAY_W), gap: SP4, align: .Center }) { mut v =>
-        // Play is the one accent-coloured thing on the face. It keeps its place as Stop.
-        round(mut v, "play", if s.playing { MARK_STOP } else { MARK_PLAY }, "", if s.playing { W_STOP } else { W_PLAY }, if s.playing { Press.Plain } else { Press.Go }, Msg.TogglePlay)
-        legend(mut v, if s.playing { W_STOP } else { W_PLAY }, .Some(W_KEY_PLAY), MUTED)
-    }
-    v.col("c-click", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
-        // The click is yours alone; it lights like solo when it is on.
-        round(mut v, "click", MARK_LAMP, "", W_CLICK, if s.metronome { Press.Lit } else { Press.Plain }, Msg.ToggleMetronome)
-        legend(mut v, W_CLICK, .None, MUTED)
-    }
+    // Play is the one accent-coloured thing on the face, and the one large button. It
+    // keeps its place as Stop.
+    square(mut v, z, "play", if s.playing { MARK_STOP } else { MARK_PLAY }, "", if s.playing { W_STOP } else { W_PLAY }, if s.playing { Press.Plain } else { Press.Go }, .Alone, Msg.TogglePlay)
+    // The click is yours alone; it lights like any toggle when it is on.
+    square(mut v, z, "click", MARK_LAMP, "", W_CLICK, if s.metronome { Press.Lit } else { Press.Plain }, .Alone, Msg.ToggleMetronome)
 
     // A spacer of no width has the row's own gap on each side of it: 16 between groups.
     v.spacer("g1", .Fixed(0.0), .Fixed(HAIR))
     let bar = s.tick / BAR + 1
     let beat = (s.tick % BAR) / stem.model.PPQ + 1
     let swing = swing_shown(s)
-    v.row("lcd", ui.Box { w: .Hug, gap: SP12, style: display_style(mut v) }) { mut v =>
+    v.row("lcd", ui.Box { w: .Hug, h: .Fixed(z.play), gap: SP12, align: .Center, style: display_style(mut v) }) { mut v =>
         readout(mut v, "bpm", "${p.tempo.rec / 1000}", W_READ_TEMPO, READ_3, true)
         readout(mut v, "pos", w_position(bar, beat), W_READ_BAR, READ_4, s.playing)
-        readout(mut v, "swing", "${swing / 10}", W_READ_SWING, READ_4, true)
+        readout(mut v, "swing", "${swing / 10}", W_READ_SWING, READ_3, true)
         // The key of the open clip, else of a clip made at the playhead: `key_here`.
         let (scale, root) = key_here(s)
         readout(mut v, "key", w_key(scale, root), W_READ_KEY, READ_KEY, true)
     }
 
     v.spacer("g2", .Fixed(0.0), .Fixed(HAIR))
-    v.col("c-tempo", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
-        v.row("tempo", ui.Box { w: .Hug, gap: SP4 }) { mut v =>
-            round(mut v, "slower", MARK_TEXT, W_SLOWER, W_SLOWER_NAME, .Plain, Msg.Tempo { up: false })
-            round(mut v, "faster", MARK_TEXT, W_FASTER, W_FASTER_NAME, .Plain, Msg.Tempo { up: true })
-        }
-        legend(mut v, W_TEMPO, .None, MUTED)
-    }
-    v.col("c-swing", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
-        swing_fader(s, mut v, swing)
-        legend(mut v, W_SWING, .None, MUTED)
-    }
-
+    let tempo = strip_open(mut v, z, "tempo")
+    square(mut v, z, "slower", MARK_TEXT, W_SLOWER, W_SLOWER_NAME, .Plain, .First, Msg.Tempo { up: false })
+    square(mut v, z, "faster", MARK_TEXT, W_FASTER, W_FASTER_NAME, .Plain, .Last, Msg.Tempo { up: true })
+    v.end(move tempo)
+    label(mut v, "tempo-l", W_TEMPO, MUTED, TYPE_LEGEND)
     v.spacer("g3", .Fixed(0.0), .Fixed(HAIR))
-    v.col("c-undo", ui.Box { w: .Fixed(UNDO_W), gap: SP4, align: .Center }) { mut v =>
-        round(mut v, "undo", MARK_TEXT, W_UNDO_MARK, W_UNDO, if s.history.done.len() > 0 { Press.Plain } else { Press.Off }, Msg.Undo)
-        legend(mut v, W_UNDO, .Some(W_KEY_UNDO), MUTED)
-    }
-    v.col("c-redo", ui.Box { w: .Fixed(REDO_W), gap: SP4, align: .Center }) { mut v =>
-        round(mut v, "redo", MARK_TEXT, W_REDO_MARK, W_REDO, if s.history.undone.len() > 0 { Press.Plain } else { Press.Off }, Msg.Redo)
-        legend(mut v, W_REDO, .Some(W_KEY_REDO), MUTED)
-    }
+    swing_fader(s, mut v, z, swing)
+    label(mut v, "swing-l", W_SWING, MUTED, TYPE_LEGEND)
+
+    v.spacer("g4", .Fixed(0.0), .Fixed(HAIR))
+    let history = strip_open(mut v, z, "history")
+    square(mut v, z, "undo", MARK_TEXT, W_UNDO_MARK, W_UNDO, if s.history.done.len() > 0 { Press.Plain } else { Press.Off }, .First, Msg.Undo)
+    square(mut v, z, "redo", MARK_TEXT, W_REDO_MARK, W_REDO, if s.history.undone.len() > 0 { Press.Plain } else { Press.Off }, .Last, Msg.Redo)
+    v.end(move history)
 }
 
 /// Where someone's transport is, if it is running.
@@ -192,82 +196,68 @@ priv fn follow_label(s: State, client: u32) -> str {
     if s.follow is .Some(who) && who == client { W_FOLLOWING } else { W_FOLLOW }
 }
 
-/// The width the people's lamps take on the face, gaps included.
+/// The width the people take on the face, gaps included.
 priv fn people_w(s: State, mut v: ui.View<Msg>) -> f32 {
     let name = ui.Font.sized(TYPE_LABEL, LABEL)
     let small = ui.Font.sized(TYPE_LEGEND, LABEL)
     let mono = ui.Font.sized(TYPE_TINY, MONO)
     let w: f32 = 0.0
     for peer in s.session.peers {
-        let lamp = 2.0 * SP12 + LAMP + SP8 + v.measure_text(std.text.upper(peer.name), name)
         let bar: f32 = match peer_bar(s, peer.client) {
             .Some(b) => SP8 + v.measure_text(w_peer_bar(b), mono),
             .None => 0.0,
         }
-        w += std.f32.max(lamp + bar, v.measure_text(std.text.upper(follow_label(s, peer.client)), small)) + SP8
+        w += 2.0 * SP8 + LAMP + SP8 + v.measure_text(std.text.upper(peer.name), name) + bar + SP8 + v.measure_text(std.text.upper(follow_label(s, peer.client)), small) + SP8
     }
     w
 }
 
 /// Who is here, and the server to connect to.
-priv fn people(s: State, mut v: ui.View<Msg>) {
+priv fn people(s: State, mut v: ui.View<Msg>, z: Sizes) {
     for peer in s.session.peers {
         let hue = person_hue(peer.client)
         let following = s.follow is .Some(who) && who == peer.client
-        v.col_at("c-peer", peer.client.to_u64(), ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
-            // A person is a round lamp in their colour beside their name. Pressing it
-            // follows them, and then it wears their colour as an outline.
-            v.row("peer", ui.Box { w: .Hug, h: .Fixed(TOUCH), gap: SP8, align: .Center, style: person_style(mut v, hue, following) }) { mut v =>
-                v.on_click(Msg.Follow { client: peer.client })
-                v.rect("lamp", ui.Box { w: .Fixed(LAMP), h: .Fixed(LAMP), style: disc_style(mut v, hue) })
-                label(mut v, "name", peer.name, TEXT, TYPE_LABEL)
-                if peer_bar(s, peer.client) is .Some(b) { v.text("bar", w_peer_bar(b), type_style(mut v, MUTED, TYPE_TINY, MONO)) }
-            }
-            legend(mut v, follow_label(s, peer.client), .None, if following { TEXT } else { MUTED })
+        // A person is a round lamp in their colour beside their name. Pressing it
+        // follows them, and then it wears their colour as an outline.
+        v.row_at("peer", peer.client.to_u64(), ui.Box { w: .Hug, h: .Fixed(z.ctrl), gap: SP8, align: .Center, style: person_style(mut v, hue, following) }) { mut v =>
+            v.on_click(Msg.Follow { client: peer.client })
+            v.rect("lamp", ui.Box { w: .Fixed(LAMP), h: .Fixed(LAMP), style: disc_style(mut v, hue) })
+            label(mut v, "name", peer.name, TEXT, TYPE_LABEL)
+            if peer_bar(s, peer.client) is .Some(b) { v.text("bar", w_peer_bar(b), type_style(mut v, MUTED, TYPE_TINY, MONO)) }
+            label(mut v, "follow", follow_label(s, peer.client), if following { TEXT } else { MUTED }, TYPE_LEGEND)
         }
     }
-    v.col("c-server", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
-        let field = v.scope_id().child("server")
-        v.field("server", W_SERVER_HINT, s.server, ui.FieldSpec { w: .Fixed(SERVER_W), h: .Fixed(TOUCH), style: field_style(mut v, field) }) { move t => Msg.ServerText { text: move t } }
-        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Connect)
-        legend(mut v, W_SERVER, .None, MUTED)
-    }
-    v.col("c-connect", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
-        pill(mut v, "connect", if s.session.is_online() { W_RECONNECT } else { W_CONNECT }, .None, .Plain, Msg.Connect)
-        legend(mut v, "", .Some(W_KEY_CONNECT), MUTED)
-    }
+    let field = v.scope_id().child("server")
+    v.field("server", W_SERVER_HINT, s.server, ui.FieldSpec { w: .Fixed(SERVER_W), h: .Fixed(z.ctrl), style: field_style(mut v, field, z.ctrl) }) { move t => Msg.ServerText { text: move t } }
+    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Connect)
+    pill(mut v, z, "connect", if s.session.is_online() { W_RECONNECT } else { W_CONNECT }, .None, .Plain, .Alone, Msg.Connect)
     // In a window that shows one pane at a time, the way to the ledger and back.
     if paged(v.width()) {
-        v.col("c-ledger", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
-            pill(mut v, "ledger", LEDGER_TITLE, .None, if s.pane is .Ledger && !s.settings_open { Press.Lit } else { Press.Plain }, Msg.PaneNext)
-            legend(mut v, "", .Some(W_KEY_TAB), MUTED)
-        }
+        pill(mut v, z, "ledger", LEDGER_TITLE, .Some(W_KEY_TAB), if s.pane is .Ledger && !s.settings_open { Press.Lit } else { Press.Plain }, .Alone, Msg.PaneNext)
     }
     // Settings is lit while its page is showing, and pressing it again goes back.
-    v.col("c-settings", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
-        pill(mut v, "settings", W_SETTINGS, .None, if s.settings_open { Press.Lit } else { Press.Plain }, if s.settings_open { Msg.SettingsClose } else { Msg.SettingsOpen })
-        legend(mut v, "", .Some(W_KEY_SETTINGS), MUTED)
-    }
+    pill(mut v, z, "settings", W_SETTINGS, .Some(W_KEY_SETTINGS), if s.settings_open { Press.Lit } else { Press.Plain }, .Alone, if s.settings_open { Msg.SettingsClose } else { Msg.SettingsOpen })
 }
 
 /// The face. One row in a window wide enough for it; in a narrower one the people and the
 /// connection take a row of their own, so no control is ever squeezed.
-priv fn top_bar(s: State, mut v: ui.View<Msg>) {
+priv fn top_bar(s: State, mut v: ui.View<Msg>, z: Sizes) {
     let one_row = v.width() >= TOP_W + people_w(s, mut v)
     let panel = fill_style(mut v, PANEL)
-    // The top row starts clear of the window's own buttons and ends at the right edge. Its
-    // controls are `TOUCH` tall under `SP4`, so they centre on the line of those buttons.
-    v.row("top", ui.Box { gap: SP8, pad: ui.Insets { left: TRAFFIC_W, top: SP4, right: EDGE, bottom: SP8, specified: true }, style: panel }) { mut v =>
-        transport(s, mut v)
+    // The top row starts clear of the window's own buttons and ends at the right edge. It
+    // is twice `TRAFFIC_Y` tall and centres what is in it, so the controls and those
+    // buttons share a centre line.
+    v.row("top", ui.Box { h: .Fixed(2.0 * TRAFFIC_Y), gap: SP8, align: .Center, pad: ui.Insets { left: TRAFFIC_W, top: 0.0, right: EDGE, bottom: 0.0, specified: true }, style: panel }) { mut v =>
+        transport(s, mut v, z)
         if one_row {
             v.space()
-            people(s, mut v)
+            people(s, mut v, z)
         }
     }
     if !one_row {
-        v.row("top2", ui.Box { gap: SP8, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: SP8, specified: true }, style: panel }) { mut v =>
+        v.row("top2", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: SP8, specified: true }, style: panel }) { mut v =>
             v.space()
-            people(s, mut v)
+            people(s, mut v, z)
         }
     }
     v.rect("top-rule", ui.Box { h: .Fixed(HAIR), style: fill_style(mut v, LINE) })
@@ -280,14 +270,14 @@ pub fn swing_at(ratio: f32) -> u32 {
 
 /// How far the off-beat sixteenths are pushed late, for the whole project. Press or drag.
 /// Its value is in the display.
-priv fn swing_fader(s: State, mut v: ui.View<Msg>, value: u32) {
-    v.stack("swing", ui.Box { w: .Fixed(SWING_W), h: .Fixed(TOUCH), style: fader_style(mut v) }) { mut v =>
+priv fn swing_fader(s: State, mut v: ui.View<Msg>, z: Sizes, value: u32) {
+    v.stack("swing", ui.Box { w: .Fixed(SWING_W), h: .Fixed(z.ctrl), style: fader_style(mut v) }) { mut v =>
         v.on_drag { ev =>
             let done = ev.kind is .End || ev.kind is .Cancel
             let to = if ev.kind is .Cancel { value } else { swing_at(ev.ratio_x()) }
             if to == value && !done { .None } else { .Some(Msg.Swing { value: to, done }) }
         }
-        fader_face(mut v, .None, "", value.to_f32() / stem.model.SWING_MAX.to_f32(), false, SWING_W)
+        fader_face(mut v, value.to_f32() / stem.model.SWING_MAX.to_f32(), false, SWING_W)
     }
 }
 
@@ -302,23 +292,16 @@ priv fn ruler_col(mut v: ui.View<Msg>, ix: u64, number: Option<str>, ink: u32, m
 }
 
 /// What a fader `w` wide shows: a groove with its level lit from the left (or from the
-/// centre) and a cap riding it, under its name and its value when it carries them.
-priv fn fader_face(mut v: ui.View<Msg>, name: Option<str>, value: str, ratio: f32, centre: bool, w: f32) {
+/// centre) and a cap riding it. Its name and its value stand beside it.
+priv fn fader_face(mut v: ui.View<Msg>, ratio: f32, centre: bool, w: f32) {
     let from: f32 = if centre { 0.5 } else { 0.0 }
     let lead = std.f32.min(from, ratio) * w
     let wide = std.f32.abs(ratio - from) * w
     let at = std.f32.clamp(ratio * w - THUMB_W / 2.0, 0.0, w - THUMB_W)
-    v.col("face", ui.Box { h: .Fill, justify: .Center, gap: SP4 }) { mut v =>
-        if name is .Some(n) {
-            v.row("text", ui.Box { align: .Center }) { mut v =>
-                label(mut v, "label", n, MUTED, TYPE_LEGEND)
-                v.space()
-                v.text("value", value, type_style(mut v, TEXT, TYPE_TINY, MONO))
-            }
-        }
+    v.col("face", ui.Box { h: .Fill, justify: .Center }) { mut v =>
         v.stack("slot", ui.Box { h: .Fixed(THUMB_H) }) { mut v =>
             v.row("groove", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                v.rect("g", ui.Box { h: .Fixed(GROOVE_H), style: fill_style(mut v, LINE) })
+                v.rect("g", ui.Box { h: .Fixed(GROOVE_H), style: groove_style(mut v) })
             }
             v.row("level", ui.Box { h: .Fill, align: .Center }) { mut v =>
                 v.spacer("lead", .Fixed(lead), .Fixed(HAIR))
@@ -385,26 +368,27 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let settings = s.settings_open
     // s2-editor: how many steps the editor shows at once, for the keys that turn its pages.
     let ed_cols = editor_cols(s, w)
+    let z = sizes(s.touch, v.width())
     v.col("root", ui.Box { h: .Fill, style: fill_style(mut v, BG) }) { mut v =>
-        top_bar(s, mut v)
+        top_bar(s, mut v, z)
         if settings {
-            settings_page(s, mut v)
+            settings_page(s, mut v, z)
         } else {
             // The ledger column goes first in this row, `side_w` wide; `main` takes the rest.
             // A narrow window shows the ledger or the instrument, never both.
             v.row("body", ui.Box { h: .Fill }) { mut v =>
                 if page && pane is .Ledger {
-                    ledger_column(s, mut v, w, false)
+                    ledger_column(s, mut v, z, w, false)
                 } else {
                     if !page {
-                        ledger_column(s, mut v, side - HAIR, pane is .Ledger && !s.keys_away)
+                        ledger_column(s, mut v, z, side - HAIR, pane is .Ledger && !s.keys_away)
                         v.rect("side-rule", ui.Box { w: .Fixed(HAIR), h: .Fill, style: fill_style(mut v, LINE) })
                     }
                     v.col("main", ui.Box { h: .Fill }) { mut v =>
                         // A lit rule along the top of whichever pane the keys work.
-                        v.rect("focus", ui.Box { h: .Fixed(RING), style: fill_style(mut v, if pane is .Instrument && !s.keys_away && !page { PHOSPHOR } else { BG }) })
-                        timeline(s, mut v, w)
-                        editor(s, mut v, w)
+                        v.rect("focus", ui.Box { h: .Fixed(RING), style: fill_style(mut v, if pane is .Instrument && !s.keys_away && !page { TEXT } else { BG }) })
+                        timeline(s, mut v, z, w)
+                        editor(s, mut v, z, w)
                     }
                 }
             }

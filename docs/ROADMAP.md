@@ -25,8 +25,8 @@ Add it under the milestone it blocks.
     notes · Bass bar 1`; the tab's row folded in a short window; the editor's words.
     Left after it:
     - Nothing printed says that Shift selects, nor the page keys, `,` `.` and esc.
-    - At 900 by 700 the grid has eight rows in view as it opens, but five or six once a
-      tab's row shows and four when the clip is also paged.
+    - At 900 by 700 the grid has fourteen rows in view as it opens (eight before
+      `d1-compact`), and fewer once a tab's row shows or the clip is also paged.
     - A selecting drag cannot scroll the grid; a note off the grid has no hover look.
     - `song.changeNotes` names what it set only for chance alone or repeats alone;
       velocity or length alone is still `Changed 2 notes`.
@@ -235,6 +235,24 @@ Known problems in Milestone L:
 - Builds from before `l5a-agent-run` cannot join a server built after it, or the other way
   round (wire protocol 2: `stem.wire.VERSION`). Rebuild every machine and restart the
   server together.
+
+**Design.**
+
+- D1. `d1-compact`: done on the branch, 2026-12-24, not merged. The compact controls Tony
+  chose (`docs/design/controls.html`, option 2) on the Mac, with the phone and a window
+  under `NARROW_W` kept at 44 points (`sizes` in `app/theme.blood`); and the palette with
+  its contrast rules held by `app/theme_tests.blood`. `docs/DESIGN.md` is rewritten to
+  match. Checked by tests and `STEM_SHOW` screenshots at 1240 by 896, 900 by 700 and 560
+  by 800; `scripts/ios build` links. Left after it:
+  - Hover and pressed looks of the strips, and the orange under Delete, were not seen live.
+  - The face has no legends, so space, ⌘Z, ⇧⌘Z and return are not printed: Tony to confirm.
+  - Anyone else here puts the face on two rows at 1240 points (`TOP_W` is 1220).
+  - Under about 900 points the face's first row runs off the edge. It did before; the
+    phone needs a face of its own (see Next, 2).
+  - A field's placeholder is drawn by `ui` in near-white ink; it should be `MUTED`.
+  - Not run in the iOS Simulator: on the phone the ledger's lines are now 44 points tall.
+  - A pentatonic clip's fifteen rows are about 31 points tall at the default size; the
+    holes stay 16 points (`ui` cannot size a circle to its row).
 
 ## Next
 

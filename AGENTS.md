@@ -328,6 +328,27 @@ Things that have already cost time here:
   lengths and grids; tests start from `add_starter`, two one-bar clips. `scripts/stub/`
   and the `STEM_OPEN` numbers in `scripts/preview` are written against the demo.
 
+- A control's height is never `TOUCH` or `CTRL` written out: `draw` makes one `Sizes`
+  (`sizes(s.touch, v.width())` in `app/theme.blood`) and hands it down as `z`; use `z.ctrl`,
+  `z.lane`, `z.row`. Nothing in Blood says the target is iOS (`std.os.Os` has no such
+  case), which is why the phone host sets `State.touch`.
+- Buttons that are choices of one thing are joined: `let g = strip_open(mut v, z, key)`,
+  then `pill` or `square` with a `Seat` (`seat_of(i, n)`), then `v.end(move g)`. A button
+  alone takes `.Alone`. A seated button is two hairlines shorter and narrower than one
+  alone, and its node is a child of the strip's: in the editor's rows the strip is named
+  `s` and the index of its first part (`ed_part_node`, and `ctl` in `app/editor_tests.blood`).
+- `ui.Style.radii` rounds chosen corners (the ends of a strip). A rounded box and a plain
+  one abut cleanly across a hairline of the frame's colour; do not put `opacity` on a
+  seated button, the frame shows through it (`seg_style` uses a solid darker ground).
+- `align: .Baseline` on a row stands a small label and a large number on one baseline
+  (`readout` in `app/view.blood`).
+- A colour token that changes must still pass `app/theme_tests.blood`, which computes the
+  WCAG ratios; update the table in `docs/DESIGN.md` from the same numbers.
+- The headless tests measure text with `ui.OutlineText`, the window with CoreText: a
+  width threshold (`TOP_W`, `STRIP_W`) has to hold in both. Measure in a screenshot too.
+- To see the build before a change beside the one after: `git archive COMMIT | tar -x -C
+  DIR`, copy `.blood` into it and `blood build stem.main -o build/stem-app` there.
+
 ## Rules of the codebase
 
 - The audio thread never allocates, locks for long, or runs script code. `engine` has a

@@ -3,7 +3,7 @@ namespace stem
 // The step editor's drawing: the lower pane. Top to bottom: the open clip's row (its
 // name, Duplicate, the tabs, Delete clip); what the lit tab shows; the beat ruler; the grid. Its messages are handled in
 // `editor_update.blood`; its controls are in `editor_bar.blood`; the shared pieces
-// (`label`, `cap`, `pill`, `round`) are in `view.blood`, and the selected track's strip
+// (`label`, `cap`, `pill`, `square`) are in `view.blood`, and the selected track's strip
 // above the grid is in `strip.blood`.
 
 /// The width of the editor's row labels: the track header's, so step 1 starts where bar 1
@@ -81,27 +81,32 @@ priv fn now_step(s: State, c: stem.model.ClipRec) -> Option<u64> {
 }
 
 /// The buttons that turn the pages of a clip with more steps than fit, and which steps show.
-priv fn page_turner(mut v: ui.View<Msg>, geo: Geo) {
-    round(mut v, "prev", MARK_TEXT, W_PREV, W_PAGE_PREV, if geo.first > 0 { Press.Plain } else { Press.Off }, Msg.Ed { act: .Page { by: -1, cols: geo.page } })
-    v.text_box("page", w_page(geo.first + 1, geo.first + geo.shown, geo.count), .Fill, .Hug, num_style(mut v, PHOSPHOR, TYPE_TINY, .Center))
-    round(mut v, "next", MARK_TEXT, W_NEXT, W_PAGE_NEXT, if geo.first + geo.shown < geo.count { Press.Plain } else { Press.Off }, Msg.Ed { act: .Page { by: 1, cols: geo.page } })
+priv fn page_turner(mut v: ui.View<Msg>, z: Sizes, geo: Geo) {
+    // One strip, as wide as there is room: the steps showing, between the two buttons.
+    v.row("turn", ui.Box { h: .Fixed(z.ctrl), gap: HAIR, style: strip_style(mut v) }) { mut v =>
+        square(mut v, z, "prev", MARK_TEXT, W_PREV, W_PAGE_PREV, if geo.first > 0 { Press.Plain } else { Press.Off }, .First, Msg.Ed { act: .Page { by: -1, cols: geo.page } })
+        v.row("page", ui.Box { h: .Fill, align: .Center, style: seg_value_style(mut v) }) { mut v =>
+            v.text_box("t", w_page(geo.first + 1, geo.first + geo.shown, geo.count), .Fill, .Hug, num_style(mut v, PHOSPHOR, TYPE_TINY, .Center))
+        }
+        square(mut v, z, "next", MARK_TEXT, W_NEXT, W_PAGE_NEXT, if geo.first + geo.shown < geo.count { Press.Plain } else { Press.Off }, .Last, Msg.Ed { act: .Page { by: 1, cols: geo.page } })
+    }
 }
 
 /// The beats over the step grid, numbered within their bar (a bar's first in ink), and
 /// the playhead's mark while it is in this clip. A press on a step selects its notes.
 /// The page buttons stand in its gutter when the clip has more steps than fit.
-priv fn step_ruler(s: State, mut v: ui.View<Msg>, c: stem.model.ClipRec, geo: Geo, w: f32) {
+priv fn step_ruler(s: State, mut v: ui.View<Msg>, z: Sizes, c: stem.model.ClipRec, geo: Geo, w: f32) {
     let now = now_step(s, c)
     let beat = beat_steps(c)
     let wide = w >= NARROW_W
     if geo.paged() && !wide {
-        v.row("pages", ui.Box { align: .Center, gap: SP8 }) { mut v => page_turner(mut v, geo) }
+        v.row("pages", ui.Box { align: .Center, gap: SP8 }) { mut v => page_turner(mut v, z, geo) }
     }
     let in_gutter = geo.paged() && wide
-    let h: f32 = if in_gutter { TOUCH } else { RULER_H }
+    let h: f32 = if in_gutter { z.ctrl } else { RULER_H }
     v.row("beats", ui.Box { h: .Fixed(h), gap: GAP }) { mut v =>
-        v.row("gutter", ui.Box { w: .Fixed(label_w(w)), h: .Fixed(h), align: .Center, gap: SP4 }) { mut v =>
-            if in_gutter { page_turner(mut v, geo) }
+        v.row("gutter", ui.Box { w: .Fixed(label_w(w)), h: .Fixed(h), align: .Center, pad: ui.Insets { left: INSET, top: 0.0, right: SP8, bottom: 0.0, specified: true } }) { mut v =>
+            if in_gutter { page_turner(mut v, z, geo) }
         }
         v.row("steps", ui.Box { h: .Fill }) { mut v =>
             for i in 0..geo.slots {
@@ -346,8 +351,8 @@ priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, c:
     let from = std.num.max(lo, geo.first)
     let upto = std.num.min(hi + 1, geo.first + geo.shown)
     let in_band = ix >= top && ix <= bottom && from < upto
-    // Rows share the height the editor has, between their shortest and `TOUCH`.
-    v.stack_ix(ix, ui.Box { h: .Fill, min_h: row_min(drums), max_h: TOUCH }) { mut v =>
+    // Rows share the height the editor has, between their shortest and `STEP_MAX`.
+    v.stack_ix(ix, ui.Box { h: .Fill, min_h: row_min(drums), max_h: STEP_MAX }) { mut v =>
         // Lowest, the tint of the cells a press that is selecting has crossed.
         if in_band {
             v.row("band", ui.Box { h: .Fill, pad: past }) { mut v =>
@@ -411,10 +416,10 @@ pub fn grid_key(s: State) -> str { if s.ed.turns == 0 { "grid" } else { "grid${s
 pub fn rows_node(s: State) -> ui.Id { main_node().child("editor-wrap").child("editor").child(grid_key(s)).child("rows") }
 
 /// What the pane holds above its footer.
-priv fn editor_body(s: State, mut v: ui.View<Msg>, w: f32) {
+priv fn editor_body(s: State, mut v: ui.View<Msg>, z: Sizes, w: f32) {
     let p = s.session.replica.project
     let .Some(clip) = s.selected else {
-        strip(s, mut v, w)
+        strip(s, mut v, z, w)
         v.col("empty", ui.Box { h: .Fill, pad: ui.Insets.xy(INSET, SP12) }) { mut v =>
             label(mut v, "hint", W_NO_CLIP, MUTED, TYPE_LABEL)
         }
@@ -431,12 +436,12 @@ priv fn editor_body(s: State, mut v: ui.View<Msg>, w: f32) {
     // The clip's row and its tabs; then what the lit tab shows: the track's strip, or a
     // row of controls for the clip.
     let showing = ed_shows(s, v.height())
-    ed_head(s, mut v, clip, w_clip_title(t.rec.name, c.start), drums, w, showing)
+    ed_head(s, mut v, z, clip, w_clip_title(t.rec.name, c.start), drums, w, showing)
     if showing {
-        if ed_tab(s, drums) is .Track { strip(s, mut v, w) } else { ed_bar(s, mut v, clip, c, drums, w) }
+        if ed_tab(s, drums) is .Track { strip(s, mut v, z, w) } else { ed_bar(s, mut v, z, clip, c, drums, w) }
     }
     v.col(grid_key(s), ui.Box { h: .Fill }) { mut v =>
-        step_ruler(s, mut v, c, geo, w)
+        step_ruler(s, mut v, z, c, geo, w)
         // The rows take the height that is left; when their shortest do not fit, they scroll.
         v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
             if drums {
@@ -449,7 +454,7 @@ priv fn editor_body(s: State, mut v: ui.View<Msg>, w: f32) {
                 let (rows, folded) = shown_rows(s, clip, c, notes)
                 // The rows folded away above: a press brings an octave of them back.
                 if folded > 0 {
-                    v.row("above", ui.Box { h: .Fill, min_h: STEP_MIN, max_h: TOUCH, align: .Center, pad: ui.Insets.xy(INSET, 0.0), style: v.style(ui.Style { bg: .Some(rgb(PANEL)), hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(blend(RAISED, TEXT, PRESSED)) }) }) { mut v =>
+                    v.row("above", ui.Box { h: .Fill, min_h: STEP_MIN, max_h: STEP_MAX, align: .Center, pad: ui.Insets.xy(INSET, 0.0), style: v.style(ui.Style { bg: .Some(rgb(PANEL)), hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(blend(RAISED, TEXT, PRESSED)) }) }) { mut v =>
                         v.on_click(Msg.Ed { act: .RowsUp })
                         label(mut v, "t", W_HIGHER, MUTED, TYPE_LEGEND)
                     }
@@ -489,10 +494,10 @@ pub fn editor_status(s: State) -> (str, bool) {
 /// The lower pane: the selected track's strip, the open clip's steps, and the footer. It
 /// runs the width it is given on `PANEL`, and what is in it keeps to the same left and
 /// right edges as the timeline above.
-priv fn editor(s: State, mut v: ui.View<Msg>, w: f32) {
+priv fn editor(s: State, mut v: ui.View<Msg>, z: Sizes, w: f32) {
     v.rect("rule", ui.Box { h: .Fixed(HAIR), style: fill_style(mut v, LINE) })
     v.col("editor-wrap", ui.Box { h: .Fill, gap: SP8, pad: ui.Insets { left: EDGE, top: SP8, right: EDGE, bottom: SP8, specified: true }, style: fill_style(mut v, PANEL) }) { mut v =>
-        v.col("editor", ui.Box { h: .Fill, gap: SP8 }) { mut v => editor_body(s, mut v, w) }
+        v.col("editor", ui.Box { h: .Fill, gap: SP8 }) { mut v => editor_body(s, mut v, z, w) }
         v.row("foot", ui.Box { gap: SP8, align: .Center }) { mut v =>
             footer(s, mut v)
             let (text, lit) = editor_status(s)

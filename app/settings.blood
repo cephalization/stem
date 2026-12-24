@@ -26,8 +26,8 @@ pub fn provider_status(s: State, p: stem.llm.Provider) -> str {
 }
 
 /// The label at the head of a row of settings.
-priv fn setting_label(mut v: ui.View<Msg>, text: str) {
-    v.row("label", ui.Box { w: .Fixed(SETTINGS_LABEL_W), h: .Fixed(TOUCH), align: .Center }) { mut v =>
+priv fn setting_label(mut v: ui.View<Msg>, h: f32, text: str) {
+    v.row("label", ui.Box { w: .Fixed(SETTINGS_LABEL_W), h: .Fixed(h), align: .Center }) { mut v =>
         if !text.is_empty() { label(mut v, "t", text, MUTED, TYPE_LEGEND) }
     }
 }
@@ -35,7 +35,7 @@ priv fn setting_label(mut v: ui.View<Msg>, text: str) {
 /// The models there are to use, the server's first when it offers one: a lamp that is lit
 /// on the one in use, the provider and its model, and where its key is. Pressing a
 /// provider chooses it; pressing the server's turns "use the server's model" on.
-priv fn provider_list(s: State, mut v: ui.View<Msg>) {
+priv fn provider_list(s: State, mut v: ui.View<Msg>, z: Sizes) {
     let choices = agent_choices(s)
     v.col("list", ui.Box { w: .Fill, gap: HAIR, pad: ui.Insets.xy(HAIR, HAIR), style: fill_style(mut v, LINE) }) { mut v =>
         for i in 0..choices.len() {
@@ -48,12 +48,12 @@ priv fn provider_list(s: State, mut v: ui.View<Msg>) {
                 .Server => "",
                 .Local { provider } => provider_status(s, provider),
             }
-            v.row_ix(i, ui.Box { h: .Fixed(TOUCH), gap: SP8, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: SP12, bottom: 0.0, specified: true }, style: line_style(mut v, BG, selected, false) }) { mut v =>
+            v.row_ix(i, ui.Box { h: .Fixed(z.row), gap: SP8, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: SP12, bottom: 0.0, specified: true }, style: line_style(mut v, BG, selected, false) }) { mut v =>
                 match c.source {
                     .Server => v.on_click(Msg.SetDefer { on: true }),
                     .Local { provider } => v.on_click(Msg.SetProvider { provider }),
                 }
-                v.rect("cur", ui.Box { w: .Fixed(STRIPE), h: .Fixed(TOUCH), style: fill_style(mut v, if selected { PHOSPHOR } else { BG }) })
+                v.rect("cur", ui.Box { w: .Fixed(STRIPE), h: .Fixed(z.row), style: fill_style(mut v, if selected { PHOSPHOR } else { BG }) })
                 v.rect("lamp", ui.Box { w: .Fixed(LAMP), h: .Fixed(LAMP), style: disc_style(mut v, if c.chosen { PHOSPHOR } else { FAINT }) })
                 v.text("name", c.label(), type_style(mut v, if c.ready { TEXT } else { MUTED }, TYPE, MONO))
                 v.space()
@@ -65,71 +65,72 @@ priv fn provider_list(s: State, mut v: ui.View<Msg>) {
 
 /// The agent's section: the provider and its model, the provider's key, and whether a
 /// connected server's model is used instead.
-priv fn agent_section(s: State, mut v: ui.View<Msg>) {
+priv fn agent_section(s: State, mut v: ui.View<Msg>, z: Sizes) {
     let p = s.agent.settings.provider
     let slot = provider_slot(p)
     v.col("agent", ui.Box { gap: SP8 }) { mut v =>
         label(mut v, "title", W_SET_AGENT, TEXT, TYPE_LABEL)
         v.row("provider", ui.Box { gap: SP8 }) { mut v =>
-            setting_label(mut v, W_SET_PROVIDER)
-            provider_list(s, mut v)
+            // Beside the first line of the list, a hairline down.
+            setting_label(mut v, z.row + 2.0 * HAIR, W_SET_PROVIDER)
+            provider_list(s, mut v, z)
         }
         v.row("model", ui.Box { gap: SP8, align: .Center }) { mut v =>
-            setting_label(mut v, W_SET_MODEL)
+            setting_label(mut v, z.ctrl, W_SET_MODEL)
             // One field a provider, so the caret and its history never carry between them.
             let key = "model-$slot"
             let field = v.scope_id().child(key)
-            v.field(key, W_SET_MODEL_HINT, setting_model(s, p), ui.FieldSpec { w: .Fill, h: .Fixed(TOUCH), style: field_style(mut v, field) }) { move t => Msg.SetModel { provider: p, model: move t } }
+            v.field(key, W_SET_MODEL_HINT, setting_model(s, p), ui.FieldSpec { w: .Fill, h: .Fixed(z.ctrl), style: field_style(mut v, field, z.ctrl) }) { move t => Msg.SetModel { provider: p, model: move t } }
             v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
         }
         if !(p is .OpenAiSubscription) {
             v.row("key", ui.Box { gap: SP8, align: .Center }) { mut v =>
-                setting_label(mut v, W_SET_KEY)
+                setting_label(mut v, z.ctrl, W_SET_KEY)
                 // What is typed here is never drawn: the field's ink is its ground. The
                 // count beside it says that something is there.
                 let key = "key-$slot"
                 let field = v.scope_id().child(key)
-                v.field(key, W_SET_KEY_HINT, s.key_draft, ui.FieldSpec { w: .Fill, h: .Fixed(TOUCH), style: if s.key_draft.is_empty() { field_style(mut v, field) } else { secret_style(mut v, field) } }) { move t => Msg.KeyText { text: move t } }
+                v.field(key, W_SET_KEY_HINT, s.key_draft, ui.FieldSpec { w: .Fill, h: .Fixed(z.ctrl), style: if s.key_draft.is_empty() { field_style(mut v, field, z.ctrl) } else { secret_style(mut v, field, z.ctrl) } }) { move t => Msg.KeyText { text: move t } }
                 v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.KeySave)
                 v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
                 let typed = std.text.char_count(s.key_draft.trim())
                 if typed > 0 { v.text("typed", w_key_typed(typed), type_style(mut v, MUTED, TYPE_TINY, MONO)) }
-                pill(mut v, "save-key", W_SET_KEY_SAVE, .None, if typed > 0 { Press.Primary } else { Press.Off }, Msg.KeySave)
+                pill(mut v, z, "save-key", W_SET_KEY_SAVE, .None, if typed > 0 { Press.Primary } else { Press.Off }, .Alone, Msg.KeySave)
                 // Only a key in the Keychain is ours to remove.
-                if agent_key_source(s, p) is .Store { pill(mut v, "remove-key", W_SET_KEY_REMOVE, .None, .Danger, Msg.RemoveKey { provider: p }) }
+                if agent_key_source(s, p) is .Store { pill(mut v, z, "remove-key", W_SET_KEY_REMOVE, .None, .Danger, .Alone, Msg.RemoveKey { provider: p }) }
             }
         }
         v.row("defer", ui.Box { gap: SP8, align: .Center }) { mut v =>
-            setting_label(mut v, "")
+            setting_label(mut v, z.ctrl, "")
             let on = s.agent.settings.defer_to_server
-            pill(mut v, "defer", W_SET_DEFER, .None, if on { Press.Lit } else { Press.Plain }, Msg.SetDefer { on: !on })
+            pill(mut v, z, "defer", W_SET_DEFER, .None, if on { Press.Lit } else { Press.Plain }, .Alone, Msg.SetDefer { on: !on })
         }
         if !s.agent.settings_error.is_empty() {
             v.row("trouble", ui.Box { gap: SP8, align: .Center }) { mut v =>
-                setting_label(mut v, "")
+                setting_label(mut v, z.ctrl, "")
                 v.text_box("t", s.agent.settings_error, .Fill, .Hug, type_style(mut v, BAD, TYPE, MONO))
             }
         }
         v.row("save", ui.Box { gap: SP8, align: .Center }) { mut v =>
-            setting_label(mut v, "")
-            pill(mut v, "save", W_SET_SAVE, .None, if s.agent.unsaved { Press.Primary } else { Press.Off }, Msg.SaveSettings)
+            setting_label(mut v, z.ctrl, "")
+            pill(mut v, z, "save", W_SET_SAVE, .None, if s.agent.unsaved { Press.Primary } else { Press.Off }, .Alone, Msg.SaveSettings)
         }
     }
 }
 
 /// The settings page: its name and the way back, then its sections. It scrolls when the
 /// window is short.
-pub fn settings_page(s: State, mut v: ui.View<Msg>) {
+pub fn settings_page(s: State, mut v: ui.View<Msg>, z: Sizes) {
     let wide = std.f32.min(SETTINGS_W, v.width() - 2.0 * EDGE)
     v.scroll("settings", ui.Box { h: .Fill, style: fill_style(mut v, PANEL) }) { mut v =>
         v.col("page", ui.Box { w: .Fixed(wide + 2.0 * EDGE), gap: SP16, pad: ui.Insets.xy(EDGE, SP12) }) { mut v =>
-            v.row("head", ui.Box { h: .Fixed(TOUCH), gap: SP8, align: .Center }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed(z.ctrl), gap: SP8, align: .Center }) { mut v =>
                 label(mut v, "t", W_SETTINGS, TEXT, TYPE_LABEL)
                 v.space()
-                pill(mut v, "done", W_SET_DONE, .Some(W_KEY_ESC), .Plain, Msg.SettingsClose)
+                pill(mut v, z, "done", W_SET_DONE, .Some(W_KEY_ESC), .Plain, .Alone, Msg.SettingsClose)
             }
             v.rect("rule", ui.Box { h: .Fixed(HAIR), style: fill_style(mut v, LINE) })
-            agent_section(s, mut v)
+            agent_section(s, mut v, z)
         }
     }
 }
