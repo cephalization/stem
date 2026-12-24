@@ -1,0 +1,327 @@
+namespace stem.llm
+
+/// Who answers. Only `Claude` can be called so far; the others are kept in the settings so
+/// a settings page can show and store them, and fail with `Error.NotAvailable` when used.
+@derive(Copy, Eq)
+pub enum Provider {
+    /// The Anthropic API, with an API key.
+    Claude,
+    /// The OpenAI API, with an API key.
+    OpenAi,
+    /// A ChatGPT account signed in through the browser, as coding tools do. No key.
+    OpenAiSubscription,
+    /// Any server that speaks the OpenAI API: an address, a key and a model.
+    OpenAiCompatible,
+}
+
+/// How hard the model thinks before it answers. Lower is faster. `Default` leaves the
+/// choice to the model, for models that reject the field.
+@derive(Copy, Eq)
+pub enum Effort { Default, Low, Medium, High }
+
+/// One provider's own settings. `base_url` is empty for the provider's usual address.
+/// There is no key here: keys live in the environment or a `KeyStore`, never in this file.
+@derive(Eq)
+pub struct Endpoint {
+    pub model: str = ""
+    pub base_url: str = ""
+}
+
+/// The model asked when nobody has chosen one: the middle of the current three, picked
+/// for short code written quickly. Not yet timed against the others (`docs/ROADMAP.md`).
+pub const CLAUDE_MODEL: str = "claude-sonnet-5-6"
+pub const CLAUDE_URL: str = "https://api.anthropic.com"
+/// Environment variables, for development: a key for Claude, a key and an address for
+/// OpenAI and OpenAI-compatible servers, and a model that replaces the chosen provider's.
+pub const CLAUDE_KEY_ENV: str = "ANTHROPIC_API_KEY"
+pub const OPENAI_KEY_ENV: str = "OPENAI_API_KEY"
+pub const OPENAI_URL_ENV: str = "OPENAI_BASE_URL"
+pub const MODEL_ENV: str = "STEM_MODEL"
+pub const SETTINGS_FILE: str = "settings.json"
+
+/// Everything a person can configure about the model. Every provider keeps its own
+/// entry, so switching provider and back loses nothing.
+@derive(Eq)
+pub struct Settings {
+    pub provider: Provider = .Claude
+    pub claude: Endpoint = Endpoint { model: CLAUDE_MODEL }
+    pub openai: Endpoint = Endpoint {}
+    pub openai_subscription: Endpoint = Endpoint {}
+    pub openai_compatible: Endpoint = Endpoint {}
+    /// The most tokens one reply may use, thinking included. A script is a few hundred;
+    /// the limit only stops a runaway reply, it does not slow a short one.
+    pub max_tokens: u32 = 4096
+    pub effort: Effort = .Low
+    /// How long to wait for the whole reply.
+    pub timeout_ms: u64 = 60_000
+    /// Ask the server to keep the system prompt ready between calls (prompt caching).
+    pub cache_system: bool = true
+    /// Let the server hand a request a model declines to another model in the same call.
+    pub refusal_fallback: bool = true
+    /// When connected to a stem server that offers a model, let it make the call with its
+    /// own key instead of calling from this machine.
+    pub defer_to_server: bool = true
+}
+
+pub fn Settings.new() -> Settings { Settings {} }
+
+/// The entry of the chosen provider.
+pub fn Settings.endpoint(s: Settings) -> Endpoint {
+    match s.provider {
+        .Claude => s.claude.clone(),
+        .OpenAi => s.openai.clone(),
+        .OpenAiSubscription => s.openai_subscription.clone(),
+        .OpenAiCompatible => s.openai_compatible.clone(),
+    }
+}
+
+/// The settings with the environment's development overrides applied: `STEM_MODEL` for
+/// the chosen provider's model, `OPENAI_BASE_URL` for the OpenAI-compatible address. Use
+/// the result for calls and keep the original for saving, so an override is never saved.
+pub fn Settings.with_env(move s: Settings) -> Settings needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty(OPENAI_URL_ENV) is .Some(url) { s.openai_compatible.base_url = url.trim() }
+    if std.sys.Env.var_non_empty(MODEL_ENV) is .Some(m) {
+        let model = m.trim()
+        match s.provider {
+            .Claude => { s.claude.model = model }
+            .OpenAi => { s.openai.model = model }
+            .OpenAiSubscription => { s.openai_subscription.model = model }
+            .OpenAiCompatible => { s.openai_compatible.model = model }
+        }
+    }
+    s
+}
+
+/// Where secrets a person enters are kept: API keys and sign-in tokens, one per name.
+/// The app provides the system's store (`stem.keychain.Store` on a Mac); a server or a
+/// tool that only reads the environment provides `KeyStore.None`. A store never fails a
+/// read: a secret it cannot give is a secret that is not there.
+pub shareable service KeyStore {
+    fn get(name: str) -> Option<str>
+    fn set(name: str, secret: str) fails { Error }
+    fn remove(name: str) fails { Error }
+}
+
+/// A store that holds nothing and keeps nothing.
+pub layer KeyStore.None: KeyStore {
+    fn get(name: str) -> Option<str> {
+        let _ = name
+        .None
+    }
+    fn set(name: str, secret: str) fails { Error } {
+        let _ = name
+        let _ = secret
+        fail Error.KeyNotSaved
+    }
+    fn remove(name: str) fails { Error } { let _ = name }
+}
+
+/// A store with fixed contents, for tests. It cannot be written.
+pub layer KeyStore.Fixed(move items: Vec<(str, str)>): KeyStore {
+    fn get(name: str) -> Option<str> {
+        for it in items { if it.0 == name { return .Some(it.1.clone()) } }
+        .None
+    }
+    fn set(name: str, secret: str) fails { Error } {
+        let _ = name
+        let _ = secret
+        fail Error.KeyNotSaved
+    }
+    fn remove(name: str) fails { Error } {
+        let _ = name
+        fail Error.KeyNotSaved
+    }
+}
+
+/// The name a provider's secret is stored under.
+pub fn Provider.key_name(p: Provider) -> str { provider_name(p) }
+
+/// The environment variable that can hold a provider's key, if any.
+priv fn key_env(p: Provider) -> Option<str> {
+    match p {
+        .Claude => .Some(CLAUDE_KEY_ENV),
+        .OpenAi | .OpenAiCompatible => .Some(OPENAI_KEY_ENV),
+        .OpenAiSubscription => .None,
+    }
+}
+
+/// Where a key was found.
+@derive(Copy, Eq)
+pub enum KeySource { Environment, Store, Nowhere }
+
+/// An API key or token and where it came from. It cannot be printed, compared or built
+/// outside this package, and nothing here writes it anywhere but a request header.
+pub struct Key {
+    priv secret: str = ""
+    pub source: KeySource = .Nowhere
+}
+
+pub fn Key.none() -> Key { Key {} }
+pub fn Key.is_set(k: Key) -> bool { !k.secret.is_empty() }
+
+/// A provider's key: the environment first, then the store.
+pub fn find_key_for(p: Provider) -> Key needs { std.sys.Env, KeyStore } {
+    if key_env(p) is .Some(name) {
+        if std.sys.Env.var_non_empty(name) is .Some(k) {
+            if !k.trim().is_empty() { return Key { secret: k.trim(), source: .Environment } }
+        }
+    }
+    let saved = (KeyStore.get(p.key_name()) ?? "").trim()
+    if saved.is_empty() { Key {} } else { Key { secret: saved, source: .Store } }
+}
+
+/// The key for the chosen provider.
+pub fn find_key(s: Settings) -> Key needs { std.sys.Env, KeyStore } { find_key_for(s.provider) }
+
+/// Keeps a key a person entered in the store. Nothing else is ever written with it.
+pub fn save_key(p: Provider, secret: str) needs { KeyStore } fails { Error } {
+    KeyStore.set(p.key_name(), secret.trim())?
+}
+
+/// Removes a provider's key from the store.
+pub fn forget_key(p: Provider) needs { KeyStore } fails { Error } {
+    KeyStore.remove(p.key_name())?
+}
+
+priv fn provider_name(p: Provider) -> str {
+    match p {
+        .Claude => "claude",
+        .OpenAi => "openai",
+        .OpenAiSubscription => "openai_subscription",
+        .OpenAiCompatible => "openai_compatible",
+    }
+}
+
+priv fn provider_from(name: str) -> Provider {
+    for p in [Provider.Claude, Provider.OpenAi, Provider.OpenAiSubscription, Provider.OpenAiCompatible] {
+        if provider_name(p) == name { return p }
+    }
+    .Claude
+}
+
+pub fn Effort.name(e: Effort) -> str {
+    match e {
+        .Default => "default",
+        .Low => "low",
+        .Medium => "medium",
+        .High => "high",
+    }
+}
+
+priv fn effort_from(name: str) -> Effort {
+    for e in [Effort.Default, Effort.Low, Effort.Medium, Effort.High] {
+        if e.name() == name { return e }
+    }
+    .Low
+}
+
+priv fn put_endpoint(mut w: std.json.Writer, name: str, e: Endpoint, with_url: bool) {
+    w.key(name)
+    w.begin_object()
+    w.key("model")
+    w.str(e.model)
+    if with_url {
+        w.key("base_url")
+        w.str(e.base_url)
+    }
+    w.end_object()
+}
+
+/// The settings file's text. It holds no key.
+pub fn Settings.encode(s: Settings) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("provider")
+    w.str(provider_name(s.provider))
+    w.key("defer_to_server")
+    w.bool(s.defer_to_server)
+    put_endpoint(mut w, "claude", s.claude, true)
+    put_endpoint(mut w, "openai", s.openai, false)
+    put_endpoint(mut w, "openai_subscription", s.openai_subscription, false)
+    put_endpoint(mut w, "openai_compatible", s.openai_compatible, true)
+    w.key("max_tokens")
+    w.u64(s.max_tokens.to_u64())
+    w.key("effort")
+    w.str(s.effort.name())
+    w.key("timeout_ms")
+    w.u64(s.timeout_ms)
+    w.key("cache_system")
+    w.bool(s.cache_system)
+    w.key("refusal_fallback")
+    w.bool(s.refusal_fallback)
+    w.end_object()
+    let flat = w.finish()
+    let pretty = std.json.format_pretty(flat) ?? flat
+    pretty.push("\n")
+    pretty
+}
+
+priv fn get_endpoint(root: std.json.Cursor, name: str, base: Endpoint) -> Endpoint fails { std.json.Bad } {
+    let .Some(c) = root.opt_field(name)? else { return base.clone() }
+    Endpoint { model: c.str_or("model", base.model)?, base_url: c.str_or("base_url", "")? }
+}
+
+/// Reads a settings file's text. A field that is missing keeps its default, so a file
+/// written by an older build still loads; a name it does not know falls back the same way.
+pub fn Settings.decode(text: str) -> Settings fails { Error } {
+    let base = Settings {}
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(text))
+        let max = std.num.min(std.num.max(c.u64_or("max_tokens", base.max_tokens.to_u64())?, 1u64), 128_000u64)
+        Settings {
+            provider: provider_from(c.str_or("provider", "claude")?),
+            claude: get_endpoint(c, "claude", base.claude)?,
+            openai: get_endpoint(c, "openai", base.openai)?,
+            openai_subscription: get_endpoint(c, "openai_subscription", base.openai_subscription)?,
+            openai_compatible: get_endpoint(c, "openai_compatible", base.openai_compatible)?,
+            max_tokens: max.to_u32(),
+            effort: effort_from(c.str_or("effort", base.effort.name())?),
+            timeout_ms: c.u64_or("timeout_ms", base.timeout_ms)?,
+            cache_system: c.bool_or("cache_system", base.cache_system)?,
+            refusal_fallback: c.bool_or("refusal_fallback", base.refusal_fallback)?,
+            defer_to_server: c.bool_or("defer_to_server", base.defer_to_server)?,
+        }
+    } catch {
+        std.json.Bad { .. } => fail Error.SettingsUnreadable,
+    }
+}
+
+priv fn settings_path(dir: str) -> str {
+    if dir.ends_with("/") { "${dir}${SETTINGS_FILE}" } else { "${dir}/${SETTINGS_FILE}" }
+}
+
+/// The settings saved in `dir`, or the defaults when nothing has been saved there.
+pub fn load(dir: str) -> Settings needs { std.sys.Fs } fails { Error } {
+    let path = settings_path(dir)
+    let text = try {
+        if !std.sys.Fs.exists(path)? { return Settings {} }
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail Error.SettingsUnreadable,
+    }
+    Settings.decode(text)?
+}
+
+/// Writes a file only its owner can read or write, from the moment it exists.
+priv fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.AtomicFile.create(path, 0o600u32)?
+    let wrote = try f.write_all(bytes)
+    match wrote {
+        .Ok(_) => std.sys.AtomicFile.commit(move f)?,
+        .Err(e) => {
+            std.sys.AtomicFile.abort(move f)
+            fail e
+        }
+    }
+}
+
+/// Saves the settings in `dir`, making the folder if it is missing. Only its owner can
+/// read or write the file.
+pub fn save(dir: str, s: Settings) needs { std.sys.Fs } fails { Error } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        write_private(settings_path(dir), std.bytes.of_str(s.encode()))?
+    } catch {
+        std.sys.IoError { .. } => fail Error.SettingsNotSaved,
+    }
+}

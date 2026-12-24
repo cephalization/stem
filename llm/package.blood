@@ -1,0 +1,7 @@
+/// `stem.llm`: model provider settings and the Claude client the shared agent calls.
+Package {
+    name: "stem.llm"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

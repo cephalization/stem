@@ -1,0 +1,15 @@
+/// `stem.keychain`: secrets in the macOS Keychain. A C shim calls Security.framework's
+/// `SecItem` functions, which iOS has too. `Store` is the `stem.llm.KeyStore` an app provides.
+Package {
+    name: "stem.keychain"
+    ffi: Ffi {
+        symbols: ["stem_keychain_*"]
+        macos: Link {
+            c_sources: ["keychain.c"]
+            frameworks: ["Security", "CoreFoundation"]
+        }
+    }
+    deps: [
+        Dep { name: "stem.llm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env] }
+    ]
+}

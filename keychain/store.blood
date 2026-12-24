@@ -1,0 +1,15 @@
+namespace stem.keychain
+
+/// The key store the app provides on a Mac: `stem.llm`'s secrets, each a Keychain item
+/// filed under `service`. The app passes `SERVICE`. Provide it together with `Keychain`.
+pub layer Store(move service: str): stem.llm.KeyStore needs { Keychain } {
+    fn get(name: str) -> Option<str> {
+        try { stem.keychain.get(service, name)? } catch { _ => .None }
+    }
+    fn set(name: str, secret: str) fails { stem.llm.Error } {
+        try { stem.keychain.set(service, name, secret)? } catch { _ => fail stem.llm.Error.KeyNotSaved }
+    }
+    fn remove(name: str) fails { stem.llm.Error } {
+        try { stem.keychain.remove(service, name)? } catch { _ => fail stem.llm.Error.KeyNotSaved }
+    }
+}

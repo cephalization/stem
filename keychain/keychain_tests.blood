@@ -1,0 +1,21 @@
+namespace stem.keychain
+
+// This uses the real Keychain of whoever runs it, under a service name of its own, and
+// removes what it files. On a machine where the Keychain is locked or cannot be asked (a
+// session with no screen), there is nothing to test and it passes.
+test "a secret is filed, read back, replaced and removed" {
+    provide { Keychain } {
+        let service = "stem-test"
+        let account = "keychain_tests"
+        let filed = try set(service, account, "first secret")
+        if filed is .Err(.Locked) { return }
+        assert filed is .Ok(_)
+        assert get(service, account)? == .Some("first secret")
+        set(service, account, "second, longer secret with ünïcode")?
+        assert get(service, account)? == .Some("second, longer secret with ünïcode")
+        remove(service, account)?
+        assert get(service, account)? is .None
+        remove(service, account)?
+        assert get(service, "nobody filed this")? is .None
+    }
+}

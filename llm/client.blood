@@ -1,0 +1,82 @@
+namespace stem.llm
+
+// The part that uses the network. HTTPS is Blood's own `http` package over its `tls`
+// package: the server's certificate is checked against the system's roots, and plain
+// `http://` addresses are refused. A program provides `http.Client.Host` in `main`;
+// a test provides `http.Client.Stub`.
+
+/// A response as it came off the wire, before it is read.
+pub struct Response {
+    pub status: u16
+    pub body: Vec<u8>
+    /// The `x-should-retry` and `retry-after` headers, when the server sent them.
+    pub should_retry: Option<str> = .None
+    pub retry_after: Option<str> = .None
+}
+
+priv fn to_http(r: Request) -> http.ClientRequest fails { http.InvalidHeader } {
+    let out = http.ClientRequest.post(r.url).with_json_body(r.body)
+    for h in r.headers { out = out.with_header(h.name, h.value)? }
+    // The reply to a call that does not stream arrives all at once, when the model has
+    // finished, so the wait for its first byte is the wait for the whole of it.
+    let connect = std.num.min(10_000u64, r.timeout_ms)
+    out.with_timeout(http.ClientTimeout { connect_ms: connect, headers_ms: r.timeout_ms, total_ms: r.timeout_ms, idle_ms: r.timeout_ms })
+}
+
+/// Sends one request and waits for the whole response. Any status is a response; only a
+/// failure to get one is an error.
+pub fn send(r: Request) -> Response needs { http.Client } fails { Error } {
+    let req = try { to_http(r)? } catch { _ => fail Error.BadAddress }
+    let got = try { http.Client.execute(req)? } catch {
+        http.ClientError.Request { kind, .. } => match kind {
+            .Timeout { .. } => fail Error.TimedOut,
+            .Tls { .. } => fail Error.Insecure,
+            .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure | .Downgrade { .. } | .BadRedirect { .. } | .TooManyRedirects { .. } => fail Error.BadAddress,
+            .Connect { .. } | .Dns { .. } | .Cancelled | .Transport { .. } | .BodyRead { .. } => fail Error.Unreachable,
+        },
+        http.ClientError.Response { .. } => fail Error.Unreadable,
+    }
+    Response {
+        status: got.status,
+        should_retry: got.headers.get("x-should-retry"),
+        retry_after: got.headers.get("retry-after"),
+        body: got.body,
+    }
+}
+
+priv fn once(r: Request) -> Reply needs { http.Client } fails { Error } {
+    let got = send(r)?
+    parse_response(got.status, got.body)?
+}
+
+/// One reply from the model, given a key found earlier with `find_key`. Blocks until the
+/// reply is whole or `settings.timeout_ms` passes; a request the server says is worth
+/// repeating (busy, rate limited, a 5xx) is sent once more after the wait it names.
+/// Needs nothing that is tied to one thread, so it can run in a forked task.
+pub fn complete_with(s: Settings, key: Key, system: str, messages: [Message]) -> Reply needs { http.Client, std.sys.Clock } fails { Error } {
+    let req = build_request(s, key, system, messages)?
+    let first = send(req)?
+    let parsed = try parse_response(first.status, first.body)
+    let e = match parsed {
+        .Ok(reply) => { return reply.checked()? }
+        .Err(e) => e,
+    }
+    let wait = match e {
+        .Api { problem, .. } => if problem is .SpendLimit { Option<u64>.None } else {
+            retry_wait_ms(first.status, first.should_retry, first.retry_after)
+        },
+        _ => Option<u64>.None,
+    }
+    let .Some(again) = wait else { fail e }
+    std.time.sleep(std.time.millis(again.to_i64()))
+    once(req)?.checked()?
+}
+
+/// One reply from the model: `complete_with`, with the key taken from the environment or
+/// the key store. This is the call from this machine with this machine's key, whoever
+/// runs it: the app, or a server answering for its clients (which provides
+/// `KeyStore.None` and keeps its key in its environment). It does not look at
+/// `defer_to_server`; `availability` says which route to take before calling.
+pub fn complete(s: Settings, system: str, messages: [Message]) -> Reply needs { http.Client, std.sys.Clock, std.sys.Env, KeyStore } fails { Error } {
+    complete_with(s, find_key(s), system, messages)?
+}

@@ -1,0 +1,9 @@
+/// `stem-ask`: sends one prompt to the configured model and prints the reply.
+Package {
+    name: "stem.llm.ask"
+    entry: "stem.llm.ask.main"
+    deps: [
+        Dep { name: "stem.llm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

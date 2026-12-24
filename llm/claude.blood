@@ -1,0 +1,320 @@
+namespace stem.llm
+
+// The Claude Messages API as plain data: what to send and what came back. Nothing in
+// this file touches a socket, so all of it is tested against the documented shapes.
+// The shapes are from https://platform.claude.com/docs/en/api/messages/create and
+// https://platform.claude.com/docs/en/api/errors; check them there before changing one.
+
+/// The API version every request names.
+pub const CLAUDE_VERSION: str = "2026-10-21"
+/// The beta that lets the server retry a declined request on another model.
+pub const CLAUDE_FALLBACK_BETA: str = "server-side-fallback-2026-07-01"
+
+@derive(Copy, Eq)
+pub enum Role { User, Assistant }
+
+/// One turn of the conversation.
+pub struct Message {
+    pub role: Role
+    pub text: str
+}
+
+pub fn Message.user(text: str) -> Message { Message { role: .User, text: text.clone() } }
+pub fn Message.assistant(text: str) -> Message { Message { role: .Assistant, text: text.clone() } }
+
+@derive(Eq)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+/// An HTTP POST, ready to send. `headers` holds the key: never print or log them.
+@derive(Eq)
+pub struct Request {
+    pub url: str
+    pub headers: Vec<Header>
+    pub body: str
+    pub timeout_ms: u64
+}
+
+pub fn Request.header(r: Request, name: str) -> Option<str> {
+    for h in r.headers { if h.name == name { return .Some(h.value.clone()) } }
+    .None
+}
+
+/// Tokens counted by the server. `cache_read` are the input tokens it already had ready,
+/// which cost and wait less; `cache_write` are the ones it stored for next time.
+@derive(Copy, Eq)
+pub struct Usage {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+}
+
+/// Why the model stopped writing.
+@derive(Copy, Eq)
+pub enum Stop { EndTurn, MaxTokens, StopSequence, ToolUse, PauseTurn, Refusal, ContextFull, SchemaFailed, Other }
+
+/// A reply from the model.
+@derive(Eq)
+pub struct Reply {
+    pub text: str
+    pub stop: Stop
+    pub usage: Usage
+    /// The model that answered. It differs from the one asked for after a fallback.
+    pub model: str
+}
+
+/// What kind of trouble an error response is, as far as a person needs to tell apart.
+@derive(Copy, Eq)
+pub enum Problem { KeyRejected, NotAllowed, Billing, SpendLimit, ModelNotFound, RateLimited, Busy, TooLarge, Rejected, ServerError }
+
+/// Everything that can go wrong in this package. `Error.words` is the line to show a
+/// person; the fields of `Api` are for a log and are never shown.
+@derive(Eq)
+pub enum Error {
+    NoKey,
+    NotAvailable { provider: Provider },
+    /// The server answered with an error. `kind` is its `error.type`, `code` its
+    /// `error.details.error_code` and `message` its own wording; any may be empty.
+    Api { problem: Problem, status: u16, kind: str, code: str, message: str, request_id: str },
+    /// The model declined to answer.
+    Refused,
+    /// The reply hit `max_tokens` before it was finished.
+    CutShort,
+    Empty,
+    /// A reply that is not the JSON the API documents.
+    Unreadable,
+    TimedOut,
+    /// The server's certificate could not be verified.
+    Insecure,
+    Unreachable,
+    BadAddress,
+    SettingsUnreadable,
+    SettingsNotSaved,
+    /// The key store would not keep or remove a secret.
+    KeyNotSaved,
+}
+
+/// Models that accept the `fallbacks` field. Claude Haiku rejects it.
+priv fn takes_fallbacks(model: str) -> bool {
+    for p in ["claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-fable-5-1", "claude-fable-5-2"] {
+        if model.starts_with(p) { return true }
+    }
+    false
+}
+
+/// A key goes in a header, so it must be one line of visible ASCII.
+priv fn key_is_sendable(k: str) -> bool {
+    for i in 0..k.len() {
+        let b = k.byte(i)
+        if b < 0x21 || b > 0x7e { return false }
+    }
+    true
+}
+
+/// The JSON body of a Messages request. The system prompt goes first and is marked for
+/// caching, so it must not change between calls: put anything that varies in `messages`.
+pub fn claude_body(s: Settings, system: str, messages: [Message]) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("model")
+    w.str(s.claude.model)
+    w.key("max_tokens")
+    w.u64(s.max_tokens.to_u64())
+    if !system.is_empty() {
+        w.key("system")
+        w.begin_array()
+        w.begin_object()
+        w.key("type")
+        w.str("text")
+        w.key("text")
+        w.str(system)
+        if s.cache_system {
+            w.key("cache_control")
+            w.begin_object()
+            w.key("type")
+            w.str("ephemeral")
+            w.end_object()
+        }
+        w.end_object()
+        w.end_array()
+    }
+    w.key("messages")
+    w.begin_array()
+    for m in messages {
+        w.begin_object()
+        w.key("role")
+        w.str(if m.role is .User { "user" } else { "assistant" })
+        w.key("content")
+        w.str(m.text)
+        w.end_object()
+    }
+    w.end_array()
+    if !(s.effort is .Default) {
+        w.key("output_config")
+        w.begin_object()
+        w.key("effort")
+        w.str(s.effort.name())
+        w.end_object()
+    }
+    if s.refusal_fallback && takes_fallbacks(s.claude.model) {
+        w.key("fallbacks")
+        w.str("default")
+    }
+    w.end_object()
+    w.finish()
+}
+
+/// The request for one reply. Fails without sending anything when the provider cannot be
+/// called yet or there is no key.
+pub fn build_request(s: Settings, key: Key, system: str, messages: [Message]) -> Request fails { Error } {
+    if !(s.provider is .Claude) { fail Error.NotAvailable { provider: s.provider } }
+    if !key.is_set() { fail Error.NoKey }
+    if !key_is_sendable(key.secret) {
+        fail Error.Api { problem: .KeyRejected, status: 0, kind: "", code: "", message: "", request_id: "" }
+    }
+    let base = if s.claude.base_url.trim().is_empty() { CLAUDE_URL } else { s.claude.base_url.trim() }
+    while base.ends_with("/") { base = std.text.strip_suffix(base, "/") ?? "" }
+    let headers: Vec<Header> = [
+        Header { name: "content-type", value: "application/json" },
+        Header { name: "anthropic-version", value: CLAUDE_VERSION },
+        Header { name: "x-api-key", value: key.secret.clone() },
+    ]
+    if s.refusal_fallback && takes_fallbacks(s.claude.model) {
+        headers.push(Header { name: "anthropic-beta", value: CLAUDE_FALLBACK_BETA })
+    }
+    Request { url: "${base}/v1/messages", headers, body: claude_body(s, system, messages), timeout_ms: s.timeout_ms }
+}
+
+priv fn stop_from(name: str) -> Stop {
+    match name {
+        "end_turn" => .EndTurn,
+        "max_tokens" => .MaxTokens,
+        "stop_sequence" => .StopSequence,
+        "tool_use" => .ToolUse,
+        "pause_turn" => .PauseTurn,
+        "refusal" => .Refusal,
+        "model_context_window_exceeded" => .ContextFull,
+        "schema_enforcement_failed" => .SchemaFailed,
+        _ => .Other,
+    }
+}
+
+/// A count that the API may send as a number, as `null`, or leave out.
+priv fn count(c: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } {
+    let .Some(f) = c.opt_field(key)? else { return 0 }
+    if f.kind()? is .Number { f.as_u64()? } else { 0 }
+}
+
+/// A string that the API may send as text, as `null`, or leave out.
+priv fn text_of(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    let .Some(f) = c.opt_field(key)? else { return "" }
+    if f.kind()? is .Str { f.as_str()? } else { "" }
+}
+
+/// Which trouble an error response is. The status decides; the server's own type and
+/// code settle the cases a status cannot (a spend cap is a 429 like any rate limit).
+pub fn problem_for(status: u16, kind: str, code: str) -> Problem {
+    if code == "enforced_spend_limit_reached" || code == "contract_spend_limit_reached" { return .SpendLimit }
+    if kind == "overloaded_error" { return .Busy }
+    match status {
+        401 => .KeyRejected,
+        402 => .Billing,
+        403 => .NotAllowed,
+        404 => .ModelNotFound,
+        413 => .TooLarge,
+        429 => .RateLimited,
+        503 | 529 => .Busy,
+        _ => match kind {
+            "authentication_error" => .KeyRejected,
+            "billing_error" => .Billing,
+            "permission_error" => .NotAllowed,
+            "not_found_error" => .ModelNotFound,
+            "request_too_large" => .TooLarge,
+            "rate_limit_error" => .RateLimited,
+            _ => if status >= 500 { .ServerError } else { .Rejected },
+        },
+    }
+}
+
+priv struct ErrorBody { kind: str = "", code: str = "", message: str = "", request_id: str = "" }
+
+priv fn error_body(body: [u8]) -> ErrorBody {
+    try {
+        let c = std.json.Cursor.new(body)
+        let e = c.field("error")?
+        let code = match e.opt_field("details")? {
+            .Some(d) => if d.kind()? is .Object { text_of(d, "error_code")? } else { "" },
+            .None => "",
+        }
+        ErrorBody { kind: text_of(e, "type")?, code, message: text_of(e, "message")?, request_id: text_of(c, "request_id")? }
+    } catch {
+        std.json.Bad { .. } => ErrorBody {},
+    }
+}
+
+priv fn message_body(body: [u8]) -> Reply fails { std.json.Bad } {
+    let c = std.json.Cursor.new(body)
+    let text = ""
+    let blocks = c.field("content")?
+    loop {
+        let .Some(b) = blocks.next_elem()? else { break }
+        if text_of(b, "type")? == "text" { text.push(b.field("text")?.as_str()?) }
+    }
+    let usage = match c.opt_field("usage")? {
+        .Some(u) => Usage {
+            input: count(u, "input_tokens")?,
+            output: count(u, "output_tokens")?,
+            cache_read: count(u, "cache_read_input_tokens")?,
+            cache_write: count(u, "cache_creation_input_tokens")?,
+        },
+        .None => Usage {},
+    }
+    Reply { text, stop: stop_from(text_of(c, "stop_reason")?), usage, model: text_of(c, "model")? }
+}
+
+/// Reads a response. A success gives the reply as the server sent it, whatever its stop
+/// reason (see `Reply.checked`); anything else fails with the error the body describes.
+pub fn parse_response(status: u16, body: [u8]) -> Reply fails { Error } {
+    let ok = status >= 200 && status < 300
+    let is_error = try { text_of(std.json.Cursor.new(body), "type")? == "error" } catch { std.json.Bad { .. } => false }
+    if !ok || is_error {
+        let e = error_body(body)
+        fail Error.Api { problem: problem_for(status, e.kind, e.code), status, kind: e.kind, code: e.code, message: e.message, request_id: e.request_id }
+    }
+    try { message_body(body)? } catch { std.json.Bad { .. } => fail Error.Unreadable }
+}
+
+/// The reply, if it is one a caller can use: finished, not declined, and not blank.
+pub fn Reply.checked(move r: Reply) -> Reply fails { Error } {
+    match r.stop {
+        .Refusal => fail Error.Refused,
+        .MaxTokens | .ContextFull => fail Error.CutShort,
+        _ => {}
+    }
+    if r.text.trim().is_empty() { fail Error.Empty }
+    r
+}
+
+/// The longest wait before a retry that is still worth making while a person watches.
+pub const RETRY_WAIT_MOST_MS: u64 = 10_000
+/// The wait when the server does not name one: the first step of the documented backoff.
+pub const RETRY_WAIT_MS: u64 = 500
+
+/// Whether to send a failed request once more, and after how many milliseconds. The
+/// server's `x-should-retry` header decides when present; otherwise 408, 409, 429 and
+/// every 5xx are worth one more try. `retry-after` (seconds) sets the wait.
+pub fn retry_wait_ms(status: u16, should_retry: Option<str>, retry_after: Option<str>) -> Option<u64> {
+    let retry = match should_retry {
+        .Some(v) => v.trim() == "true",
+        .None => status == 408 || status == 409 || status == 429 || status >= 500,
+    }
+    if !retry { return .None }
+    let .Some(after) = retry_after else { return .Some(RETRY_WAIT_MS) }
+    let secs = std.num.parse_f64(after.trim()) ?? return .Some(RETRY_WAIT_MS)
+    if secs < 0.0 { return .Some(RETRY_WAIT_MS) }
+    let ms = (secs * 1000.0).to_u64()
+    if ms > RETRY_WAIT_MOST_MS { .None } else { .Some(ms) }
+}

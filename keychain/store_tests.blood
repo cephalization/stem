@@ -1,0 +1,18 @@
+namespace stem.keychain
+
+// Like `keychain_tests.blood`, this files and removes a real item, here through the
+// `stem.llm.KeyStore` the app uses, under a service name of its own.
+test "a key entered in the app is kept in the Keychain and found again" {
+    provide { Keychain, Store("stem-test"), std.sys.Env.Test } {
+        let p = stem.llm.Provider.Claude
+        let saved = try stem.llm.save_key(p, " sk-test-entered-in-app\n")
+        if saved is .Err(_) { return }
+        let found = stem.llm.find_key_for(p)
+        assert found.is_set() && found.source is .Store
+        assert stem.llm.keys_present() == stem.llm.Present { claude: true }
+        assert get("stem-test", "claude")? == .Some("sk-test-entered-in-app")
+        stem.llm.forget_key(p)?
+        assert !stem.llm.find_key_for(p).is_set()
+        assert get("stem-test", "claude")? is .None
+    }
+}
