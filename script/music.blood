@@ -1,0 +1,115 @@
+namespace stem.script
+
+/// The units scripts speak in, and the limits of the song as the editors show it. These
+/// mirror constants in the app (`app/state.blood`, `app/keys.blood`, `app/view.blood`) and
+/// the engine (`engine/drums.blood`), which this package cannot depend on: a test in
+/// `script_tests.blood` checks the drum table against the engine.
+pub const STEPS_PER_BAR: u64 = 16
+pub const STEP: u64 = stem.model.PPQ / 4
+pub const BAR: u64 = 4 * stem.model.PPQ
+/// The most bars a timeline holds.
+pub const BARS: u64 = 16
+pub const TEMPO_LOW: u32 = 40
+pub const TEMPO_HIGH: u32 = 240
+/// The lowest and highest pitches a synth track takes: A1 to G4.
+pub const PITCH_LOW: u8 = 33
+pub const PITCH_HIGH: u8 = 67
+/// The pitches the step editor has a row for. Others in range play but are not drawn.
+pub const EDITOR_PITCHES: [u8; 15] = [33, 36, 38, 40, 43, 45, 48, 50, 52, 55, 57, 60, 62, 64, 67]
+/// What a note gets when a script gives no velocity: the app's `KEY_VEL`.
+pub const VELOCITY: u8 = 104
+/// A drum hit lasts half a step, as in the app.
+pub const DRUM_LEN: u64 = STEP / 2
+
+pub const DRUM_PITCHES: [u8; 9] = [36, 37, 38, 39, 42, 45, 46, 49, 50]
+pub const DRUM_NAMES: [str; 9] = ["Kick", "Rim", "Snare", "Clap", "Hat", "Low Tom", "Open Hat", "Crash", "High Tom"]
+
+priv const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+/// "A2" for 45: middle C (60) is C4, the convention the editor prints.
+pub fn pitch_name(pitch: u8) -> str {
+    let octave = (pitch / 12).to_i64() - 1
+    "${NOTE_NAMES[(pitch % 12).to_u64()]}${octave}"
+}
+
+/// The pitch a name such as "A2", "c#3" or "Bb1" stands for, if it is a note name at all.
+pub fn pitch_of(name: str) -> Option<i64> {
+    let t = name.trim()
+    if t.len() < 2 { return .None }
+    let base: i64 = match std.text.ascii_upper(t.byte(0)) {
+        67 => 0,
+        68 => 2,
+        69 => 4,
+        70 => 5,
+        71 => 7,
+        65 => 9,
+        66 => 11,
+        _ => return .None,
+    }
+    let at: u64 = 1
+    let shift: i64 = 0
+    if t.byte(at) == 35 {
+        shift = 1
+        at = 2
+    } else if t.byte(at) == 98 {
+        shift = -1
+        at = 2
+    }
+    if at >= t.len() { return .None }
+    let sign: i64 = 1
+    if t.byte(at) == 45 {
+        sign = -1
+        at += 1
+    }
+    if at >= t.len() || t.len() - at > 2 { return .None }
+    let octave: i64 = 0
+    for i in at..t.len() {
+        let b = t.byte(i)
+        if b < 48 || b > 57 { return .None }
+        octave = octave * 10 + (b - 48).to_i64()
+    }
+    .Some((sign * octave + 1) * 12 + base + shift)
+}
+
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(std.text.ascii_lower(s.byte(i))) }
+    out.to_str() ?? s.clone()
+}
+
+/// Letters and digits only, lower case: "Low Tom", "low-tom" and "lowtom" all match.
+priv fn squash(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = std.text.ascii_lower(s.byte(i))
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+/// The kit piece a name stands for, as its pitch.
+pub fn drum_of(name: str) -> Option<u8> {
+    let want = squash(name)
+    let want = if want == "hihat" || want == "closedhat" { "hat" } else if want == "openhihat" { "openhat" } else { want }
+    for i in 0..DRUM_NAMES.len() { if squash(DRUM_NAMES[i]) == want { return .Some(DRUM_PITCHES[i]) } }
+    .None
+}
+
+pub fn drum_name(pitch: u8) -> Option<str> {
+    for i in 0..DRUM_PITCHES.len() { if DRUM_PITCHES[i] == pitch { return .Some(DRUM_NAMES[i]) } }
+    .None
+}
+
+pub fn patch_of(name: str) -> Option<u8> {
+    let want = lower(name.trim())
+    for i in 0..stem.model.PATCH_NAMES.len() { if lower(stem.model.PATCH_NAMES[i]) == want { return .Some(i.to_u8()) } }
+    .None
+}
+
+pub fn patch_name(patch: u8) -> str {
+    let i = patch.to_u64()
+    if i < stem.model.PATCH_NAMES.len() { stem.model.PATCH_NAMES[i] } else { stem.model.PATCH_NAMES[0] }
+}
+
+/// `items` as "a, b, c".
+pub fn list(items: Vec<str>) -> str { std.text.join(items, ", ") }

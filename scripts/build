@@ -9,3 +9,4 @@ build stem.main stem-app
 build stem.server.main stem-server
 build stem.cli.main stem-cli
 build stem.render.main stem-render
+build stem.script.tool.main stem-script

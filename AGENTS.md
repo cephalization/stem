@@ -30,6 +30,7 @@ build/midi-probe [SECONDS]      # prints incoming MIDI; build it with: blood bui
 build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem)
 build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch | note TRACK PITCH STEP
 build/stem-render OUT.wav [PROJECT.stem] [PASSES]
+build/stem-script run FILE.js [PROJECT.stem]   # what a PsychoScript file would change; also: bench FILE.js [RUNS] | reference
 ```
 
 ## Before you say something is done
@@ -127,6 +128,24 @@ Things that have already cost time here:
   namespace that holds `main`, so an entry `x.app.main` would try to write `./app` over the
   `app/` folder.
 
+- A test whose name is also a function's name in that namespace (`test "spike"` beside
+  `fn spike`) is refused as a duplicate definition.
+- `priv fn Type.method` can only be called from the file that declares it; a plain
+  `priv fn` is shared by the whole namespace. Use the plain form for anything another file calls.
+- A `///` comment followed by a blank line is a syntax error; use `//` for a note that
+  documents nothing. A field default must be a literal (`16_777_216`, not `16 * 1024 * 1024`).
+- `Vec<str>` has no `.join`: `std.text.join(v, ", ")`. `dbg()` prints nothing from a test
+  that passes; to see a value, assert it equals `""` and read the failure.
+- A layer cannot move a constructor argument into its state (`unsupported construct:
+  layer_step`). Start the state empty and fill it through an op of the service
+  (`Booth.open` in `script/run.blood`).
+- A Git dependency only resolves if its own dependencies do: one that names a member of its
+  own workspace needs `workspace.blood` at that repository's root, and nothing here can
+  override a fetched manifest. That is why PsychoScript is in `third_party/`; read its
+  `README.md` before updating it.
+- `blood build` is already optimised: `--release` changed neither size nor speed.
+- Code in `third_party/` is someone else's. Do not edit it beyond the changes its README lists.
+
 ## Rules of the codebase
 
 - The audio thread never allocates, locks for long, or runs script code. `engine` has a
@@ -135,5 +154,7 @@ Things that have already cost time here:
   collaborators except playhead positions.
 - `model`, `engine`, `wire` and `hub` do no I/O. Keep sockets, files and devices in `net`,
   `server`, `audiodev` and the apps, so the logic stays testable without them.
+- Scripts change the song only through `stem.script.run`, which returns edits and touches
+  nothing. `script` and the VM under it keep `caps: []`; never run a script on the audio thread.
 - Access control is Tailscale. Do not add accounts or passwords, and do not bind the server
   to a non-tailnet address by default.

@@ -1,0 +1,12 @@
+/// `stem.script`: runs a PsychoScript program against a copy of the project and returns the
+/// edits it made. No I/O and no capabilities: the VM is confined and the clock is a counter.
+Package {
+    name: "stem.script"
+    caps: []
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "psychoscript", caps: [] }
+    ]
+    test_deps: [Dep { name: "stem.engine", caps: [.Fs] }]
+    test_caps: [.Fs, .Clock]
+}

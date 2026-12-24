@@ -14,6 +14,24 @@ of 2026-12-23). Four branches run in parallel, then get joined.
 - L2. The look: black and amber Console and Phosphor restyle of the existing screen, keys
   printed beside controls, all strings in `app/words.blood`. `l2-look`
 - L3. `script` package: PsychoScript embedded, a `song` API whose calls become model edits. `l3-script`
+  (built and tested on its branch, not merged; `docs/SCRIPT.md`). Known, for L5 to deal with:
+  - No model has written a script against the API yet. The reference and the error messages
+    are untried on one.
+  - `run` returns the edits but not the values they replaced. An undo line needs those:
+    read them from the project before committing.
+  - A run sees the project as it was when it started. Edits other people make while the
+    model is thinking are merged, not re-read: a script can add notes to a clip someone
+    has just removed.
+  - A script may write any note from A1 to G4. The step editor has rows only for A minor
+    pentatonic, so the others play but cannot be seen or edited.
+  - The change lines (`script/words.blood`) and every error message a script can get
+    (`script/desk.blood`) are new user-facing text Tony has not read.
+  - `script/music.blood` repeats limits from `app/` (bars, tempo range, pitch range, editor
+    rows, default velocity). Only the drum table is checked by a test.
+  - Scripts see clips that start on a bar line and are one bar long, which is all the app
+    makes. Removing a clip or track leaves its notes in the project, as the app does.
+  - The VM is upstream's code for Blood 0.0.19, vendored at one commit; it runs on 0.0.20
+    unchanged, but a Blood bump can break it (`third_party/psychoscript/README.md`).
 - L4. `llm` package: provider settings (Claude, OpenAI, OpenAI subscription, OpenAI-compatible)
   and a Claude client. `l4-llm`
 - L5. Join them (unclaimed until L1 to L4 land): the ledger column and ask box in the

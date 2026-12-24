@@ -1,0 +1,41 @@
+namespace stem.script
+
+priv fn demo_note(mut r: stem.model.Replica, clip: stem.model.Id, pitch: u8, step: u64, steps: u64) {
+    let id = r.fresh_id()
+    let _ = r.commit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel: VELOCITY, start: (step - 1) * STEP, len: steps * STEP } })
+}
+
+priv fn demo_hit(mut r: stem.model.Replica, clip: stem.model.Id, pitch: u8, step: u64) {
+    let id = r.fresh_id()
+    let _ = r.commit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel: VELOCITY, start: (step - 1) * STEP, len: DRUM_LEN } })
+}
+
+/// A small song to try scripts on, and the one the tests and `stem-script` use: Drums with
+/// a beat in bars 1 and 2, Bass with a line in bar 1 and an empty clip in bar 2, and a Pad
+/// with nothing on it yet. 120 BPM, no swing.
+pub fn demo() -> stem.model.Project {
+    let r = stem.model.Replica.new(1)
+    let drums = r.fresh_id()
+    r.commit(.Track { id: drums, rec: stem.model.TrackRec { name: "Drums", kind: .Drums, order: 0 } })
+    let bass = r.fresh_id()
+    r.commit(.Track { id: bass, rec: stem.model.TrackRec { name: "Bass", kind: .Synth, order: 1, patch: stem.model.PATCH_BASS } })
+    let pad = r.fresh_id()
+    r.commit(.Track { id: pad, rec: stem.model.TrackRec { name: "Pad", kind: .Synth, order: 2, patch: stem.model.PATCH_PAD } })
+    for bar in 0..2 {
+        let clip = r.fresh_id()
+        r.commit(.Clip { id: clip, rec: stem.model.ClipRec { track: drums, start: bar * BAR, len: BAR } })
+        for step in [1u64, 5, 9, 13] { demo_hit(mut r, clip, 36, step) }
+        for step in [5u64, 13] { demo_hit(mut r, clip, 38, step) }
+        for step in [1u64, 3, 5, 7, 9, 11, 13, 15] { demo_hit(mut r, clip, 42, step) }
+    }
+    let line = r.fresh_id()
+    r.commit(.Clip { id: line, rec: stem.model.ClipRec { track: bass, start: 0, len: BAR } })
+    demo_note(mut r, line, 33, 1, 2)
+    demo_note(mut r, line, 33, 4, 1)
+    demo_note(mut r, line, 36, 7, 2)
+    demo_note(mut r, line, 40, 11, 2)
+    demo_note(mut r, line, 43, 15, 1)
+    let empty = r.fresh_id()
+    r.commit(.Clip { id: empty, rec: stem.model.ClipRec { track: bass, start: BAR, len: BAR } })
+    std.mem.replace(mut r.project, stem.model.Project.new())
+}

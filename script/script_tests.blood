@@ -1,0 +1,418 @@
+namespace stem.script
+
+priv const ASKER: Context = Context { client: 9, next_seq: 1 }
+
+priv fn go(code: str) -> Result<Run, RunError> {
+    provide { std.sys.Clock.Fixed } { run(demo(), code, ASKER, Limits {}) }
+}
+
+priv fn kind_text(k: ErrorKind) -> str {
+    match k {
+        .Syntax => "Syntax",
+        .Limit => "Limit",
+        .NotFound => "NotFound",
+        .BadValue => "BadValue",
+        .Script => "Script",
+    }
+}
+
+priv fn failure_text(e: RunError) -> str {
+    let place = match e.line {
+        .Some(n) => " line ${n}",
+        .None => "",
+    }
+    "${kind_text(e.kind)}${place}: ${e.message}"
+}
+
+/// The change lines of a run, or how it failed.
+priv fn said(code: str) -> str {
+    match go(code) {
+        .Ok(r) => std.text.join(r.lines, "\n"),
+        .Err(e) => failure_text(e),
+    }
+}
+
+/// What a run returned, or how it failed.
+priv fn got(code: str) -> str {
+    match go(code) {
+        .Ok(r) => r.result,
+        .Err(e) => failure_text(e),
+    }
+}
+
+priv fn edits_of(code: str) -> u64 {
+    match go(code) {
+        .Ok(r) => r.edits.len(),
+        .Err(_) => 999_999,
+    }
+}
+
+/// Whether two projects hold the same records, whatever stamps they carry.
+priv fn same_song(a: stem.model.Project, b: stem.model.Project) -> bool {
+    if a.tempo.rec != b.tempo.rec { return false }
+    if a.tracks.len() != b.tracks.len() || a.mixes.len() != b.mixes.len() { return false }
+    if a.clips.len() != b.clips.len() || a.notes.len() != b.notes.len() { return false }
+    for id in a.tracks.keys_view() {
+        let .Some(x) = a.tracks.get_view(id) else { return false }
+        let .Some(y) = b.tracks.get_view(id) else { return false }
+        if x.rec != y.rec { return false }
+    }
+    for id in a.mixes.keys_view() {
+        let .Some(x) = a.mixes.get_view(id) else { return false }
+        let .Some(y) = b.mixes.get_view(id) else { return false }
+        if x.rec != y.rec { return false }
+    }
+    for id in a.clips.keys_view() {
+        let .Some(x) = a.clips.get_view(id) else { return false }
+        let .Some(y) = b.clips.get_view(id) else { return false }
+        if x.rec != y.rec { return false }
+    }
+    for id in a.notes.keys_view() {
+        let .Some(x) = a.notes.get_view(id) else { return false }
+        let .Some(y) = b.notes.get_view(id) else { return false }
+        if x.rec != y.rec { return false }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+test "a script reads tempo, swing and the limits" {
+    assert got("return [song.tempo(), song.swing()]") == "[120, 0]"
+    assert got("const l = song.limits(); return [l.stepsPerBar, l.bars, l.tempo, l.notes, l.pitch, l.velocity]") == "[16, 16, [40, 240], [\"A1\", \"G4\"], [33, 67], [1, 127]]"
+    assert got("return song.limits().sounds") == "[\"Drums\", \"Bass\", \"Keys\", \"Pad\", \"Lead\", \"Pluck\"]"
+    assert got("return song.limits().drums.length + song.limits().editorNotes.length") == "24"
+}
+
+test "a script reads tracks by name or number" {
+    assert got("return song.tracks().map(t => t.number + ' ' + t.name + ' ' + t.kind + ' ' + t.sound)") == "[\"1 Drums drums Drums\", \"2 Bass synth Bass\", \"3 Pad synth Pad\"]"
+    assert got("return song.track('bass')") == "{ number: 2, name: \"Bass\", kind: \"synth\", sound: \"Bass\", volume: 80, pan: 0, mute: false, reverb: 12, delay: 0, clips: […"
+    assert got("return song.track(3).name") == "\"Pad\""
+    assert got("return [song.clips('Drums'), song.clips(2), song.clips('Pad')]") == "[[1, 2], [1, 2], []]"
+}
+
+test "a script reads notes in musical units" {
+    assert got("return song.notes('Bass', 1).map(n => n.note + '@' + n.step + 'x' + n.length)") == "[\"A1@1x2\", \"A1@4x1\", \"C2@7x2\", \"E2@11x2\", \"G2@15x1\"]"
+    assert got("return song.notes('Bass', 1)[2]") == "{ note: \"C2\", pitch: 36, step: 7, length: 2, velocity: 104 }"
+    assert got("return song.notes('Drums', 1).filter(n => n.note === 'Snare').map(n => n.step)") == "[5, 13]"
+    assert got("return song.notes('Bass', 2).length") == "0"
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+test "tempo and swing are set in BPM and 0 to 100" {
+    match go("song.setTempo(97.5); song.setSwing(30); return [song.tempo(), song.swing()]") {
+        .Ok(r) => {
+            assert r.result == "[97.5, 30]"
+            assert r.edits == [stem.model.Body.Tempo { milli_bpm: 97_500 }, stem.model.swing_edit(300)]
+            assert r.lines == ["Set tempo to 97.5 BPM", "Set swing to 30"]
+        }
+        .Err(e) => assert failure_text(e) == "",
+    }
+    assert said("song.setTempo(120)") == ""
+    assert edits_of("song.setTempo(120); song.setSwing(0)") == 0
+}
+
+test "tracks are added, renamed, given a sound and removed" {
+    assert said("const t = song.addTrack('Lead'); song.renameTrack(t.number, 'Hook'); song.setSound('Hook', 'Pluck'); song.removeTrack('Pad')")
+        == "Added track · Lead\nRenamed track · Lead to Hook\nHook sound Pluck\nRemoved track · Pad"
+    assert got("song.addTrack('drums', 'Perc'); song.removeTrack(1); return song.tracks().map(t => t.number + t.name + t.kind)") == "[\"1Basssynth\", \"2Padsynth\", \"3Percdrums\"]"
+    assert got("return song.addTrack('Keys').number") == "4"
+}
+
+test "the mix is set in the units the faders show" {
+    assert said("song.setVolume('Pad', 65); song.setPan('Pad', -20); song.setReverb('Pad', 60); song.setDelay('Pad', 12.5); song.setMute('Bass', true); song.setMute('Bass', false)")
+        == "Pad volume 65\nPad pan L20\nPad reverb 60\nPad delay 12.5\nMuted · Bass\nUnmuted · Bass"
+    match go("song.setVolume('Pad', 65); song.setPan('Pad', 30)") {
+        .Ok(r) => {
+            let pad = stem.model.Id { client: 1, seq: 3 }
+            assert r.edits == [
+                stem.model.Body.Mix { id: pad, rec: stem.model.MixRec { gain_milli: 650 } },
+                stem.model.Body.Mix { id: pad, rec: stem.model.MixRec { gain_milli: 650, pan_milli: 300 } },
+            ]
+        }
+        .Err(e) => assert failure_text(e) == "",
+    }
+    assert got("song.setVolume(3, 65); const t = song.track('Pad'); return [t.volume, t.pan, t.reverb, t.mute]") == "[65, 0, 12, false]"
+    assert said("song.setVolume('Pad', 80)") == ""
+}
+
+test "clips are added, copied, moved and removed by bar" {
+    assert said("song.addClip('Pad', 3); song.copyClip('Bass', 1, 5); song.moveClip('Bass', 5, 8); song.removeClip('Bass', 2); song.copyClip('Bass', 1, 2, 'Pad')")
+        == "Added clip · Pad bar 3\nCopied clip · Bass bar 1 to bar 5\nMoved clip · Bass bar 5 to bar 8\nRemoved clip · Bass bar 2\nCopied clip · Bass bar 1 to Pad bar 2"
+    assert got("song.copyClip('Bass', 1, 5); song.moveClip('Bass', 5, 8); return [song.clips('Bass'), song.notes('Bass', 8).length]") == "[[1, 2, 8], 5]"
+    // Copying over a clip replaces its notes; moving over one replaces the clip.
+    assert got("song.copyClip('Bass', 2, 1); return song.notes('Bass', 1).length") == "0"
+    assert got("song.moveClip('Bass', 1, 2); return [song.clips('Bass'), song.notes('Bass', 2).length]") == "[[2], 5]"
+    assert said("song.copyClip('Drums', 1, 2)") == ""
+}
+
+test "notes are written, added, removed, transposed and shifted" {
+    assert said("song.setNotes('Pad', 1, [{ note: 'A2', step: 1, length: 8 }, { note: 60, step: 9, length: 8, velocity: 90 }])") == "Wrote 2 notes · Pad bar 1"
+    assert got("song.setNotes('Pad', 1, [{ note: 'A2', step: 1, length: 8 }, { note: 'c#3', step: 9 }, { note: 'Bb1', step: 16 }]); return song.notes('Pad', 1).map(n => n.note + ' ' + n.pitch + ' ' + n.length)")
+        == "[\"A2 45 8\", \"C#3 49 1\", \"A#1 34 1\"]"
+    assert said("song.addNotes('Bass', 1, [{ note: 'A1', step: 1, length: 2 }, { note: 'A1', step: 4, length: 2 }, { note: 'D2', step: 9 }])") == "Added 1 note · Bass bar 1\nChanged 1 note · Bass bar 1"
+    assert said("song.removeNotes('Bass', 1, { note: 'A1' }); song.removeNotes('Drums', 1, { note: 'Hat', step: 3 }); song.removeNotes('Drums', 2)")
+        == "Removed 2 notes · Bass bar 1\nRemoved 1 note · Drums bar 1\nRemoved 14 notes · Drums bar 2"
+    assert said("song.transpose('Bass', 1, 12); song.shift('Bass', 1, 1); song.transpose('Bass', 1, -5)") == "Transposed 5 notes up 12 · Bass bar 1\nShifted 5 notes 1 step later · Bass bar 1\nTransposed 5 notes down 5 · Bass bar 1"
+    assert got("song.transpose('Bass', 1, 12); song.shift('Bass', 1, -0); return song.notes('Bass', 1).map(n => n.note + '@' + n.step)") == "[\"A2@1\", \"A2@4\", \"C3@7\", \"E3@11\", \"G3@15\"]"
+    // What `notes` returns can be written straight back.
+    assert got("song.setNotes('Bass', 2, song.notes('Bass', 1)); return song.notes('Bass', 2).length") == "5"
+    assert said("song.setNotes('Bass', 1, song.notes('Bass', 1))") == ""
+}
+
+test "drum hits are placed by piece name" {
+    assert said("song.hits('Drums', 3, 'Kick', [1, 5, 9, 13]); song.hits('Drums', 3, 'open hat', [15], 70); song.addNotes('Drums', 3, [{ note: 'Clap', step: 5 }])")
+        == "Added 4 notes · Drums bar 3\nAdded 1 note · Drums bar 3\nAdded 1 note · Drums bar 3"
+    assert got("song.hits('Drums', 3, 'open hat', [15], 70); return song.notes('Drums', 3)") == "[{ note: \"Open Hat\", pitch: 46, step: 15, length: 0.5, velocity: 70 }]"
+    assert said("song.hits('Drums', 1, 'Kick', [1, 5, 9, 13])") == ""
+}
+
+test "a script reads, then writes, and sees its own writes" {
+    let code = """
+const line = song.notes("Bass", 1);
+const up = line.map(n => ({ note: n.pitch + 12, step: n.step, length: n.length }));
+song.setNotes("Pad", 1, up);
+song.setTempo(song.tempo() + 4);
+const pad = song.track("Pad");
+return [pad.clips, song.notes("Pad", 1).map(n => n.note), song.tempo()];
+"""
+    match go(code) {
+        .Ok(r) => {
+            assert r.result == "[[1], [\"A2\", \"A2\", \"C3\", \"E3\", \"G3\"], 124]"
+            assert r.lines == ["Wrote 5 notes · Pad bar 1", "Set tempo to 124 BPM"]
+            // One clip, five notes, one tempo; ids come from the asker, in order.
+            assert r.edits.len() == 7
+            assert r.edits[0] == stem.model.Body.Clip { id: stem.model.Id { client: 9, seq: 1 }, rec: stem.model.ClipRec { track: stem.model.Id { client: 1, seq: 3 }, start: 0, len: BAR } }
+            assert r.edits[1].entity() == .Some(stem.model.Id { client: 9, seq: 2 })
+            assert r.next_seq == 7
+        }
+        .Err(e) => assert failure_text(e) == "",
+    }
+}
+
+test "the edits, committed to a fresh copy, give the project the script saw" {
+    let code = """
+song.setTempo(132);
+song.setSwing(25);
+const lead = song.addTrack("Lead", "Hook");
+song.setNotes(lead.number, 2, [{ note: "A3", step: 1, length: 4 }, { note: "C4", step: 9, length: 4 }]);
+song.copyClip("Bass", 1, 2);
+song.transpose("Bass", 2, 7);
+song.moveClip("Drums", 2, 4);
+song.removeNotes("Drums", 1, { note: "Hat" });
+song.setVolume("Pad", 40);
+song.removeTrack("Pad");
+song.renameTrack("Bass", "Sub");
+"""
+    match go(code) {
+        .Ok(r) => {
+            let fresh = stem.model.Replica.new(9)
+            for op in demo().snapshot() { fresh.receive(op) }
+            fresh.next_seq = r.next_seq
+            for body in r.edits { let _ = fresh.commit(body.clone()) }
+            assert same_song(fresh.project, r.after)
+            assert !same_song(demo(), r.after)
+            assert r.after.tempo.rec == 132_000 && r.after.swing() == 250
+        }
+        .Err(e) => assert failure_text(e) == "",
+    }
+}
+
+test "a typical request reports each change on its own line" {
+    let code = """
+for (let bar = 1; bar <= 4; bar++) {
+  song.hits("Drums", bar, "Kick", [1, 5, 9, 13]);
+  song.hits("Drums", bar, "Hat", [3, 7, 11, 15], 80);
+}
+song.setTempo(124);
+"""
+    assert said(code) == "Changed 4 notes · Drums bar 1\nChanged 4 notes · Drums bar 2\nAdded 4 notes · Drums bar 3\nAdded 4 notes · Drums bar 3\nAdded 4 notes · Drums bar 4\nAdded 4 notes · Drums bar 4\nSet tempo to 124 BPM"
+}
+
+test "console output and the returned value come back" {
+    match go("console.log('tempo', song.tempo()); console.log({ a: 1 }); return { ok: true }") {
+        .Ok(r) => {
+            assert r.console.len() == 2 && r.console[0] == "tempo 120"
+            assert r.result == "{ ok: true }"
+            assert r.edits.is_empty() && r.lines.is_empty()
+        }
+        .Err(e) => assert failure_text(e) == "",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+test "a call on something that is not there says what is" {
+    assert said("\nsong.setVolume('Bas', 50)") == "NotFound line 2: No track \"Bas\". Tracks: 1 \"Drums\", 2 \"Bass\", 3 \"Pad\"."
+    assert said("song.track(7)") == "NotFound line 1: No track 7. Tracks: 1 \"Drums\", 2 \"Bass\", 3 \"Pad\"."
+    assert said("song.notes('Pad', 2)") == "NotFound line 1: No clip at Pad bar 2. Pad has no clips."
+    assert said("song.removeClip('Bass', 5)") == "NotFound line 1: No clip at Bass bar 5. Bass has clips at bars 1, 2."
+    assert said("song.addTrack('Piano')") == "NotFound line 1: No sound \"Piano\". Sounds: Drums, Bass, Keys, Pad, Lead, Pluck."
+    assert said("song.hits('Drums', 1, 'Cowbell', [1])") == "NotFound line 1: No drum piece \"Cowbell\". Pieces: Kick, Rim, Snare, Clap, Hat, Low Tom, Open Hat, Crash, High Tom."
+    assert said("song.addTrack('Bass', 'Bass'); song.setMute('bass', true)") == "BadValue line 1: 2 tracks are named \"bass\": numbers 2, 4. Use the number."
+    assert said("song.bounce('Bass')").starts_with("NotFound line 1: song.bounce is not a function. song has: limits, tempo,")
+}
+
+test "a value a call cannot use is refused with the range it takes" {
+    assert said("song.setNotes('Bass', 1, [{ note: 'H2', step: 1 }])") == "BadValue line 1: \"H2\" is not a note name. Write notes like \"A2\", \"C#3\" or \"Bb2\", or a MIDI number."
+    assert said("song.setNotes('Bass', 1, [{ note: 'A5', step: 1 }])") == "BadValue line 1: Note \"A5\" is out of range. Use A1 to G4 (33 to 67)."
+    assert said("song.setNotes('Bass', 1, [{ note: 'A2', step: 17 }])") == "BadValue line 1: Step 17 is out of range. Use 1 to 16."
+    assert said("song.setNotes('Bass', 1, [{ note: 'A2', step: 15, length: 4 }])") == "BadValue line 1: A note at step 15 with length 4 runs past the end of the bar. The longest it can be is 2."
+    assert said("song.setNotes('Bass', 1, [{ note: 'A2', start: 1 }])") == "BadValue line 1: Unknown note field \"start\". Use note, step, length, velocity."
+    assert said("song.setNotes('Bass', 1, 'A2')") == "BadValue line 1: Notes must be an array of notes like [{ note: \"A2\", step: 1 }], not \"A2\"."
+    assert said("song.setTempo(300)") == "BadValue line 1: Tempo 300 is out of range. Use 40 to 240."
+    assert said("song.setTempo('fast')") == "BadValue line 1: Tempo must be a number, not \"fast\"."
+    assert said("song.setVolume('Pad', 101)") == "BadValue line 1: Volume 101 is out of range. Use 0 to 100."
+    assert said("song.addClip('Bass', 0)") == "BadValue line 1: Bar 0 is out of range. Use 1 to 16."
+    assert said("song.addClip('Bass', 1)") == "BadValue line 1: Bass bar 1 already has a clip. Write its notes with song.setNotes."
+    assert said("song.transpose('Bass', 1, 36)") == "BadValue line 1: Transposing by 36 would move A1 out of range. Notes run from A1 to G4 (33 to 67)."
+    assert said("song.shift('Bass', 1, 2)") == "BadValue line 1: Shifting by 2 would move the note at step 15 outside the bar. A bar has steps 1 to 16."
+    assert said("song.transpose('Drums', 1, 2)") == "BadValue line 1: Drums is a drum track. song.transpose works on synth tracks."
+    assert said("song.copyClip('Drums', 1, 1, 'Bass')") == "BadValue line 1: Drums is a drums track and Bass is a synth track. A clip only fits a track of the same kind."
+    assert said("song.setTempo(1e300)") == "BadValue line 1: Tempo 1e300 is out of range. Use 40 to 240."
+    assert said("song.setTempo(0 / 0)") == "BadValue line 1: Tempo must be a number, not NaN."
+    assert said("song.setMute('Bass', 1)") == "BadValue line 1: Mute must be true or false, not 1."
+}
+
+test "a script can catch a song error and carry on" {
+    let code = """
+let said = "";
+try { song.setVolume("Strings", 50); } catch (e) { said = e.message; }
+song.setVolume("Pad", 50);
+return said;
+"""
+    match go(code) {
+        .Ok(r) => {
+            assert r.result == "\"No track \\\"Strings\\\". Tracks: 1 \\\"Drums\\\", 2 \\\"Bass\\\", 3 \\\"Pad\\\".\"" || r.result.starts_with("\"No track")
+            assert r.lines == ["Pad volume 50"]
+        }
+        .Err(e) => assert failure_text(e) == "",
+    }
+}
+
+test "a bad call changes nothing, and a failed run returns no edits" {
+    // The second note is wrong, so the first is not written either.
+    assert got("try { song.setNotes('Bass', 1, [{ note: 'A2', step: 1 }, { note: 'A9', step: 2 }]) } catch (e) {} return song.notes('Bass', 1).length") == "5"
+    assert edits_of("try { song.hits('Drums', 1, 'Rim', [2, 99]) } catch (e) {}") == 0
+    let before = demo()
+    let r = provide { std.sys.Clock.Fixed } { run(before, "song.setTempo(90); song.removeTrack('Nope')", ASKER, Limits {}) }
+    assert r is .Err(_)
+    assert same_song(before, demo())
+}
+
+test "a script that is not valid says where" {
+    assert said("song.setTempo(120);\nlet x = ;").starts_with("Syntax line 2: SyntaxError: unexpected ';'")
+    assert said("song.setTempo(").starts_with("Syntax line 1:")
+    assert said("\n\nconst a = 1;\na.b.c;").starts_with("Script line 4: TypeError: Cannot read properties of undefined")
+    assert said("\nthrow new Error('no good')") == "Script line 2: no good"
+}
+
+test "a runaway script is stopped by the step limit" {
+    let r = provide { std.sys.Clock.Fixed } { run(demo(), "let n = 0;\nwhile (true) { n++; }", ASKER, Limits { max_steps: 50_000 }) }
+    match r {
+        .Ok(_) => assert false,
+        .Err(e) => {
+            assert e.kind == ErrorKind.Limit
+            assert e.message == "The script ran too long and was stopped."
+        }
+    }
+    let deep = provide { std.sys.Clock.Fixed } { run(demo(), "function f() { return f(); }\nf();", ASKER, Limits { max_steps: 50_000 }) }
+    assert deep is .Err(_)
+    let big = provide { std.sys.Clock.Fixed } { run(demo(), "let s = 'x'; for (let i = 0; i < 40; i++) s += s;", ASKER, Limits { max_heap_bytes: 1_000_000 }) }
+    match big {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.kind == ErrorKind.Limit && e.message == "The script used too much memory and was stopped.",
+    }
+}
+
+test "a script that makes too many edits or prints too much is stopped" {
+    let many = "for (let i = 0; i < 100; i++) { try { song.setTempo(100 + i); } catch (e) {} }"
+    let r = provide { std.sys.Clock.Fixed } { run(demo(), many, ASKER, Limits { max_edits: 10 }) }
+    match r {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.kind == ErrorKind.Limit && e.message == "The script made more than 10 edits.",
+    }
+    let loud = provide { std.sys.Clock.Fixed } { run(demo(), "for (let i = 0; i < 1000; i++) console.log('0123456789');", ASKER, Limits { max_output_bytes: 100 }) }
+    match loud {
+        .Ok(r) => assert r.console.len() <= 10,
+        .Err(e) => assert e.kind == ErrorKind.Limit,
+    }
+}
+
+test "a script has no clock, randomness, network, files or modules" {
+    assert said("return Date.now()") == "Script line 1: A script cannot read the clock."
+    assert said("return new Date()") == "Script line 1: A script cannot read the clock."
+    assert said("return Math.random()") == "Script line 1: A script cannot use random numbers. Vary values by step or bar instead."
+    assert said("return fetch('http://example.com')").starts_with("Script line 1:")
+    assert said("return require('fs')").starts_with("Script line 1:")
+    assert said("return process.env").starts_with("Script line 1:")
+    assert said("setTimeout(() => song.setTempo(90), 0)") != "Set tempo to 90 BPM"
+    assert got("return [typeof fetch, typeof process, typeof XMLHttpRequest, typeof WebSocket, typeof Deno, typeof Bun]") == "[\"undefined\", \"undefined\", \"undefined\", \"undefined\", \"undefined\", \"undefined\"]"
+}
+
+test "the same script on the same project gives the same edits" {
+    let code = "const t = song.addTrack('Pluck'); for (let s = 1; s <= 16; s += 3) song.addNotes(t.number, 1, [{ note: 45 + (s % 5), step: s }]);"
+    let a = go(code)
+    let b = go(code)
+    match (a, b) {
+        (.Ok(x), .Ok(y)) => assert x.edits == y.edits && x.lines == y.lines && x.edits.len() == 8,
+        _ => assert false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The reference
+// ---------------------------------------------------------------------------
+
+test "the reference lists every song function" {
+    for f in FUNCTIONS { assert REFERENCE.contains("song.${f}(") }
+}
+
+test "every example in the reference runs" {
+    let parts = REFERENCE.split("### Examples")
+    assert parts.len() == 2
+    let blocks = parts[1].split("```")
+    let ran: u64 = 0
+    for i in 0..blocks.len() {
+        if !blocks[i].starts_with("js\n") { continue }
+        let code = blocks[i][3..blocks[i].len()].clone()
+        match go(code) {
+            .Ok(r) => assert !r.edits.is_empty(),
+            .Err(e) => assert failure_text(e) == code,
+        }
+        ran += 1
+    }
+    assert ran == 4
+}
+
+test "the reference in docs/SCRIPT.md is the one in the package" {
+    provide { std.sys.Host } {
+        let doc = try { std.sys.Fs.read_text("docs/SCRIPT.md")? } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => "",
+        }
+        assert doc.contains("<!-- reference:begin -->\n${REFERENCE.trim()}\n<!-- reference:end -->")
+    }
+}
+
+test "a slow script is stopped by the clock" {
+    let r = provide { std.sys.Clock.Live } { run(demo(), "while (true) {}", ASKER, Limits { max_steps: 1_000_000_000_000, timeout_ms: 30 }) }
+    match r {
+        .Ok(_) => assert false,
+        .Err(e) => {
+            assert e.kind == ErrorKind.Limit && e.message == "The script ran too long and was stopped."
+            assert e.duration_ns >= 30_000_000 && e.duration_ns < 5_000_000_000
+        }
+    }
+}
+
+test "the drum pieces are the engine's" {
+    assert DRUM_PITCHES == stem.engine.DRUM_PITCHES
+    assert DRUM_NAMES == stem.engine.DRUM_NAMES
+}

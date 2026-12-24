@@ -18,3 +18,6 @@ One Blood workspace. The root is the desktop app package (sources in `app/`); ev
 | `.` (`app/`) | `stem`, the desktop app (`ui` package): timeline, step editor, transport, connect. |
 | `render` | `stem-render`: a project to a WAV file with no audio device. |
 | `ios` | `stem.ios`: the iPhone app. A static library that runs the desktop app's state, update and draw through `ui.ios.Surface`, plus a small UIKit host in `ios/host/`. Built by `scripts/ios`; `docs/IOS.md` has the details. |
+| `script` | `stem.script`: runs a PsychoScript program against a copy of the project and returns the `stem.model` edits it made, a plain line for each change, and the console output. No I/O. The `song` API and how it is embedded are in `docs/SCRIPT.md`. |
+| `script/tool` | `stem-script`: runs or times a script file against the demo song or a saved project, and prints the `song` reference. Changes nothing. |
+| `third_party/psychoscript` | The PsychoScript VM (`ps`), vendored from upstream: pure Blood, no capabilities. Its `README.md` has the commit, the licence and the two changes made. |

@@ -1,0 +1,88 @@
+namespace stem.script.tool
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str("${line}\n"))? } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: stem-script run FILE.js [PROJECT.stem] | bench FILE.js [RUNS] | reference")
+    2
+}
+
+priv fn micros(ns: u64) -> str { "${ns / 1000} us" }
+
+/// `run` prints the change lines, the console output and the returned value of one run
+/// against the demo song (`stem.script.demo`) or a saved project. `bench` runs the script
+/// RUNS times (default 200) against the demo song and prints the fastest, median and
+/// slowest run: each is a fresh VM, so it covers compiling the script as well as running it.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "reference" {
+        say(stem.script.REFERENCE)
+        return 0
+    }
+    if args.len() < 2 || !(args[0] == "run" || args[0] == "bench") { return usage() }
+    let code = try { std.sys.Fs.read_text(args[1])? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("stem-script: cannot read ${args[1]}")
+            return 1
+        }
+    }
+    let project = if args[0] == "run" && args.len() > 2 {
+        let bytes = try { std.sys.Fs.read(args[2])? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("stem-script: cannot read ${args[2]}")
+                return 1
+            }
+        }
+        let hub = try { stem.hub.Hub.load(bytes)? } catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("stem-script: ${args[2]} is not a stem project")
+                return 1
+            }
+        }
+        let h = move hub
+        std.mem.replace(mut h.project, stem.model.Project.new())
+    } else {
+        stem.script.demo()
+    }
+    let ctx = stem.script.Context { client: 0x7000_0001, next_seq: 1 }
+    if args[0] == "bench" {
+        let runs = if args.len() > 2 { try { std.num.parse_u64(args[2])? } catch { std.Malformed { .. } => 200, std.Overflow {} => 200 } } else { 200 }
+        let times: Vec<u64> = []
+        let edits: u64 = 0
+        for _ in 0..std.num.max(runs, 1) {
+            match stem.script.run(project, code, ctx, stem.script.Limits {}) {
+                .Ok(r) => {
+                    times.push(r.duration_ns)
+                    edits = r.edits.len()
+                }
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("stem-script: ${e.message}")
+                    return 1
+                }
+            }
+        }
+        times.sort()
+        say("${times.len()} runs, ${edits} edits each: fastest ${micros(times[0])}, median ${micros(times[times.len() / 2])}, slowest ${micros(times[times.len() - 1])}")
+        return 0
+    }
+    match stem.script.run(project, code, ctx, stem.script.Limits {}) {
+        .Ok(r) => {
+            for l in r.lines { say(l) }
+            for l in r.console { say("console: ${l}") }
+            if !r.result.is_empty() { say("returned: ${r.result}") }
+            say("${r.edits.len()} edits in ${micros(r.duration_ns)}")
+            0
+        }
+        .Err(e) => {
+            for l in e.console { say("console: ${l}") }
+            let place = match e.line {
+                .Some(n) => " (line ${n})",
+                .None => "",
+            }
+            std.sys.Stdio.eprintln("failed${place}: ${e.message}")
+            1
+        }
+    }
+}
