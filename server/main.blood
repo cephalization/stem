@@ -7,7 +7,17 @@ priv struct Server {
     hub: stem.hub.Hub
     conns: Map<i32, stem.net.Conn>
     path: str
+    /// Model calls handed to the workers and not yet answered.
+    calls_out: u64 = 0
 }
+
+/// How long the loop sleeps when nothing happens: a second, or this while a model call is
+/// out, so its answer is passed on within a fiftieth of a second of arriving.
+priv const WAIT_NS: u64 = 1_000_000_000
+priv const WAIT_CALLING_NS: u64 = 20_000_000
+/// Threads that make model calls. A call blocks its thread for as long as the model takes,
+/// so this is how many people can be waiting on the model at once without queueing.
+priv const CALLERS: u64 = 3
 
 priv fn watch_token(mut poll: std.sys.Poller, fd: i32, raw: u64, interest: std.sys.Interest) -> bool needs { std.sys.Poll } {
     let token = std.sys.Token { raw }
@@ -65,7 +75,7 @@ priv fn read_client(mut s: Server, fd: i32, mut out: Vec<stem.hub.Out>) -> bool 
     let ok = loop {
         let msg: Option<stem.wire.Up> = try { stem.wire.take<stem.wire.Up>(mut c.inbox)? } catch { std.Malformed { .. } => break false }
         let .Some(m) = move msg else { break true }
-        if m is .Hello { name } { std.sys.Stdio.eprintln("stem-server: $name joined") }
+        if m is .Hello { name, .. } { std.sys.Stdio.eprintln("stem-server: $name joined") }
         if !s.hub.on_message(fd.to_u64(), move m, mut out) { break false }
     }
     s.conns.insert(fd, move c)
@@ -101,7 +111,23 @@ priv fn save(mut s: Server) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn run(mut s: Server, listener: i32, mut poll: std.sys.Poller) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+/// Hands the model requests the hub has accepted to the workers, and the workers' answers
+/// back to the hub. The loop itself never waits on a model.
+priv fn trade_calls(mut s: Server, bench: std.sync.Mutex<Bench>, mut out: Vec<stem.hub.Out>) {
+    let calls = s.hub.take_calls()
+    s.calls_out += calls.len()
+    let done = bench.with { mut b =>
+        for c in move calls { b.jobs.push(c) }
+        std.mem.take(mut b.done)
+    }
+    for d in move done {
+        if s.calls_out > 0 { s.calls_out -= 1 }
+        let Done { client, id, result } = move d
+        s.hub.on_answer(client, id, move result, mut out)
+    }
+}
+
+priv fn run(mut s: Server, listener: i32, mut poll: std.sys.Poller, bench: std.sync.Mutex<Bench>) needs { std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if !watch_token(mut poll, listener, LISTENER, std.sys.Interest.of(.Readable)) {
         fail std.sys.io(std.sys.IoKind.Invalid, "listener")
     }
@@ -110,7 +136,8 @@ priv fn run(mut s: Server, listener: i32, mut poll: std.sys.Poller) needs { std.
     let unsaved_rounds: u64 = 0
     while true {
         // Wake at least once a second so a quiet moment gets the project saved.
-        let n = std.sys.Poll.wait(mut poll, mut ready, .Some(1_000_000_000))?
+        let calling = s.calls_out > 0
+        let n = std.sys.Poll.wait(mut poll, mut ready, .Some(if calling { WAIT_CALLING_NS } else { WAIT_NS }))?
         for i in 0..ready.len() {
             let ev = ready[i]
             if ev.token.raw == LISTENER {
@@ -133,8 +160,11 @@ priv fn run(mut s: Server, listener: i32, mut poll: std.sys.Poller) needs { std.
             if !open { hang_up(mut s, mut poll, fd, mut out) }
             deliver(mut s, mut poll, mut out)
         }
+        trade_calls(mut s, bench, mut out)
+        deliver(mut s, mut poll, mut out)
         unsaved_rounds = if s.hub.dirty { unsaved_rounds + 1 } else { 0 }
-        if n == 0 || unsaved_rounds > 500 {
+        // A quiet second is the moment to save. A short wait for a model is not one.
+        if (n == 0 && !calling) || unsaved_rounds > 500 {
             save(mut s)
             unsaved_rounds = 0
         }
@@ -166,7 +196,17 @@ priv fn load(path: str) -> stem.hub.Hub needs { std.sys.Fs, std.sys.Stdio } {
 
 /// `STEM_BIND` (default: this machine's Tailscale address, else 127.0.0.1), `STEM_PORT`
 /// (default 7836), `STEM_FILE` (default `project.stem`).
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Process } {
+///
+/// With `ANTHROPIC_API_KEY` in its environment the server offers its model to everyone
+/// who joins and makes their model calls itself; `STEM_MODEL` picks the model. The key is
+/// read here and nowhere else: not from a file, not from the Keychain, and it is never
+/// sent, logged or saved. `STEM_AGENT_STUB=FILE` offers canned replies instead, as the
+/// model `stub`, for development.
+pub fn main() -> u8 {
+    provide { http.Client.Host, stem.llm.KeyStore.None } { serve() }
+}
+
+priv fn serve() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, http.Client, stem.llm.KeyStore } {
     let port_text = std.sys.Env.var("STEM_PORT") ?? "${stem.wire.PORT}"
     let port = try { std.num.parse_u64(port_text)? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
     if port == 0 || port > 65535 {
@@ -182,22 +222,39 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Poll, std.sys.Ne
         }
     }
     let s = Server { hub: load(path), conns: Map.new(), path: path.clone() }
-    let stopped: std.sys.IoError = try {
-        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, port.to_u16()), std.sys.ListenOptions {})?
-        let raw = std.os.into_raw(move listener)
-        let l = std.os.from_raw(raw)
-        let blocked: Option<std.sys.IoError> = try {
-            std.sys.Net.set_nonblocking(l, true)?
-            .None
-        } catch { err => .Some(err) }
-        let _ = std.os.into_raw(move l)
-        if blocked is .Some(err) { fail err }
-        let poll = std.sys.Poll.open()?
-        std.sys.Stdio.eprintln("stem-server: $path on $bind_ip:$port")
-        run(mut s, raw, mut poll)?
-        return 0
-    } catch { err => err }
+    let bench = std.sync.Mutex.new(open_bench())
+    let offer = bench.with { mut b => bench_offer(b) }
+    match offer {
+        .Some(model) => std.sys.Stdio.eprintln(if model == stem.llm.STUB_MODEL { "stem-server: offering canned replies as the model \"stub\" (STEM_AGENT_STUB is set); no real model is called" } else { "stem-server: offering the model $model" }),
+        .None => std.sys.Stdio.eprintln("stem-server: no model to offer (no ANTHROPIC_API_KEY)"),
+    }
+    let nobody: Vec<stem.hub.Out> = []
+    s.hub.offer_model(move offer, mut nobody)
+    let quit = std.sync.Atomic.new(false)
+    let stopped: std.sys.IoError = scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..CALLERS { workers.push_linear(fork { model_loop(bench, quit) }) }
+        let stopped: std.sys.IoError = try {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(ip, port.to_u16()), std.sys.ListenOptions {})?
+            let raw = std.os.into_raw(move listener)
+            let l = std.os.from_raw(raw)
+            let blocked: Option<std.sys.IoError> = try {
+                std.sys.Net.set_nonblocking(l, true)?
+                .None
+            } catch { err => .Some(err) }
+            let _ = std.os.into_raw(move l)
+            if blocked is .Some(err) { fail err }
+            let poll = std.sys.Poll.open()?
+            std.sys.Stdio.eprintln("stem-server: $path on $bind_ip:$port")
+            run(mut s, raw, mut poll, bench)?
+            std.sys.io(std.sys.IoKind.Invalid, "stopped")
+        } catch { err => err }
+        quit.store(true, .Release)
+        Vec.drain_with(move workers) { move t => std.tasks.Task.join_ok(move t) }
+        stopped
+    }
     save(mut s)
+    let _ = std.sync.Mutex.into_inner(move bench)
     std.sys.Stdio.eprintln("stem-server: stopped: ${stopped.path}")
     1
 }

@@ -771,3 +771,95 @@ priv fn desk_call(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Return {
         Wrong { kind, message } => ps.Return.Fail { failure: ps.failure(kind, message) },
     }
 }
+
+// ---------------------------------------------------------------------------
+// The song as text
+// ---------------------------------------------------------------------------
+// Here and not in a file of its own because a `priv fn T.method` can only be called from
+// the file that declares it.
+
+// The song as text, for the prompt a model is given with a request. It uses the same
+// track numbers, bars, steps, names and units as the `song` functions, because it is made
+// from the same `Desk` reads: what it says about the song is what a script would be told.
+
+/// How `describe` writes notes. Part of the prompt: say it once, before the first song.
+pub const DESCRIBE_KEY: str = """
+A song is described one track to a line: its number, name, kind and sound, then its mix,
+then the bars that have clips. Under it is one line for each of those bars.
+- On a synth track a note is written `A2@5`: the note, then the step it starts on. `+3` after
+  it is a length of 3 steps (1 if absent) and `v90` a velocity of 90 (104 if absent).
+- On a drum track each piece is followed by the steps it is hit on: `Kick 1 5 9 13`. `v90`
+  after a step is that hit's velocity (104 if absent).
+"""
+
+priv fn vel_mark(vel: u8) -> str { if vel == VELOCITY { "" } else { "v${vel}" } }
+
+priv fn Desk.describe_bar(d: Desk, row: Row, clip: stem.model.Id) -> str {
+    let notes = d.notes(clip)
+    if notes.is_empty() { return "empty" }
+    if row.kind is .Drums {
+        let parts: Vec<str> = []
+        for i in 0..DRUM_PITCHES.len() {
+            let hits = ""
+            for n in notes {
+                if n.rec.pitch == DRUM_PITCHES[i] { hits.push(" ${n.rec.start / STEP + 1}${vel_mark(n.rec.vel)}") }
+            }
+            if !hits.is_empty() { parts.push("${DRUM_NAMES[i]}${hits}") }
+        }
+        return std.text.join(parts, "; ")
+    }
+    let parts: Vec<str> = []
+    for n in notes {
+        let steps = std.num.max(n.rec.len / STEP, 1u64)
+        let length = if steps == 1 { "" } else { "+${steps}" }
+        parts.push("${pitch_name(n.rec.pitch)}@${n.rec.start / STEP + 1}${length}${vel_mark(n.rec.vel)}")
+    }
+    std.text.join(parts, " ")
+}
+
+priv fn tenths(milli: f64) -> str { number(milli / 10.0) }
+
+priv fn Desk.describe(d: Desk) -> str {
+    let out = "Tempo ${number(d.project.tempo.rec.to_f64() / 1000.0)} BPM, swing ${tenths(d.project.swing().to_f64())}.\n"
+    let rows = d.rows()
+    if rows.is_empty() { out.push("No tracks.\n") }
+    for row in rows {
+        let kind = if row.kind is .Drums { "drums" } else { "synth, sound ${patch_name(row.patch)}" }
+        let mute = if row.mix.mute { ", muted" } else { "" }
+        out.push("${row.number} \"${row.name}\": ${kind}. Volume ${tenths(row.mix.gain_milli.to_f64())}, pan ${tenths(row.mix.pan_milli.to_f64())}, reverb ${tenths(row.mix.reverb_milli.to_f64())}, delay ${tenths(row.mix.delay_milli.to_f64())}${mute}. ")
+        let bars = d.bars(row.id)
+        if bars.is_empty() {
+            out.push("No clips.\n")
+            continue
+        }
+        let names: Vec<str> = []
+        for b in bars { names.push("${b}") }
+        out.push("Clips in bars ${list(names)}.\n")
+        for b in bars {
+            if d.clip(row.id, b - 1) is .Some(clip) { out.push("  bar ${b}: ${d.describe_bar(row, clip)}\n") }
+        }
+    }
+    out
+}
+
+/// The song as a model is shown it: tempo and swing, then every track with its number,
+/// name, sound and mix, the bars that have clips, and the notes of each. `DESCRIBE_KEY`
+/// says how to read it.
+pub fn describe(project: stem.model.Project) -> str {
+    let d = desk_open(project.snapshot(), Context { client: 0, next_seq: 1 }, Limits {})
+    d.describe()
+}
+
+/// A track's number as scripts count it, from 1 at the top.
+pub fn track_number(project: stem.model.Project, track: stem.model.Id) -> Option<u64> {
+    let d = desk_open(project.snapshot(), Context { client: 0, next_seq: 1 }, Limits {})
+    for row in d.rows() { if row.id == track { return .Some(row.number) } }
+    .None
+}
+
+/// A track's name, by its number from 1.
+pub fn track_name(project: stem.model.Project, number: u64) -> Option<str> {
+    let d = desk_open(project.snapshot(), Context { client: 0, next_seq: 1 }, Limits {})
+    for row in d.rows() { if row.number == number { return .Some(row.name.clone()) } }
+    .None
+}

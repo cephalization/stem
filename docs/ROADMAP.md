@@ -60,12 +60,58 @@ of 2026-12-23). Four branches run in parallel, then get joined.
 - Found in L2, not fixed: knobs need the value at the start of a drag kept in `State`
   (`ui` reports only the pointer); none of the keys suggested in `docs/DESIGN.md` under Keys
   is bound; the phone host does not register the label font; `ui` has no letter-spacing.
-- L5. Join them (unclaimed until L1 to L4 land): the ledger column and ask box in the
-  window, the agent run (prompt, model call off the UI thread, script, ledger line), and a
-  settings page.
-  Also: source `.env` in the scripts that run stem and document it in `AGENTS.md`; the
-  server offers its model to clients (new wire messages, server makes the call); the agent is
-  hidden when nothing is configured; keys go in the keychain.
+- L5. Join them, in two steps.
+  - L5a. Everything behind the ask box, with nothing drawn. `l5a-agent-run`: built on the
+    branch, 2026-12-23. Checked by tests and by hand through `stem-cli` against a server,
+    both with a stubbed model (`STEM_AGENT_STUB`); **no call to a real model has been made**.
+    `docs/ARCHITECTURE.md`, "A request to the agent", says how it works. Done:
+    the `agent` package (prompt, reply parsing, run with one retry); the server's model
+    (wire messages, a protocol version, hub queue, calls on server worker threads);
+    the app's side (`app/agent.blood`: availability, ask, cancel, the run off the UI
+    thread, the ledger line, settings and key messages); `stem-cli ask | ledger | undo |
+    redo`; `.env` loaded by `scripts/serve`, `scripts/preview` and `scripts/run`.
+  - L5b. Draw it (unclaimed): the ledger column, the ask box and a settings page. What a
+    view has to work with:
+    - Ask box: show it when `agent_ready(s)`; otherwise `agent_off_words(s)` says what to
+      do. Send `Msg.AgentAsk { text }` and `Msg.AgentCancel`. While `agent_busy(s)`:
+      `w_agent_working(agent_elapsed_ms(s))`, and `s.agent.run` has the request, route and
+      model. Afterwards `s.agent.question` or `s.agent.error` (with `error_detail` and
+      `error_script`) is set, or neither; `s.agent.last_line` is the new ledger line,
+      already selected. Strings: `app/words_agent.blood`.
+    - The ask box needs a text field of its own and its draft text in `State`; a key typed
+      into settings needs the same, and must not be echoed. Neither exists yet.
+      `returns_keys` in `app/state.blood` decides which messages hand the keyboard back to
+      the instrument keys: `AgentAsk` does, typing a model name does not.
+    - Settings page: `agent_choices(s)` lists the models (`ModelChoice.label()`,
+      `.chosen`, `.ready`), `PROVIDERS` and `Provider.label()` the providers,
+      `agent_key_source(s, p)` with `w_key_source` where a key is. Send `SetProvider`,
+      `SetModel`, `SetDefer`, then `SaveSettings` (the first three change memory only and
+      set `s.agent.unsaved`); `SetKey` and `RemoveKey` act at once. Trouble is in
+      `s.agent.settings_error`.
+  - Not done or not known, for L5b and after:
+    - The prompt, the `ASK:` convention and the retry have never met a real model. The
+      first live session should time `claude-sonnet-5-6` against the others (L4's note).
+    - The reply does not stream, so nothing shows until the script is back.
+    - Cancel is local: a call already with the server's model runs to its end there, and
+      until it does the server answers that person's next request `Agent busy. Try again.`
+    - The script runs on the UI thread when the reply arrives (0.1 to 2 ms measured; a
+      runaway script is stopped after at most a second, and the window waits that long).
+    - One request at a time per person. A second `AgentAsk` while one is in flight is dropped.
+    - A question from the agent is a ledger line everyone sees. Answering it is a new
+      request: the agent is not shown the earlier exchange.
+    - The model sees the song as it was when asked. Edits made while it thinks are not
+      re-read by it; the script does run against the newer song.
+    - The server's model is Claude only, chosen by `STEM_MODEL`; it reads no settings file.
+      It makes at most three calls at once and has no budget or rate limit beyond one
+      request per client. Nothing tells clients when its key stops working.
+    - `stem-cli ask` writes the script's own change line (`Set tempo to 98 BPM`) where the
+      app writes its own (`Tempo 98 bpm`): two wordings for one thing, in one ledger.
+    - The phone build links the agent and can use a server's model, but has no key store
+      (`llm`'s Keychain shim is linked for macOS only) and nothing drawn.
+    - `app/agent_tests.blood` drives a hub over a real loopback socket; `server`'s own
+      socket loop and worker threads were run only by hand.
+    - `stem-server` killed within a second of an edit loses that edit: it saves on a quiet
+      second and has no signal handler. Older than this branch; seen while testing it.
 
 Known problems in Milestone L:
 
@@ -85,14 +131,15 @@ Known problems in Milestone L:
   stay in the ledger.
 - A line whose every slot was changed by someone since is still marked undone, though
   undoing it changed nothing.
-- `stem-cli` edits and the starter and demo loops write no ledger line.
+- `stem-cli` edits other than `ask`, and the starter and demo loops, write no ledger line.
 - A line's text is fixed when it is written. A track renamed later keeps its old name in
   old lines; the change lines of an open row use the name it has now.
 - The ledger says `volume 65%` because the fader is 0 to 100. `docs/DESIGN.md` gives
   `Pad volume −3 dB` as the example; that needs the fader in dB first.
 - Status-line strings are still inline in `app/state.blood`.
-- An old build drops its connection when it is sent a ledger line: rebuild every machine
-  and restart the server together.
+- Builds from before `l5a-agent-run` cannot join a server built after it, or the other way
+  round (wire protocol 2: `stem.wire.VERSION`). Rebuild every machine and restart the
+  server together.
 
 ## Next
 

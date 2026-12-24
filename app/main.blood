@@ -74,13 +74,34 @@ priv fn midi_loop(desk: std.sync.Mutex<MidiDesk>, player: std.sync.Mutex<stem.en
     stem.mididev.Midi.stop()
 }
 
+/// Makes this machine's model calls until `quit` is set, on a thread of its own: a call
+/// blocks for as long as the model takes, and the window must not. It takes calls from the
+/// desk and leaves the replies there for the next tick (`agent_in`). One call at a time,
+/// which is all one person's ask box makes.
+priv fn agent_loop(desk: std.sync.Mutex<AgentDesk>, quit: std.sync.Atomic<bool>) needs { http.Client, std.sys.Clock } {
+    while !quit.load(.Acquire) {
+        let next = desk.with { mut d => d.next() }
+        let .Some(call) = move next else {
+            std.time.sleep(std.time.millis(10))
+            continue
+        }
+        let AgentCall { id, system, messages, settings, key, canned } = move call
+        let got: Result<stem.llm.Reply, stem.llm.Error> = match move canned {
+            .Some(c) => c,
+            .None => try stem.llm.complete_with(settings, key, system, messages),
+        }
+        let done = AgentDone.from(id, move got)
+        desk.with { mut d => d.done.push(done.clone()) }
+    }
+}
+
 /// `stem-app [SERVER_IP[:PORT]]`, or `STEM_SERVER=ip`: connect to that server at launch. With
 /// neither, opens the project made alone, as it was left: it is saved a moment after every
 /// change to `solo.stem` in `$STEM_HOME` (default `~/Library/Application Support/stem`).
 /// The first time, that is a starter loop. Connect later from the top bar.
 /// `STEM_NAME` sets the name others see; without it, it is this machine's Tailscale name.
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, stem.audiodev.Device, stem.mididev.Midi, std.tasks.PoolTasks } {
+    provide { std.sys.Host, ui.WindowHost, stem.audiodev.Device, stem.mididev.Midi, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, stem.keychain.Keychain, stem.keychain.Store(stem.keychain.SERVICE.clone()) } {
         if stem.audiodev.Device.start(stem.engine.SAMPLE_RATE.to_u32(), 2, 1024) != 0 { return 3 }
         let name = my_name()
         let rnd = try { std.rand.below(0x7fff_ffff)? } catch { std.os.Errno { .. } => 1 }
@@ -127,9 +148,14 @@ pub fn main() -> u8 {
         let clock = std.sync.Atomic.new(0u64)
         let desk = std.sync.Mutex.new(MidiDesk.new())
         midi_aim(state, desk)
+        // The agent: settings from `dir`, keys from the environment and then the Keychain.
+        // With neither, and no server model, it is simply absent.
+        agent_open(mut state, dir)
+        let asks = std.sync.Mutex.new(AgentDesk.new(stem.llm.stub_from_env()))
         let code = scope {
             let t = fork { audio_loop(player, quit, tick, clock) }
             let m = fork { midi_loop(desk, player, quit, clock) }
+            let a = fork { agent_loop(asks, quit) }
             let r = ui.app.Runner.open<u8, Msg>()
             r.font(MONO, MONO_FACE)
             r.font(LABEL, LABEL_FACE, LABEL_WEIGHT)
@@ -141,9 +167,13 @@ pub fn main() -> u8 {
                 sh.every("tick", std.time.millis(33), Msg.Tick)
             }, { _id, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds =>
                 // What MIDI keys have played since the last tick is captured before it.
-                if msg is Msg.Tick { midi_in(mut s, mut cmds, desk, player, tick, clock) }
+                if msg is Msg.Tick {
+                    midi_in(mut s, mut cmds, desk, player, tick, clock)
+                    agent_in(mut s, mut cmds, asks, player, tick, clock)
+                }
                 update(mut s, move msg, mut cmds, player, tick, clock)
                 midi_aim(s, desk)
+                agent_out(mut s, asks, dir)
                 autosave(mut s, dir)
             }) {}
             r.close()
@@ -151,6 +181,7 @@ pub fn main() -> u8 {
             quit.store(true, .Release)
             std.tasks.Task.join_ok(move t)
             std.tasks.Task.join_ok(move m)
+            std.tasks.Task.join_ok(move a)
             code
         }
         // Whatever changed in the last moment before quitting.
@@ -159,6 +190,7 @@ pub fn main() -> u8 {
         stem.audiodev.Device.stop()
         let _ = std.sync.Mutex.into_inner(move player)
         let _ = std.sync.Mutex.into_inner(move desk)
+        let _ = std.sync.Mutex.into_inner(move asks)
         code
     }
 }

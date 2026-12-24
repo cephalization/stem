@@ -7,24 +7,25 @@ priv fn tempo(time: u64, client: u32, bpm: u32) -> stem.model.Op {
 test "a newcomer gets an id, the project, and the people already here" {
     let h = Hub.new()
     let out: Vec<Out> = []
-    assert h.on_message(1, .Hello { name: "tony" }, mut out)
+    assert h.on_message(1, .Hello { name: "tony", version: stem.wire.VERSION }, mut out)
     assert h.on_message(1, .Ops { ops: [tempo(1, 1, 90)] }, mut out)
     out.clear()
 
-    assert h.on_message(2, .Hello { name: "sam" }, mut out)
-    assert out.len() == 2
+    assert h.on_message(2, .Hello { name: "sam", version: stem.wire.VERSION }, mut out)
+    assert out.len() == 3
     assert out[0].conn == 2
     assert out[0].msg == stem.wire.Down.Welcome { client: 2, ops: [tempo(1, 1, 90)], peers: [stem.wire.Peer { client: 1, name: "tony" }] }
-    assert out[1].conn == 1
-    assert out[1].msg == stem.wire.Down.Joined { peer: stem.wire.Peer { client: 2, name: "sam" } }
+    assert out[1].conn == 2 && out[1].msg == stem.wire.Down.Offer { model: .None }
+    assert out[2].conn == 1
+    assert out[2].msg == stem.wire.Down.Joined { peer: stem.wire.Peer { client: 2, name: "sam" } }
 }
 
 test "edits are merged and relayed to everyone else, once" {
     let h = Hub.new()
     let out: Vec<Out> = []
-    h.on_message(1, .Hello { name: "a" }, mut out)
-    h.on_message(2, .Hello { name: "b" }, mut out)
-    h.on_message(3, .Hello { name: "c" }, mut out)
+    h.on_message(1, .Hello { name: "a", version: stem.wire.VERSION }, mut out)
+    h.on_message(2, .Hello { name: "b", version: stem.wire.VERSION }, mut out)
+    h.on_message(3, .Hello { name: "c", version: stem.wire.VERSION }, mut out)
     out.clear()
 
     assert h.on_message(2, .Ops { ops: [tempo(5, 2, 140)] }, mut out)
@@ -41,8 +42,8 @@ test "edits are merged and relayed to everyone else, once" {
 test "playheads and selections are relayed but not stored, and leaving is announced" {
     let h = Hub.new()
     let out: Vec<Out> = []
-    h.on_message(1, .Hello { name: "a" }, mut out)
-    h.on_message(2, .Hello { name: "b" }, mut out)
+    h.on_message(1, .Hello { name: "a", version: stem.wire.VERSION }, mut out)
+    h.on_message(2, .Hello { name: "b", version: stem.wire.VERSION }, mut out)
     h.saved()
     out.clear()
 
@@ -72,14 +73,14 @@ test "speaking before hello, or saying hello twice, ends the connection" {
     let h = Hub.new()
     let out: Vec<Out> = []
     assert !h.on_message(9, .Ops { ops: [] }, mut out)
-    assert h.on_message(9, .Hello { name: "x" }, mut out)
-    assert !h.on_message(9, .Hello { name: "x" }, mut out)
+    assert h.on_message(9, .Hello { name: "x", version: stem.wire.VERSION }, mut out)
+    assert !h.on_message(9, .Hello { name: "x", version: stem.wire.VERSION }, mut out)
 }
 
 test "a saved project reloads and never reuses a client id" {
     let h = Hub.new()
     let out: Vec<Out> = []
-    h.on_message(1, .Hello { name: "a" }, mut out)
+    h.on_message(1, .Hello { name: "a", version: stem.wire.VERSION }, mut out)
     h.on_message(1, .Ops { ops: [tempo(2, 1, 77)] }, mut out)
     assert h.dirty
     let bytes = h.saved()
@@ -88,7 +89,7 @@ test "a saved project reloads and never reuses a client id" {
     let again = Hub.load(bytes)?
     assert again.project.tempo.rec == 77_000
     out.clear()
-    again.on_message(4, .Hello { name: "b" }, mut out)
+    again.on_message(4, .Hello { name: "b", version: stem.wire.VERSION }, mut out)
     assert out[0].msg == stem.wire.Down.Welcome { client: 2, ops: [tempo(2, 1, 77)], peers: [] }
 
     let bad = try { Hub.load(b"nope")?; false } catch { std.Malformed { .. } => true }
@@ -112,8 +113,8 @@ priv fn commit_each(mut r: stem.model.Replica, move bodies: Vec<stem.model.Body>
 test "two people and a restarted server agree on the ledger" {
     let h = Hub.new()
     let out: Vec<Out> = []
-    h.on_message(1, .Hello { name: "tony" }, mut out)
-    h.on_message(2, .Hello { name: "sam" }, mut out)
+    h.on_message(1, .Hello { name: "tony", version: stem.wire.VERSION }, mut out)
+    h.on_message(2, .Hello { name: "sam", version: stem.wire.VERSION }, mut out)
     let a = stem.model.Replica.new(1)
     let b = stem.model.Replica.new(2)
 
@@ -138,7 +139,7 @@ test "two people and a restarted server agree on the ledger" {
     let again = Hub.load(h.saved())?
     assert again.project.ledger.get_view(line) is .Some(s) && s.rec.undone && s.rec.line == "Tempo 90 bpm"
     out.clear()
-    again.on_message(7, .Hello { name: "ana" }, mut out)
+    again.on_message(7, .Hello { name: "ana", version: stem.wire.VERSION }, mut out)
     let c = stem.model.Replica.new(3)
     if out[0].msg is .Welcome { ops: all, .. } { for op in all { c.receive(op) } }
     assert c.project.ledger_lines() == a.project.ledger_lines() && c.project.tempo.rec == 120_000
@@ -150,7 +151,7 @@ test "two people and a restarted server agree on the ledger" {
 test "a file saved before the ledger still loads, and anything else is refused" {
     let h = Hub.new()
     let out: Vec<Out> = []
-    h.on_message(1, .Hello { name: "a" }, mut out)
+    h.on_message(1, .Hello { name: "a", version: stem.wire.VERSION }, mut out)
     h.on_message(1, .Ops { ops: [tempo(2, 1, 77)] }, mut out)
     let now = h.saved()
     assert now[4] == 3
@@ -163,4 +164,116 @@ test "a file saved before the ledger still loads, and anything else is refused" 
     older[4] = 1
     let refused = try { Hub.load(older)?; false } catch { std.Malformed { .. } => true }
     assert refused
+}
+
+priv fn ask(text: str) -> stem.wire.ModelAsk {
+    stem.wire.ModelAsk { system: "sys", turns: [stem.wire.ModelTurn { assistant: false, text: text.clone() }], max_tokens: 100_000 }
+}
+
+priv fn said(text: str) -> stem.wire.ModelSaid { stem.wire.ModelSaid { text: text.clone(), model: "m", input: 10, output: 2 } }
+
+test "a build that speaks another protocol is turned away" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    assert !h.on_message(1, .Hello { name: "old", version: stem.wire.VERSION - 1 }, mut out)
+    assert out.len() == 0 && h.member_count() == 0
+}
+
+test "the server's model is told to newcomers, and to everyone when it changes" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    h.offer_model(.Some("claude-sonnet-5-6"), mut out)
+    assert out.len() == 0
+    h.on_message(1, .Hello { name: "a", version: stem.wire.VERSION }, mut out)
+    assert out.len() == 2 && out[1].conn == 1 && out[1].msg == stem.wire.Down.Offer { model: .Some("claude-sonnet-5-6") }
+    h.on_message(2, .Hello { name: "b", version: stem.wire.VERSION }, mut out)
+    out.clear()
+
+    // Saying the same again is not news.
+    h.offer_model(.Some("claude-sonnet-5-6"), mut out)
+    assert out.len() == 0
+    h.offer_model(.None, mut out)
+    assert out.len() == 2 && out[0].conn == 1 && out[1].conn == 2
+    assert out[0].msg == stem.wire.Down.Offer { model: .None }
+}
+
+test "a model request is queued for the server and answered to the asker alone" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    h.offer_model(.Some("m"), mut out)
+    h.on_message(1, .Hello { name: "a", version: stem.wire.VERSION }, mut out)
+    h.on_message(2, .Hello { name: "b", version: stem.wire.VERSION }, mut out)
+    h.saved()
+    out.clear()
+
+    assert h.on_message(2, .Model { id: 5, ask: ask("louder") }, mut out)
+    // Nothing is sent yet and the project is untouched: the hub only queues the call.
+    assert out.len() == 0 && !h.dirty
+    let calls = h.take_calls()
+    assert calls.len() == 1 && calls[0].client == 2 && calls[0].id == 5
+    assert calls[0].ask.turns[0].text == "louder" && calls[0].ask.max_tokens == stem.wire.MODEL_TOKENS_MOST
+    assert h.take_calls().len() == 0
+
+    // Edits by others flow while the call is out.
+    assert h.on_message(1, .Ops { ops: [tempo(1, 1, 90)] }, mut out)
+    assert out.len() == 1 && out[0].conn == 2
+    out.clear()
+
+    h.on_answer(2, 5, .Ok(said("song.setTempo(98)")), mut out)
+    assert out.len() == 1 && out[0].conn == 2
+    assert out[0].msg == stem.wire.Down.Said { id: 5, said: said("song.setTempo(98)") }
+    // An answer nobody is waiting for goes nowhere.
+    out.clear()
+    h.on_answer(2, 5, .Ok(said("again")), mut out)
+    h.on_answer(1, 5, .Ok(said("not theirs")), mut out)
+    assert out.len() == 0
+
+    // A failure reaches the asker the same way, and they can ask again afterwards.
+    assert h.on_message(2, .Model { id: 6, ask: ask("busier") }, mut out)
+    h.on_answer(2, 6, .Err(.Failed { words: "No reply in time. Try again." }), mut out)
+    assert out.len() == 1 && out[0].msg == stem.wire.Down.Refused { id: 6, why: .Failed { words: "No reply in time. Try again." } }
+    assert h.on_message(2, .Model { id: 7, ask: ask("busier") }, mut out)
+    assert h.take_calls().len() == 2
+}
+
+test "model requests are refused with no model, one already out, or too much text" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    h.on_message(1, .Hello { name: "a", version: stem.wire.VERSION }, mut out)
+    out.clear()
+    // Someone who has not said hello is breaking protocol.
+    assert !h.on_message(9, .Model { id: 1, ask: ask("x") }, mut out)
+
+    assert h.on_message(1, .Model { id: 1, ask: ask("x") }, mut out)
+    assert out.len() == 1 && out[0].msg == stem.wire.Down.Refused { id: 1, why: .NoModel }
+    assert h.take_calls().len() == 0
+    out.clear()
+
+    h.offer_model(.Some("m"), mut out)
+    out.clear()
+    assert h.on_message(1, .Model { id: 2, ask: stem.wire.ModelAsk { system: "", turns: [], max_tokens: 10 } }, mut out)
+    assert out.len() == 1 && out[0].msg == stem.wire.Down.Refused { id: 2, why: .TooLarge }
+    out.clear()
+
+    assert h.on_message(1, .Model { id: 3, ask: ask("x") }, mut out)
+    assert h.on_message(1, .Model { id: 4, ask: ask("y") }, mut out)
+    assert out.len() == 1 && out[0].msg == stem.wire.Down.Refused { id: 4, why: .Busy }
+    assert h.take_calls().len() == 1
+}
+
+test "an answer for someone who left is dropped, even if their connection number is reused" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    h.offer_model(.Some("m"), mut out)
+    h.on_message(1, .Hello { name: "a", version: stem.wire.VERSION }, mut out)
+    assert h.on_message(1, .Model { id: 1, ask: ask("x") }, mut out)
+    let calls = h.take_calls()
+    h.on_close(1, mut out)
+    h.on_message(1, .Hello { name: "b", version: stem.wire.VERSION }, mut out)
+    out.clear()
+    h.on_answer(calls[0].client, calls[0].id, .Ok(said("late")), mut out)
+    assert out.len() == 0
+    // The newcomer on that connection is not held up by it.
+    assert h.on_message(1, .Model { id: 1, ask: ask("y") }, mut out)
+    assert h.take_calls().len() == 1
 }

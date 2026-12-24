@@ -132,7 +132,7 @@ priv fn connect_to_port(mut s: stem.State) -> bool needs { std.sys.Net } {
     true
 }
 
-priv fn step(mut app: App, h: u64, ev: ui.engine.HostEvent, reduce_motion: bool, text: [u8]) -> u32 needs { std.sys.Net, ui.WindowHost, stem.audiodev.Device } {
+priv fn step(mut app: App, h: u64, ev: ui.engine.HostEvent, reduce_motion: bool, text: [u8]) -> u32 needs { std.sys.Net, std.sys.Clock, ui.WindowHost, stem.audiodev.Device } {
     feed(mut app)
     app.surface.window.prefer(if reduce_motion { .Reduced } else { .Full })
     if ev.t_ns - app.ticked_ns >= TICK_NS {

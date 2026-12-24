@@ -1,7 +1,7 @@
 namespace stem.cli
 
 priv fn usage() needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: stem IP[:PORT] show | starter | tempo BPM | note TRACK PITCH STEP | watch")
+    std.sys.Stdio.eprintln(USAGE)
 }
 
 /// Pumps until `done` says so or `ms` milliseconds pass. Returns whether `done` was reached.
@@ -57,7 +57,12 @@ priv fn first_clip(p: stem.model.Project, n: u64) -> Option<stem.model.Id> {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random } {
+/// `stem-cli IP[:PORT] COMMAND`. `ask`, `ledger`, `undo` and `redo` are in `ask.blood`.
+pub fn main() -> u8 {
+    provide { http.Client.Host, stem.llm.KeyStore.None } { run() }
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Fs, http.Client, stem.llm.KeyStore } {
     let args = std.os.args()
     if args.len() < 2 {
         usage()
@@ -117,6 +122,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clo
         }
         let id = s.replica.fresh_id()
         s.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch: nums[1].to_u8(), vel: 100, start: nums[2] * stem.model.PPQ / 4, len: stem.model.PPQ / 4 } })
+    } else if cmd == "ask" && (args.len() == 3 || (args.len() == 4 && args[2] == "--local")) {
+        let code = ask(mut s, args[args.len() - 1], args.len() == 4)
+        if code != 0 { return code }
+    } else if cmd == "ledger" && args.len() == 2 {
+        ledger(s)
+    } else if (cmd == "undo" || cmd == "redo") && args.len() == 3 {
+        let n = try { std.num.parse_u64(args[2])? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
+        let code = flip(mut s, n, cmd == "undo")
+        if code != 0 { return code }
     } else if cmd == "watch" {
         // Prints the project every time someone changes it, until the server goes away.
         show(s)

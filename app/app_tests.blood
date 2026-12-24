@@ -6,7 +6,7 @@ priv fn fresh() -> State {
     s
 }
 
-priv fn send(mut s: State, move msg: Msg, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net } {
+priv fn send(mut s: State, move msg: Msg, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net, std.sys.Clock } {
     let cmds = ui.Cmds.new<Msg>()
     let tick = std.sync.Atomic.new(0u64)
     let clock = std.sync.Atomic.new(0u64)
@@ -89,7 +89,7 @@ priv fn bench() -> Bench {
 }
 
 /// Handles `msg` with the audio clock at `frames`.
-priv fn at(mut b: Bench, frames: u64, move msg: Msg, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net } {
+priv fn at(mut b: Bench, frames: u64, move msg: Msg, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net, std.sys.Clock } {
     b.clock.store(frames, .Release)
     let cmds = ui.Cmds.new<Msg>()
     update(mut b.s, move msg, mut cmds, player, b.tick, b.clock)

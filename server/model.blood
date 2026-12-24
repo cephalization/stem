@@ -1,0 +1,93 @@
+namespace stem.server
+
+// The server's model: the calls it makes for its clients, off the loop that relays edits.
+// `stem.hub` decides which requests to accept and queues them; the loop moves them to the
+// `Bench`; a few worker threads take them from there, call the model, and leave the
+// answers on the bench for the loop to hand back to the hub. A slow model holds up a
+// worker, never the loop.
+
+/// The answer to one `stem.hub.Call`.
+priv struct Done { client: u32, id: u32, result: Result<stem.wire.ModelSaid, stem.wire.ModelFault> }
+
+/// What the loop and the workers share, behind a lock held only to move things on and off.
+priv struct Bench {
+    jobs: Vec<stem.hub.Call> = []
+    done: Vec<Done> = []
+    settings: stem.llm.Settings
+    /// This server's own key, from its environment. It goes into a request header and
+    /// nowhere else.
+    key: stem.llm.Key
+    stub: Option<stem.llm.Stub> = .None
+}
+
+/// Reads what this server can call a model with: `STEM_AGENT_STUB`, else the key in
+/// `ANTHROPIC_API_KEY`. `STEM_MODEL` names the model. Nothing is read from a file.
+priv fn open_bench() -> Bench needs { std.sys.Env, std.sys.Fs, stem.llm.KeyStore } {
+    let stub = stem.llm.stub_from_env()
+    let settings = stem.llm.Settings.new().with_env()
+    if stub is .Some(_) { return Bench { settings: settings.for_stub(), key: stem.llm.Key.none(), stub: move stub } }
+    let key = stem.llm.find_key(settings)
+    Bench { settings: move settings, key: move key }
+}
+
+/// The model this server can offer, if any.
+priv fn bench_offer(b: Bench) -> Option<str> {
+    if b.stub is .Some(_) || b.key.is_set() { .Some(b.settings.claude.model.clone()) } else { .None }
+}
+
+/// One piece of work for a worker: the request, and either a canned reply or what to
+/// call the model with.
+priv struct Work {
+    call: stem.hub.Call
+    settings: stem.llm.Settings
+    key: stem.llm.Key
+    canned: Option<Result<stem.llm.Reply, stem.llm.Error>>
+}
+
+priv fn bench_next(mut b: Bench) -> Option<Work> {
+    let .Some(call) = b.jobs.try_remove(0) else { return .None }
+    let canned: Option<Result<stem.llm.Reply, stem.llm.Error>> = if std.mem.take(mut b.stub) is .Some(stub) {
+        let st = move stub
+        let said = try st.say()
+        b.stub = .Some(move st)
+        .Some(move said)
+    } else { .None }
+    let settings = stem.llm.Settings { max_tokens: call.ask.max_tokens, ..b.settings.clone() }
+    .Some(Work { call: move call, settings: move settings, key: b.key.clone(), canned: move canned })
+}
+
+priv fn turns_of(ask: stem.wire.ModelAsk) -> Vec<stem.llm.Message> {
+    [if t.assistant { stem.llm.Message.assistant(t.text) } else { stem.llm.Message.user(t.text) } for t in ask.turns]
+}
+
+/// A reply as it goes back over the wire. An error goes as its words alone: they never
+/// hold the key or anything the provider wrote.
+pub fn to_wire(move got: Result<stem.llm.Reply, stem.llm.Error>) -> Result<stem.wire.ModelSaid, stem.wire.ModelFault> {
+    match move got {
+        .Ok(r) => .Ok(stem.wire.ModelSaid { text: r.text.clone(), model: r.model.clone(), input: r.usage.input + r.usage.cache_read + r.usage.cache_write, output: r.usage.output }),
+        .Err(e) => .Err(.Failed { words: e.words() }),
+    }
+}
+
+/// Makes one model call for a client, with this server's key.
+priv fn answer(move w: Work) -> Done needs { http.Client, std.sys.Clock } {
+    let Work { call, settings, key, canned } = move w
+    let got: Result<stem.llm.Reply, stem.llm.Error> = match move canned {
+        .Some(c) => c,
+        .None => try stem.llm.complete_with(settings, key, call.ask.system, turns_of(call.ask)),
+    }
+    Done { client: call.client, id: call.id, result: to_wire(move got) }
+}
+
+/// A worker: takes requests off the bench and answers them, until `quit`.
+priv fn model_loop(bench: std.sync.Mutex<Bench>, quit: std.sync.Atomic<bool>) needs { http.Client, std.sys.Clock } {
+    while !quit.load(.Acquire) {
+        let next = bench.with { mut b => bench_next(mut b) }
+        let .Some(work) = move next else {
+            std.time.sleep(std.time.millis(5))
+            continue
+        }
+        let done = answer(move work)
+        bench.with { mut b => b.done.push(done.clone()) }
+    }
+}

@@ -1,0 +1,52 @@
+namespace stem.agent
+
+/// What a model's reply turned out to be.
+@derive(Eq)
+pub enum Parsed {
+    /// A script to run.
+    Script { code: str },
+    /// A question for the person instead of a change.
+    Question { text: str },
+    /// Nothing that can be used.
+    Unusable,
+}
+
+/// The longest question kept, in bytes.
+priv const QUESTION_MOST: u64 = 120
+
+priv fn starts_with_mark(t: str) -> bool {
+    if t.len() < ASK_MARK.len() { return false }
+    for i in 0..ASK_MARK.len() {
+        if std.text.ascii_lower(t.byte(i)) != std.text.ascii_lower(ASK_MARK.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn first_line(t: str) -> str {
+    match std.text.lines(t).get_view(0) {
+        .Some(l) => l.trim(),
+        .None => "",
+    }
+}
+
+/// Reads a reply. A reply whose first line starts with `ASK:` is a question. Otherwise
+/// the script is what the first ``` block holds, or the whole reply if it has no block.
+pub fn parse_reply(text: str) -> Parsed {
+    let t = text.trim()
+    if t.is_empty() { return .Unusable }
+    if starts_with_mark(t) {
+        let line = first_line(t)
+        let q = line[ASK_MARK.len()..line.len()].trim()
+        if q.is_empty() { return .Unusable }
+        if q.len() > QUESTION_MOST { return .Question { text: "${q[0..q.floor_char_boundary(QUESTION_MOST)].trim()}…" } }
+        return .Question { text: q }
+    }
+    let open = std.text.find(t, "```") ?? t.len()
+    if open == t.len() { return .Script { code: t } }
+    // The block starts on the line after the fence, whatever language the fence names.
+    let body = std.text.find_from(t, "\n", open) ?? t.len()
+    if body == t.len() { return .Unusable }
+    let close = std.text.find_from(t, "```", body) ?? t.len()
+    let code = t[body..close].trim()
+    if code.is_empty() { .Unusable } else { .Script { code } }
+}

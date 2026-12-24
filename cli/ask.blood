@@ -1,0 +1,191 @@
+namespace stem.cli
+
+// `ask`, `ledger`, `undo` and `redo`: the agent and the ledger without the window.
+// `ask` does what the app does (`app/agent.blood`): build the prompt, call the model by
+// the route the settings choose, run the script against the song, make its edits and
+// write one ledger line. Keys come from the environment only; this tool never reads the
+// Keychain. `STEM_AGENT_STUB=FILE` stands in for this machine's model with canned
+// replies, and is announced on every run.
+
+priv fn out(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+priv fn home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("STEM_HOME") is .Some(d) { return d }
+    let home = std.sys.home_dir() ?? "."
+    "$home/Library/Application Support/stem"
+}
+
+/// How long to wait on the server's model: longer than it waits on its provider.
+priv const SERVER_WAIT_MS: u64 = 150_000
+
+/// Asks the server's model and pumps the session until it answers.
+priv fn ask_server(mut s: stem.client.Session, id: u32, job: stem.agent.Job, max_tokens: u32) -> Result<stem.agent.Reply, str> needs { std.sys.Net, std.sys.Clock } {
+    let turns = [stem.wire.ModelTurn { assistant: m.assistant, text: m.text.clone() } for m in job.messages]
+    if !s.ask_model(id, stem.wire.ModelAsk { system: job.system.clone(), turns: move turns, max_tokens }) { return .Err("Connection lost. Ask again.") }
+    let events: Vec<stem.client.Event> = []
+    for _ in 0..SERVER_WAIT_MS / 5 {
+        events.clear()
+        s.pump(mut events)
+        for e in events {
+            match e {
+                stem.client.Event.Said { id: got, said } => if got == id { return .Ok(stem.agent.Reply { text: said.text.clone(), input: said.input, output: said.output }) },
+                stem.client.Event.Refused { id: got, why } => if got == id {
+                    return .Err(match why {
+                        .NoModel => "Server has no model. Choose one in Settings.",
+                        .Busy => "Agent busy. Try again.",
+                        .TooLarge => "Request too large. Shorten it.",
+                        .Failed { words } => words.clone(),
+                    })
+                },
+                stem.client.Event.Lost => return .Err("Connection lost. Ask again."),
+                _ => {}
+            }
+        }
+        std.time.sleep(std.time.millis(5))
+    }
+    .Err(stem.llm.Error.TimedOut.words())
+}
+
+priv fn ask_local(settings: stem.llm.Settings, mut stub: Option<stem.llm.Stub>, job: stem.agent.Job) -> Result<stem.agent.Reply, str> needs { http.Client, std.sys.Clock, std.sys.Env, stem.llm.KeyStore } {
+    let turns = [if m.assistant { stem.llm.Message.assistant(m.text) } else { stem.llm.Message.user(m.text) } for m in job.messages]
+    let got: Result<stem.llm.Reply, stem.llm.Error> = if std.mem.take(mut stub) is .Some(st) {
+        let st2 = move st
+        let said = try st2.say()
+        stub = .Some(move st2)
+        said
+    } else {
+        try stem.llm.complete(settings, job.system, turns)
+    }
+    match move got {
+        .Ok(r) => .Ok(stem.agent.Reply { text: r.text.clone(), input: r.usage.input + r.usage.cache_read + r.usage.cache_write, output: r.usage.output }),
+        .Err(e) => .Err(e.words()),
+    }
+}
+
+/// Writes the agent's line to the ledger, after its edits.
+priv fn write_line(mut s: stem.client.Session, request: str, script: str, line: str, ms: u64, move changes: Vec<stem.model.Change>) -> u32 {
+    let rec = stem.model.EntryRec {
+        number: 0, by: s.replica.client, name: s.name.clone(), agent: true, line: line.clone(),
+        request: request.clone(), script: script.clone(), ms: std.num.min(ms, 0xffff_ffffu64).to_u32(), changes: move changes,
+    }
+    let entry = s.replica.new_entry(move rec)
+    let number = match entry {
+        stem.model.Body.Entry { rec, .. } => rec.number,
+        _ => 0,
+    }
+    s.edit(move entry)
+    number
+}
+
+/// `ask "REQUEST"`: one request to the shared agent. Prints the script, what changed, the
+/// ledger line and the time. `local` uses this machine's model even when the server
+/// offers one.
+priv fn ask(mut s: stem.client.Session, request: str, local: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Fs, http.Client, stem.llm.KeyStore } {
+    let stub = stem.llm.stub_from_env()
+    let saved = try { stem.llm.load(home())? } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.words())
+            return 1
+        }
+    }
+    let chosen = if local { stem.llm.Settings { defer_to_server: false, ..saved } } else { saved }
+    let settings = if stub is .Some(_) { chosen.for_stub() } else { chosen.with_env() }
+    let keys = stem.llm.keys_present()
+    let present = if stub is .Some(_) { stem.llm.Present { claude: true, ..keys } } else { keys }
+    // The server says what it offers just after its welcome: give that a moment to land.
+    let events: Vec<stem.client.Event> = []
+    for _ in 0..40 {
+        if s.offer is .Some(_) || events.contains(stem.client.Event.Offer) { break }
+        s.pump(mut events)
+        std.time.sleep(std.time.millis(5))
+    }
+    let offer: Option<stem.llm.ServerModel> = match s.offer {
+        .Some(m) => .Some(stem.llm.ServerModel { model: m.clone() }),
+        .None => .None,
+    }
+    let route = match stem.llm.availability(settings, present, offer) {
+        .Ready { route } => route,
+        .Off { why } => {
+            std.sys.Stdio.eprintln(why.words())
+            return 1
+        }
+    }
+    if stub is .Some(_) && route.source is .Local { .. } { std.sys.Stdio.eprintln(NO_AGENT_STUB) }
+
+    let job = stem.agent.Job.new(s.replica.project, stem.agent.Ask { text: request.clone(), asker: s.name.clone() })
+    let id: u32 = 1
+    let report = loop {
+        let reply = if route.source is .Server { ask_server(mut s, id, job, settings.max_tokens) } else { ask_local(settings, mut stub, job) }
+        let ctx = stem.script.Context { client: s.replica.client, next_seq: s.replica.next_seq }
+        if job.take(s.replica.project, ctx, move reply) is .Some(r) { break r }
+        id += 1
+    }
+    let stem.agent.Report { outcome, ms, input, output, calls } = move report
+    let code: u8 = match move outcome {
+        .Changed { script, edits, lines, next_seq } => {
+            s.replica.next_seq = std.num.max(next_seq, s.replica.next_seq)
+            let changes = s.replica.project.changes_for(edits)
+            s.edit_all(move edits)
+            let line = if lines.len() == 1 { lines[0].clone() } else { line_several(lines.len()) }
+            let number = write_line(mut s, request, script, line, ms, move changes)
+            out(script)
+            out("")
+            for l in lines { out(l) }
+            out("")
+            out("$number  $line")
+            0
+        }
+        .Unchanged { script } => {
+            let number = write_line(mut s, request, script, LINE_NOTHING, ms, [])
+            out(script)
+            out("")
+            out("$number  $LINE_NOTHING")
+            0
+        }
+        .Question { text } => {
+            let line = stem.agent.asked_line(text)
+            let number = write_line(mut s, request, "", line, ms, [])
+            out("$number  $line")
+            0
+        }
+        .Failed { message, detail, script } => {
+            if !script.is_empty() {
+                out(script)
+                out("")
+            }
+            std.sys.Stdio.eprintln(message)
+            if !detail.is_empty() { std.sys.Stdio.eprintln(detail) }
+            1
+        }
+    }
+    std.sys.Stdio.eprintln(summary(ms, route.source.label(), route.model, calls, input, output))
+    code
+}
+
+/// `ledger`: every line, newest first, as the app's column lists them.
+priv fn ledger(s: stem.client.Session) needs { std.sys.Stdio } {
+    let p = s.replica.project
+    let lines = p.ledger_lines()
+    if lines.is_empty() { out(LEDGER_EMPTY) }
+    for l in lines {
+        if p.ledger.get_view(l.id) is .Some(e) { out(ledger_row(l.number, e.rec.name, e.rec.agent, e.rec.line, e.rec.undone)) }
+    }
+}
+
+/// `undo N` and `redo N`: takes back line N, whoever made it, or brings it back.
+priv fn flip(mut s: stem.client.Session, number: u64, undo: bool) -> u8 needs { std.sys.Stdio } {
+    let found: Option<stem.model.Id> = .None
+    for l in s.replica.project.ledger_lines() { if l.number.to_u64() == number { found = .Some(l.id) } }
+    let .Some(id) = found else {
+        std.sys.Stdio.eprintln(NO_LINE)
+        return 1
+    }
+    let edits = if undo { s.replica.project.undo_edits(id, s.name) } else { s.replica.project.redo_edits(id, s.name) }
+    if edits.is_empty() {
+        std.sys.Stdio.eprintln(NOTHING_TO_FLIP)
+        return 1
+    }
+    s.edit_all(move edits)
+    ledger(s)
+    0
+}

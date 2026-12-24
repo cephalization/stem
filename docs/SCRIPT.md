@@ -166,6 +166,25 @@ build/stem-script reference                    # prints stem.script.REFERENCE
 
 With no project it uses `stem.script.demo()`, the small song the tests use.
 
+### The song as text
+
+`stem.script.describe(project)` writes the song out for a prompt: tempo and swing, then
+each track with its number, name, sound and mix, the bars that have clips, and the notes
+of each bar. It is made from the same reads as `song.tracks()` and `song.notes()`, so the
+numbers and units are the ones a script must use. `DESCRIBE_KEY` says how to read it and
+goes in the system prompt. `stem.agent` builds the whole prompt from these.
+
+A file of canned replies for `STEM_AGENT_STUB` (see `AGENTS.md`) looks like this: a
+script in a `js` block, or one line starting with `ASK:`, separated by `---` lines.
+
+````
+```js
+song.setTempo(98)
+```
+---
+ASK: Louder, or busier?
+````
+
 ### How PsychoScript is brought in
 
 The VM is the pure-Blood implementation from https://github.com/anomalyco/psychoscript

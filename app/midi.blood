@@ -93,7 +93,7 @@ pub fn MidiDesk.sounding(d: MidiDesk) -> u64 {
 
 /// On the UI thread: gives `update` what the MIDI thread has played since last time, and
 /// tells the MIDI thread which track the keys play now.
-pub fn midi_in(mut s: State, mut cmds: ui.Cmds<Msg>, desk: std.sync.Mutex<MidiDesk>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net } {
+pub fn midi_in(mut s: State, mut cmds: ui.Cmds<Msg>, desk: std.sync.Mutex<MidiDesk>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net, std.sys.Clock } {
     let played = desk.with { mut d => std.mem.take(mut d.played) }
     let sources = desk.with { mut d => d.sources }
     let now = clock.load(.Acquire)

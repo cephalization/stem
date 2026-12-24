@@ -2,6 +2,8 @@
 # Runs the stem server for the tailnet: the server listens on 127.0.0.1 and `tailscale serve`
 # forwards this machine's tailnet port to it. On a Mac, a server bound straight to the
 # Tailscale address accepts nothing, so use this instead of running build/stem-server bare.
+# With ANTHROPIC_API_KEY in the environment or in .env, the server offers its model to
+# everyone who joins and makes their model calls itself.
 # Other `tailscale serve` entries are left alone. Friends join with: build/stem-app <address>
 #   scripts/serve stop    removes the forward (stop the server itself with Ctrl-C)
 . "$(dirname -- "$0")/lib.sh"
@@ -11,6 +13,8 @@ if [ "${1:-}" = stop ]; then
     exit 0
 fi
 [ -x "$ROOT/build/stem-server" ] || "$ROOT/scripts/build" || exit 1
+# Keys for the server's own model come from .env, if there is one (never printed).
+load_env
 tailscale serve --bg --tcp "$PORT" "tcp://127.0.0.1:$PORT" > "$LOGS/tailscale-serve-tcp.log" 2>&1 || { cat "$LOGS/tailscale-serve-tcp.log"; exit 1; }
 echo "join with: build/stem-app $(tailscale ip -4 | head -1)"
 cd "$ROOT" && STEM_BIND=127.0.0.1 STEM_PORT=$PORT exec build/stem-server
