@@ -102,6 +102,12 @@ Things that have already cost time here:
   filled scroll share the height between the bounds and scroll below the minimum.
 - `v.on_drag` goes first inside a container's block, like `on_click`. `DragEvent.ratio_x()`
   is 0..1 along it; treat `.Cancel` like `.End`.
+- A struct literal or a call with a trailing closure cannot sit in an `if` or `match` header
+  (`if Key { n, id } < low {`, `match v.find_index { .. } {`): put it in a `let` first.
+- `for x in f()` borrows the elements, so `move x` inside moves only the borrow
+  (`view_escapes`). Write `let v = f()` and `for x in move v`.
+- Every recorded action is an edit plus a ledger line, so `replica.clock` goes up by two.
+  Ledger text is asserted word for word in `app/app_tests.blood`; change both together.
 - A closure cannot be stored in a `let`; use a `priv fn`. `Vec.remove` fails with `NotFound`;
   use `try_remove`. `std.sys.Stdio` has no `println`; use `write_out`.
 - Fields of another package's struct with neither `pub` nor `priv` can be read and written

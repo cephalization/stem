@@ -10,7 +10,8 @@ Add it under the milestone it blocks.
 of 2026-12-23). Four branches run in parallel, then get joined.
 
 - L1. Ledger in the model: every action by anyone is a shared, numbered line that anyone
-  can undo or bring back. `l1-ledger`
+  can undo or bring back. `l1-ledger`: done on the branch, 2026-12-23, checked by tests
+  only. Nothing draws it yet (that is L5); `docs/ARCHITECTURE.md` says how it works.
 - L2. The look: black and amber Console and Phosphor restyle of the existing screen, keys
   printed beside controls, all strings in `app/words.blood`. `l2-look`
 - L3. `script` package: PsychoScript embedded, a `song` API whose calls become model edits. `l3-script`
@@ -22,6 +23,33 @@ of 2026-12-23). Four branches run in parallel, then get joined.
   Also: source `.env` in the scripts that run stem and document it in `AGENTS.md`; the
   server offers its model to clients (new wire messages, server makes the call); the agent is
   hidden when nothing is configured; keys go in the keychain.
+
+Known problems in Milestone L:
+
+- The ledger has no column yet. `ledger_rows`, the `Ledger*` messages and
+  `record_agent_run` in `app/` are what L5 draws and calls. "Hear before" is not built.
+- Never run between two machines or over a real socket: the ledger is tested in `model`,
+  `wire`, `hub` and the app's `update`, not through `server` and `client`.
+- An action's edits and its ledger line go out as two messages. A connection lost between
+  them leaves a change with no line.
+- A line carries the before and after of every slot it changed, and is sent whole again
+  when it is undone or brought back. 200 very large agent runs could pass the 16 MB frame
+  a newcomer's welcome must fit in. Nothing limits the size of one line.
+- Line numbers can shift by one: when two people act at the same moment, and when someone
+  who worked offline joins and their lines are merged in by number.
+- Cmd-Z reaches only lines made in this run of the app. After a restart, earlier lines can
+  be undone from the ledger but not by key. A new action empties redo; the undone lines
+  stay in the ledger.
+- A line whose every slot was changed by someone since is still marked undone, though
+  undoing it changed nothing.
+- `stem-cli` edits and the starter and demo loops write no ledger line.
+- A line's text is fixed when it is written. A track renamed later keeps its old name in
+  old lines; the change lines of an open row use the name it has now.
+- The ledger says `volume 65%` because the fader is 0 to 100. `docs/DESIGN.md` gives
+  `Pad volume −3 dB` as the example; that needs the fader in dB first.
+- Status-line strings are still inline in `app/state.blood`.
+- An old build drops its connection when it is sent a ledger line: rebuild every machine
+  and restart the server together.
 
 ## Next
 

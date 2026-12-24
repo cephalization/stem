@@ -1,77 +1,291 @@
 namespace stem
 
-/// One slot of the project, before and after an edit of ours.
-pub struct Change { pub before: stem.model.Body, pub after: stem.model.Body }
-
-/// What we did, newest last, and what we undid. One entry is one action as the player saw
-/// it: a note, a whole captured phrase, a track with its first clip.
+/// Our own lines of the ledger, for Cmd-Z. The ledger itself is shared and lives in the
+/// project (`stem.model.EntryRec`); this only remembers which of its lines were made here,
+/// in this run. It is kept by id, not by client id, because joining a server changes ours.
 pub struct History {
-    pub done: Vec<Vec<Change>> = []
-    pub undone: Vec<Vec<Change>> = []
+    /// Every line made here that the ledger still holds, oldest first.
+    pub mine: Vec<stem.model.Id> = []
+    /// Those of them that stand, oldest first. Undo takes back the last.
+    pub done: Vec<stem.model.Id> = []
+    /// Those we undid ourselves and have done nothing since, most lately undone last. Redo
+    /// brings back the last. A new action of ours empties it, as redo always has; the
+    /// lines stay in the ledger, undone, and can be brought back from there.
+    pub undone: Vec<stem.model.Id> = []
 }
 
-priv const HISTORY_MOST: u64 = 200
-
-/// What the project holds now in the slot `like` writes, as an edit that would write it back.
-/// A slot nothing has written yet reads as `like` deleted, so undoing a creation deletes it.
-pub fn slot_now(p: stem.model.Project, like: stem.model.Body) -> stem.model.Body {
-    match like {
-        stem.model.Body.Tempo { .. } => .Tempo { milli_bpm: p.tempo.rec },
-        stem.model.Body.Track { id, rec } => match p.tracks.get_view(id) {
-            .Some(s) => .Track { id, rec: s.rec.clone() },
-            .None => .Track { id, rec: stem.model.TrackRec { deleted: true, ..rec.clone() } },
-        },
-        stem.model.Body.Mix { id, .. } => .Mix { id, rec: p.mix(id) },
-        stem.model.Body.Clip { id, rec } => match p.clips.get_view(id) {
-            .Some(s) => .Clip { id, rec: s.rec },
-            .None => .Clip { id, rec: stem.model.ClipRec { deleted: true, ..rec } },
-        },
-        stem.model.Body.Note { id, rec } => match p.notes.get_view(id) {
-            .Some(s) => .Note { id, rec: s.rec },
-            .None => .Note { id, rec: stem.model.NoteRec { deleted: true, ..rec } },
-        },
+/// Brings `done` and `undone` up to date with the ledger: anyone may have undone a line of
+/// ours or brought it back, and the oldest lines fall off the end.
+pub fn History.refresh(mut h: History, p: stem.model.Project) {
+    h.mine.retain { id => p.ledger.contains(id) }
+    let done: Vec<stem.model.Id> = []
+    for id in h.mine {
+        if p.ledger.get_view(id) is .Some(e) { if !e.rec.undone { done.push(id) } }
     }
+    h.done = move done
+    h.undone.retain { id => match p.ledger.get_view(id) {
+        .Some(e) => e.rec.undone,
+        .None => false,
+    } }
 }
 
-pub fn History.record(mut h: History, move group: Vec<Change>) {
-    if group.len() == 0 { return }
-    h.done.push(move group)
+/// Notes a new line of ours.
+pub fn History.made(mut h: History, id: stem.model.Id) {
+    h.mine.push(id)
     h.undone.clear()
-    if h.done.len() > HISTORY_MOST {
-        let keep: Vec<Vec<Change>> = []
-        let all = std.mem.take(mut h.done)
-        let skip = all.len() - HISTORY_MOST
-        let i: u64 = 0
-        for g in move all {
-            if i >= skip { keep.push(move g) }
-            i += 1
+}
+
+/// Notes that we have just undone `id`, so it is the first thing redo brings back.
+pub fn History.undid(mut h: History, id: stem.model.Id) {
+    if !h.mine.contains(id) { return }
+    h.undone.retain { x => x != id }
+    h.undone.push(id)
+}
+
+/// The newest line of ours that stands.
+pub fn History.to_undo(h: History) -> Option<stem.model.Id> {
+    if h.done.len() == 0 { .None } else { .Some(h.done[h.done.len() - 1]) }
+}
+
+/// The line of ours most lately undone.
+pub fn History.to_redo(h: History) -> Option<stem.model.Id> {
+    if h.undone.len() == 0 { .None } else { .Some(h.undone[h.undone.len() - 1]) }
+}
+
+@derive(Copy, Eq)
+pub enum Did { Added, Removed, Changed }
+
+@derive(Copy, Eq)
+pub enum ClipDid { Added, Removed, Moved, Resized }
+
+/// One thing a line of the ledger did, with the names it is told by. `app/words_ledger.blood`
+/// turns it into text.
+@derive(Eq)
+pub enum Fact {
+    Tempo { milli_bpm: u32 },
+    Swing { milli: u32 },
+    /// A track added, removed, or (`Changed`) moved up or down the list.
+    Track { did: Did, name: str, id: stem.model.Id },
+    Renamed { from: str, to: str, id: stem.model.Id },
+    /// A synth track given another sound; `patch` is the sound's name.
+    Sound { track: str, patch: str },
+    Muted { track: str, on: bool },
+    /// A fader moved to `value`, in the mix record's own units.
+    Level { track: str, knob: Knob, value: i32 },
+    /// `bar` counts from 1 and is where the clip now is.
+    Clip { did: ClipDid, track: str, bar: u64, id: stem.model.Id, on: stem.model.Id },
+    /// Notes of one clip.
+    Notes { did: Did, count: u64, track: str, bar: u64, clip: stem.model.Id, on: stem.model.Id },
+}
+
+priv fn ledger_track_name(p: stem.model.Project, track: stem.model.Id) -> str {
+    match p.tracks.get_view(track) {
+        .Some(t) => if t.rec.name.is_empty() { LEDGER_TRACK } else { t.rec.name.clone() },
+        .None => LEDGER_TRACK,
+    }
+}
+
+priv fn ledger_patch_name(patch: u8) -> str {
+    let i = patch.to_u64()
+    if i < stem.model.PATCH_NAMES.len() { stem.model.PATCH_NAMES[i] } else { stem.model.PATCH_NAMES[0] }
+}
+
+priv fn track_facts(id: stem.model.Id, was: stem.model.TrackRec, now: stem.model.TrackRec, mut out: Vec<Fact>) {
+    if id == stem.model.SETTINGS {
+        if was.order != now.order { out.push(.Swing { milli: std.num.min(now.order, stem.model.SWING_MAX) }) }
+        return
+    }
+    if was.deleted && now.deleted { return }
+    if was.deleted {
+        out.push(.Track { did: .Added, name: now.name.clone(), id })
+        return
+    }
+    if now.deleted {
+        out.push(.Track { did: .Removed, name: now.name.clone(), id })
+        return
+    }
+    let sound = was.patch != now.patch
+    if sound { out.push(.Sound { track: now.name.clone(), patch: ledger_patch_name(now.patch) }) }
+    // A track called after its sound takes the new sound's name: that is not a renaming.
+    let follows = sound && now.name == ledger_patch_name(now.patch)
+    if was.name != now.name && !follows { out.push(.Renamed { from: was.name.clone(), to: now.name.clone(), id }) }
+    if was.order != now.order { out.push(.Track { did: .Changed, name: now.name.clone(), id }) }
+}
+
+priv fn mix_facts(track: str, was: stem.model.MixRec, now: stem.model.MixRec, mut out: Vec<Fact>) {
+    if was.mute != now.mute { out.push(.Muted { track: track.clone(), on: now.mute }) }
+    let knobs: [Knob; 4] = [.Gain, .Pan, .Reverb, .Delay]
+    for k in knobs {
+        let value = knob_value(now, k)
+        if knob_value(was, k) != value { out.push(.Level { track: track.clone(), knob: k, value }) }
+    }
+}
+
+priv fn count_notes(mut out: Vec<Fact>, p: stem.model.Project, did: Did, clip: stem.model.Id) {
+    for f in mut out {
+        if f is .Notes { did: d, count, track, bar, clip: c, on } {
+            if d == did && c == clip {
+                f = .Notes { did, count: count + 1, track: track.clone(), bar, clip, on }
+                return
+            }
         }
-        h.done = move keep
     }
+    let (on, bar) = match p.clips.get_view(clip) {
+        .Some(c) => (c.rec.track, c.rec.start / BAR + 1),
+        .None => (stem.model.SETTINGS, 1u64),
+    }
+    out.push(.Notes { did, count: 1, track: ledger_track_name(p, on), bar, clip, on })
 }
 
-/// The edits that take the newest action back. Undo is itself new edits, stamped now, so it
-/// merges like anything else. A slot someone has written since is left alone: their edit is
-/// newer than ours and undoing ours must not erase it.
-pub fn History.undo(mut h: History, p: stem.model.Project) -> Vec<stem.model.Body> {
-    let out: Vec<stem.model.Body> = []
-    let group = try { h.done.pop()? } catch { std.NotFound {} => return out }
-    let i = group.len()
-    while i > 0 {
-        i -= 1
-        if slot_now(p, group[i].after) == group[i].after { out.push(group[i].before.clone()) }
+/// What a list of changes amounts to, one fact for each thing a person would count as one:
+/// the notes added to a clip are one fact, however many. Names are read from `p` as it now
+/// stands, so a track renamed since is told by its new name.
+pub fn ledger_facts(p: stem.model.Project, changes: Vec<stem.model.Change>) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    for c in changes {
+        match c.after {
+            stem.model.Body.Tempo { milli_bpm } => {
+                if c.before != c.after { out.push(.Tempo { milli_bpm }) }
+            }
+            stem.model.Body.Track { id, rec } => {
+                if c.before is .Track { rec: was, .. } { track_facts(id, was, rec, mut out) }
+            }
+            stem.model.Body.Mix { id, rec } => {
+                if c.before is .Mix { rec: was, .. } { mix_facts(ledger_track_name(p, id), was, rec, mut out) }
+            }
+            stem.model.Body.Clip { id, rec } => {
+                if c.before is .Clip { rec: was, .. } {
+                    let did: Option<ClipDid> = if was.deleted && rec.deleted { .None }
+                        else if was.deleted { .Some(.Added) }
+                        else if rec.deleted { .Some(.Removed) }
+                        else if was.track != rec.track || was.start != rec.start { .Some(.Moved) }
+                        else if was.len != rec.len { .Some(.Resized) }
+                        else { .None }
+                    if did is .Some(d) {
+                        out.push(.Clip { did: d, track: ledger_track_name(p, rec.track), bar: rec.start / BAR + 1, id, on: rec.track })
+                    }
+                }
+            }
+            stem.model.Body.Note { rec, .. } => {
+                if c.before is .Note { rec: was, .. } {
+                    if was.deleted && rec.deleted { continue }
+                    let did: Did = if was.deleted { .Added } else if rec.deleted { .Removed } else { .Changed }
+                    if was != rec { count_notes(mut out, p, did, rec.clip) }
+                }
+            }
+            stem.model.Body.Entry { .. } => {}
+        }
     }
-    h.undone.push(move group)
     out
 }
 
-/// The edits that put the last undone action back.
-pub fn History.redo(mut h: History, p: stem.model.Project) -> Vec<stem.model.Body> {
-    let out: Vec<stem.model.Body> = []
-    let group = try { h.undone.pop()? } catch { std.NotFound {} => return out }
-    for c in group {
-        if slot_now(p, c.before) == c.before { out.push(c.after.clone()) }
+/// Short lines for what a list of changes did, for an open line of the ledger or an agent
+/// run: `Bass bar 7 · 6 notes added`.
+pub fn change_lines(p: stem.model.Project, changes: Vec<stem.model.Change>) -> Vec<str> {
+    [words_change(f) for f in ledger_facts(p, changes)]
+}
+
+/// The one line that says what a list of changes did: `Added 6 notes · Bass bar 7`.
+pub fn ledger_line(p: stem.model.Project, changes: Vec<stem.model.Change>) -> str {
+    let all = ledger_facts(p, changes)
+    // What comes with something bigger is not told apart from it: the first clip of a new
+    // track, the clips and notes of a removed one, a clip made to hold the notes added to it.
+    let facts: Vec<Fact> = []
+    for f in all {
+        let part = match f {
+            Fact.Clip { did, id, on, .. } => with_track(all, on) || (did is .Added && has_notes(all, id)),
+            Fact.Notes { on, .. } => with_track(all, on),
+            _ => false,
+        }
+        if !part { facts.push(f.clone()) }
     }
-    h.done.push(move group)
-    out
+    if facts.len() == 0 { return LEDGER_NOTHING }
+    if facts.len() == 1 { return words_line(facts[0]) }
+    // Notes in several clips are told together.
+    let total: u64 = 0
+    let kind: Option<Did> = .None
+    let mixed = false
+    let tracks: Vec<stem.model.Id> = []
+    let name = ""
+    for f in facts {
+        let Fact.Notes { did, count, track, on, .. } = f else { return words_several(facts.len()) }
+        total += count
+        if kind is .Some(k) { if k != did { mixed = true } }
+        kind = .Some(did)
+        if !tracks.contains(on) { tracks.push(on) }
+        name = track.clone()
+    }
+    let did: Did = if mixed { .Changed } else { kind ?? Did.Changed }
+    words_notes_line(did, total, if tracks.len() == 1 { name } else { words_tracks(tracks.len()) })
+}
+
+/// Whether `facts` add or remove the track `id`.
+priv fn with_track(facts: Vec<Fact>, track: stem.model.Id) -> bool {
+    for f in facts {
+        if f is .Track { did, id, .. } { if id == track && !(did is .Changed) { return true } }
+    }
+    false
+}
+
+priv fn has_notes(facts: Vec<Fact>, id: stem.model.Id) -> bool {
+    for f in facts {
+        if f is .Notes { did, clip, .. } { if clip == id && did is .Added { return true } }
+    }
+    false
+}
+
+/// One line of the ledger, for drawing.
+pub struct LedgerRow {
+    pub id: stem.model.Id
+    /// The number shown beside it.
+    pub number: u32
+    /// Who did it: a person's name, or `LEDGER_AGENT`.
+    pub name: str
+    pub agent: bool
+    /// Who asked the agent; empty for a person's line.
+    pub asked_by: str = ""
+    /// The client id of whoever made it, for their colour.
+    pub by: u32
+    /// Made here, in this run: Cmd-Z reaches it.
+    pub mine: bool = false
+    pub line: str
+    /// The short note at the end of the row: `Undone`, `No change`, or how long the agent took.
+    pub detail: str = ""
+    pub undone: bool = false
+    /// Who last undid it or brought it back; empty if nobody has.
+    pub undone_by: str = ""
+    pub selected: bool = false
+    pub open: bool = false
+    /// Filled only for the open row.
+    pub request: str = ""
+    pub script: str = ""
+    pub changes: Vec<str> = []
+}
+
+/// The ledger as rows, newest first.
+pub fn ledger_rows(s: State) -> Vec<LedgerRow> {
+    let p = s.session.replica.project
+    let rows: Vec<LedgerRow> = []
+    for l in p.ledger_lines() {
+        let .Some(e) = p.ledger.get_view(l.id) else { continue }
+        let r = e.rec
+        let selected = s.ledger_sel == .Some(l.id)
+        let open = selected && s.ledger_open
+        let detail = if r.undone { LEDGER_UNDONE } else if !r.agent { "" } else if r.changes.len() == 0 { LEDGER_NO_CHANGE } else { words_seconds(r.ms) }
+        rows.push(LedgerRow {
+            id: l.id, number: l.number,
+            name: if r.agent { LEDGER_AGENT } else { r.name.clone() },
+            agent: r.agent,
+            asked_by: if r.agent { r.name.clone() } else { "" },
+            by: r.by,
+            mine: s.history.mine.contains(l.id),
+            line: r.line.clone(), detail,
+            undone: r.undone, undone_by: r.undone_by.clone(),
+            selected, open,
+            request: if open { r.request.clone() } else { "" },
+            script: if open { r.script.clone() } else { "" },
+            changes: if open { change_lines(p, r.changes) } else { [] },
+        })
+    }
+    rows
 }

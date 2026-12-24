@@ -81,7 +81,10 @@ pub fn Hub.on_close(mut h: Hub, conn: u64, mut out: Vec<Out>) {
 priv struct Saved { next_client: u32, ops: Vec<stem.model.Op> }
 
 priv const MAGIC: [u8; 4] = b"STEM"
-priv const VERSION: u8 = 2
+/// 3 added the ledger. A version 2 file is the same bytes with no ledger in it, so it
+/// still loads; the next save writes it as 3.
+priv const VERSION: u8 = 3
+priv const VERSION_BEFORE_LEDGER: u8 = 2
 
 /// The project as a file, and clears `dirty`.
 pub fn Hub.saved(mut h: Hub) -> Vec<u8> {
@@ -97,7 +100,8 @@ pub fn Hub.saved(mut h: Hub) -> Vec<u8> {
 /// an id is never handed out twice for one project.
 pub fn Hub.load(bytes: [u8]) -> Hub fails { std.Malformed } {
     let r = try { bind.reader(bytes)? } catch { bind.TooLarge { .. } => fail std.Malformed { at: 0 } }
-    bind.expect_header(bytes, mut r, MAGIC, VERSION)?
+    let version: u8 = if bytes.len() > 4 && bytes[4] == VERSION_BEFORE_LEDGER { VERSION_BEFORE_LEDGER } else { VERSION }
+    bind.expect_header(bytes, mut r, MAGIC, version)?
     let s: Saved = bind.Pack.unpack(bytes, mut r)?
     bind.finished(bytes, r)?
     let h = Hub.new()

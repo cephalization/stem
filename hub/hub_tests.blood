@@ -94,3 +94,73 @@ test "a saved project reloads and never reuses a client id" {
     let bad = try { Hub.load(b"nope")?; false } catch { std.Malformed { .. } => true }
     assert bad
 }
+
+priv fn send_all(mut h: Hub, conn: u64, move ops: Vec<stem.model.Op>, mut to: stem.model.Replica) {
+    let out: Vec<Out> = []
+    assert h.on_message(conn, .Ops { ops: move ops }, mut out)
+    for o in out {
+        if o.msg is .Ops { ops: relayed } { for op in relayed { to.receive(op) } }
+    }
+}
+
+priv fn commit_each(mut r: stem.model.Replica, move bodies: Vec<stem.model.Body>) -> Vec<stem.model.Op> {
+    let ops: Vec<stem.model.Op> = []
+    for b in move bodies { ops.push(r.commit(move b)) }
+    ops
+}
+
+test "two people and a restarted server agree on the ledger" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    h.on_message(1, .Hello { name: "tony" }, mut out)
+    h.on_message(2, .Hello { name: "sam" }, mut out)
+    let a = stem.model.Replica.new(1)
+    let b = stem.model.Replica.new(2)
+
+    // Tony sets the tempo: the edit, then its line.
+    let edits: Vec<stem.model.Body> = [.Tempo { milli_bpm: 90_000 }]
+    let changes = a.project.changes_for(edits)
+    let ops = commit_each(mut a, move edits)
+    let entry = a.new_entry(stem.model.EntryRec { number: 0, by: 1, name: "tony", line: "Tempo 90 bpm", changes: move changes })
+    let .Some(line) = entry.entity() else { assert false; return }
+    ops.push(a.commit(move entry))
+    send_all(mut h, 1, move ops, mut b)
+    assert b.project.tempo.rec == 90_000 && b.project.ledger_lines() == a.project.ledger_lines()
+    assert h.project.ledger.len() == 1 && h.dirty
+
+    // Sam undoes it; the server relays that to Tony.
+    let undo = commit_each(mut b, b.project.undo_edits(line, "sam"))
+    send_all(mut h, 2, move undo, mut a)
+    assert a.project.tempo.rec == 120_000
+    assert a.project.ledger.get_view(line) is .Some(s) && s.rec.undone && s.rec.undone_by == "sam"
+
+    // The server stops and starts. A newcomer is sent the ledger with the project.
+    let again = Hub.load(h.saved())?
+    assert again.project.ledger.get_view(line) is .Some(s) && s.rec.undone && s.rec.line == "Tempo 90 bpm"
+    out.clear()
+    again.on_message(7, .Hello { name: "ana" }, mut out)
+    let c = stem.model.Replica.new(3)
+    if out[0].msg is .Welcome { ops: all, .. } { for op in all { c.receive(op) } }
+    assert c.project.ledger_lines() == a.project.ledger_lines() && c.project.tempo.rec == 120_000
+    // And she can bring Tony's line back.
+    let redo = commit_each(mut c, c.project.redo_edits(line, "ana"))
+    assert redo.len() == 2 && c.project.tempo.rec == 90_000
+}
+
+test "a file saved before the ledger still loads, and anything else is refused" {
+    let h = Hub.new()
+    let out: Vec<Out> = []
+    h.on_message(1, .Hello { name: "a" }, mut out)
+    h.on_message(1, .Ops { ops: [tempo(2, 1, 77)] }, mut out)
+    let now = h.saved()
+    assert now[4] == 3
+    // Version 2 was these bytes with a 2 in the header.
+    let old: Vec<u8> = [b for b in now]
+    old[4] = 2
+    let loaded = Hub.load(old)?
+    assert loaded.project.tempo.rec == 77_000 && loaded.project.ledger.len() == 0
+    let older: Vec<u8> = [b for b in now]
+    older[4] = 1
+    let refused = try { Hub.load(older)?; false } catch { std.Malformed { .. } => true }
+    assert refused
+}

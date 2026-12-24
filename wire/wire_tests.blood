@@ -47,3 +47,23 @@ test "presence carries a playhead and a selection, or none" {
     assert down == .Some(Down.Here { client: 4, at: Presence { tick: 0, playing: false, clip: .None, track: .None } })
     assert out.len() == 0
 }
+
+test "a ledger line crosses the wire whole, with its changes" {
+    let track = stem.model.Id { client: 7, seq: 1 }
+    let rec = stem.model.EntryRec {
+        number: 15, by: 7, name: "tony", agent: true, line: "Added 2 notes · Bass bar 7",
+        request: "make the bass climb", script: "song.track(\"Bass\")", ms: 900,
+        changes: [
+            stem.model.Change { before: .Tempo { milli_bpm: 120_000 }, after: .Tempo { milli_bpm: 98_000 } },
+            stem.model.Change { before: .Mix { id: track, rec: stem.model.MixRec {} }, after: .Mix { id: track, rec: stem.model.MixRec { mute: true } } },
+        ],
+        undone: true, undone_by: "sam",
+    }
+    let op = stem.model.Op { stamp: stem.model.Stamp { time: 9, client: 7 }, body: .Entry { id: stem.model.Id { client: 7, seq: 4 }, rec } }
+    let out = std.bytes.Bytes.new()
+    put(mut out, Up.Ops { ops: [op.clone()] })
+    put(mut out, Down.Welcome { client: 3, ops: [op.clone()], peers: [] })
+    assert take<Up>(mut out)? == .Some(Up.Ops { ops: [op.clone()] })
+    assert take<Down>(mut out)? == .Some(Down.Welcome { client: 3, ops: [op], peers: [] })
+    assert out.len() == 0
+}

@@ -70,6 +70,38 @@ pub enum Body {
     Mix { id: Id, rec: MixRec },
     Clip { id: Id, rec: ClipRec },
     Note { id: Id, rec: NoteRec },
+    /// A line of the ledger: see `EntryRec`.
+    Entry { id: Id, rec: EntryRec },
+}
+
+/// One slot of the project before and after an action. Neither side is ever an `Entry`.
+@derive(Eq, bind.Pack)
+pub struct Change { pub before: Body, pub after: Body }
+
+/// One line of the ledger: something a person or the agent did, with what it takes to undo
+/// it or bring it back. The whole record is one slot. It is written when the action is
+/// made, and again, with only `undone` and `undone_by` different, each time someone undoes
+/// it or brings it back; the later write wins like any other edit.
+@derive(Eq, bind.Pack)
+pub struct EntryRec {
+    /// One more than the newest line its author could see. With the id it fixes where the
+    /// line sits in the list, so it must never change once written.
+    pub number: u32
+    /// Whose machine made it: their client id then, and their name.
+    pub by: u32
+    pub name: str
+    /// The agent did it, asked by `name`.
+    pub agent: bool = false
+    /// What happened, in plain words.
+    pub line: str
+    /// For an agent run: what was asked, the script that ran, and how long it took.
+    pub request: str = ""
+    pub script: str = ""
+    pub ms: u32 = 0
+    pub changes: Vec<Change> = []
+    pub undone: bool = false
+    /// Who last undid it or brought it back.
+    pub undone_by: str = ""
 }
 
 @derive(Eq, bind.Pack)
@@ -83,5 +115,6 @@ pub fn Body.entity(b: Body) -> Option<Id> {
         Body.Mix { id, .. } => .Some(id),
         Body.Clip { id, .. } => .Some(id),
         Body.Note { id, .. } => .Some(id),
+        Body.Entry { id, .. } => .Some(id),
     }
 }

@@ -1,0 +1,124 @@
+namespace stem
+
+// Every string the ledger shows. The rules are in docs/DESIGN.md under Words: a line says
+// what happened in the past tense, verb first, then where. Nothing here explains anything.
+
+/// Who a line is by when the agent did it.
+pub const LEDGER_AGENT: str = "Agent"
+/// The detail of a line that has been undone.
+pub const LEDGER_UNDONE: str = "Undone"
+/// The detail of an agent run that changed nothing.
+pub const LEDGER_NO_CHANGE: str = "No change"
+/// The line of an action that changed nothing and was given no line of its own.
+pub const LEDGER_NOTHING: str = "Changed nothing"
+/// A track whose name cannot be found.
+pub const LEDGER_TRACK: str = "Track"
+
+/// `6 notes`, `1 note`.
+pub fn words_notes(count: u64) -> str { if count == 1 { "1 note" } else { "$count notes" } }
+
+/// `Bass bar 7`. `bar` counts from 1.
+pub fn words_bar(track: str, bar: u64) -> str { "$track bar $bar" }
+
+/// `3 tracks`.
+pub fn words_tracks(count: u64) -> str { if count == 1 { "1 track" } else { "$count tracks" } }
+
+/// `124 bpm`, `97.5 bpm`.
+pub fn words_bpm(milli_bpm: u32) -> str {
+    let tenth = (milli_bpm % 1000) / 100
+    if tenth == 0 { "${milli_bpm / 1000} bpm" } else { "${milli_bpm / 1000}.$tenth bpm" }
+}
+
+/// `40%`, from thousandths.
+pub fn words_percent(milli: u32) -> str { "${milli / 10}%" }
+
+/// `L30`, `R100`, `centre`.
+pub fn words_pan(milli: i32) -> str {
+    if milli == 0 { "centre" } else if milli < 0 { "L${(0 - milli) / 10}" } else { "R${milli / 10}" }
+}
+
+/// `0.9 s`: how long an agent run took.
+pub fn words_seconds(ms: u32) -> str { "${ms / 1000}.${(ms % 1000) / 100} s" }
+
+/// What a fader is called and reads: `volume 65%`, `pan L30`, `reverb 40%`, `delay 25%`.
+pub fn words_level(knob: Knob, value: i32) -> str {
+    let milli: u32 = if value < 0 { 0 } else { value.to_u32() }
+    match knob {
+        .Gain => "volume ${words_percent(milli)}",
+        .Pan => "pan ${words_pan(value)}",
+        .Reverb => "reverb ${words_percent(milli)}",
+        .Delay => "delay ${words_percent(milli)}",
+    }
+}
+
+/// The line for one thing that happened: `Added 6 notes · Bass bar 7`, `Pad volume 65%`.
+pub fn words_line(f: Fact) -> str {
+    match f {
+        Fact.Tempo { milli_bpm } => "Tempo ${words_bpm(milli_bpm)}",
+        Fact.Swing { milli } => "Swing ${words_percent(milli)}",
+        Fact.Track { did, name, .. } => match did {
+            .Added => "Added track · $name",
+            .Removed => "Removed track · $name",
+            .Changed => "Moved track · $name",
+        },
+        Fact.Renamed { to, .. } => "Renamed track · $to",
+        Fact.Sound { track, .. } => "Changed sound · $track",
+        Fact.Muted { track, on } => if on { "Muted · $track" } else { "Unmuted · $track" },
+        Fact.Level { track, knob, value } => "$track ${words_level(knob, value)}",
+        Fact.Clip { did, track, bar, .. } => match did {
+            .Added => "Added clip · ${words_bar(track, bar)}",
+            .Removed => "Removed clip · ${words_bar(track, bar)}",
+            .Moved => "Moved clip · ${words_bar(track, bar)}",
+            .Resized => "Resized clip · ${words_bar(track, bar)}",
+        },
+        Fact.Notes { did, count, track, bar, .. } => words_notes_line(did, count, words_bar(track, bar)),
+    }
+}
+
+/// `Added 6 notes · Bass bar 7`. `place` is a clip, a track, or `3 tracks`.
+pub fn words_notes_line(did: Did, count: u64, place: str) -> str {
+    match did {
+        .Added => "Added ${words_notes(count)} · $place",
+        .Removed => "Removed ${words_notes(count)} · $place",
+        .Changed => "Changed ${words_notes(count)} · $place",
+    }
+}
+
+/// The line for a copied clip: `Duplicated clip · Bass bar 5`.
+pub fn words_duplicated(track: str, bar: u64) -> str { "Duplicated clip · ${words_bar(track, bar)}" }
+
+/// The line for a played phrase that was kept: `Kept 4 notes · Bass bar 2`. `bar` is the
+/// first bar it landed in.
+pub fn words_kept(count: u64, track: str, bar: u64) -> str { "Kept ${words_notes(count)} · ${words_bar(track, bar)}" }
+
+/// The line for an action that did several unlike things: `Made 4 changes`.
+pub fn words_several(count: u64) -> str { "Made $count changes" }
+
+/// One thing that happened, as an open line lists it, where first:
+/// `Bass bar 7 · 6 notes added`, `Pad · volume 65%`.
+pub fn words_change(f: Fact) -> str {
+    match f {
+        Fact.Tempo { milli_bpm } => "Tempo ${words_bpm(milli_bpm)}",
+        Fact.Swing { milli } => "Swing ${words_percent(milli)}",
+        Fact.Track { did, name, .. } => match did {
+            .Added => "$name · track added",
+            .Removed => "$name · track removed",
+            .Changed => "$name · track moved",
+        },
+        Fact.Renamed { from, to, .. } => "$to · renamed from $from",
+        Fact.Sound { track, patch } => "$track · sound $patch",
+        Fact.Muted { track, on } => if on { "$track · muted" } else { "$track · unmuted" },
+        Fact.Level { track, knob, value } => "$track · ${words_level(knob, value)}",
+        Fact.Clip { did, track, bar, .. } => match did {
+            .Added => "${words_bar(track, bar)} · clip added",
+            .Removed => "${words_bar(track, bar)} · clip removed",
+            .Moved => "${words_bar(track, bar)} · clip moved",
+            .Resized => "${words_bar(track, bar)} · clip resized",
+        },
+        Fact.Notes { did, count, track, bar, .. } => match did {
+            .Added => "${words_bar(track, bar)} · ${words_notes(count)} added",
+            .Removed => "${words_bar(track, bar)} · ${words_notes(count)} removed",
+            .Changed => "${words_bar(track, bar)} · ${words_notes(count)} changed",
+        },
+    }
+}

@@ -1,0 +1,170 @@
+namespace stem.model
+
+/// The most lines the ledger keeps. A line that falls off the end can no longer be undone.
+pub const LEDGER_MOST: u64 = 200
+
+/// Where a line sits in the ledger: by the number its author gave it, then by id. It is
+/// part of the line, not of when the line was last written, so undoing a line never moves it.
+@derive(Copy, Eq, Ord)
+pub struct LedgerKey { pub number: u32, pub id: Id }
+
+/// A line's place in the list and the number to show beside it.
+@derive(Copy, Eq)
+pub struct LedgerLine { pub id: Id, pub number: u32 }
+
+priv fn lowest_key(p: Project) -> Option<LedgerKey> {
+    let low: Option<LedgerKey> = .None
+    for id in p.ledger.keys_view() {
+        if p.ledger.get_view(id) is .Some(s) {
+            let k = LedgerKey { number: s.rec.number, id }
+            low = match low {
+                .Some(l) => if k < l { .Some(k) } else { .Some(l) },
+                .None => .Some(k),
+            }
+        }
+    }
+    low
+}
+
+/// Whether an entry written at `stamp` belongs in the ledger, making room for it if so.
+/// A full ledger keeps the `LEDGER_MOST` lines with the highest keys of all it has ever
+/// been shown: a line below the lowest kept is refused, and a line above it pushes the
+/// lowest out. What is kept therefore depends only on which lines were seen, never on the
+/// order they came in, so every replica drops the same ones.
+pub fn admit_entry(mut p: Project, id: Id, rec: EntryRec, stamp: Stamp) -> bool {
+    // A line never holds another line: the ledger is not something a line can undo.
+    for c in rec.changes {
+        if c.before is .Entry { .. } || c.after is .Entry { .. } { return false }
+    }
+    if p.ledger.get_view(id) is .Some(s) { return stamp > s.stamp }
+    if p.ledger.len() < LEDGER_MOST { return true }
+    let .Some(low) = lowest_key(p) else { return true }
+    let key = LedgerKey { number: rec.number, id }
+    if key < low { return false }
+    let _ = p.ledger.remove(low.id)
+    true
+}
+
+/// The ledger, newest first. Two people who act at the same moment give their lines the
+/// same number; the one that sorts later is shown one higher, and so is whatever follows,
+/// so the numbers shown never repeat.
+pub fn Project.ledger_lines(p: Project) -> Vec<LedgerLine> {
+    let keys: Vec<LedgerKey> = []
+    for id in p.ledger.keys_view() {
+        if p.ledger.get_view(id) is .Some(s) { keys.push(LedgerKey { number: s.rec.number, id }) }
+    }
+    keys.sort()
+    let out: Vec<LedgerLine> = []
+    let last: u32 = 0
+    for k in keys {
+        let n = if k.number > last { k.number } else { last + 1 }
+        out.push(LedgerLine { id: k.id, number: n })
+        last = n
+    }
+    out.reverse()
+    out
+}
+
+/// The number the next line should carry.
+pub fn Project.next_number(p: Project) -> u32 {
+    let lines = p.ledger_lines()
+    if lines.len() == 0 { 1 } else { lines[0].number + 1 }
+}
+
+/// What the project holds now in the slot `like` writes, as an edit that would write it back.
+/// A slot nothing has written yet reads as `like` deleted, so undoing a creation deletes it.
+pub fn Project.slot_now(p: Project, like: Body) -> Body {
+    match like {
+        Body.Tempo { .. } => .Tempo { milli_bpm: p.tempo.rec },
+        Body.Track { id, rec } => match p.tracks.get_view(id) {
+            .Some(s) => .Track { id, rec: s.rec.clone() },
+            .None => .Track { id, rec: TrackRec { deleted: true, ..rec.clone() } },
+        },
+        Body.Mix { id, .. } => .Mix { id, rec: p.mix(id) },
+        Body.Clip { id, rec } => match p.clips.get_view(id) {
+            .Some(s) => .Clip { id, rec: s.rec },
+            .None => .Clip { id, rec: ClipRec { deleted: true, ..rec } },
+        },
+        Body.Note { id, rec } => match p.notes.get_view(id) {
+            .Some(s) => .Note { id, rec: s.rec },
+            .None => .Note { id, rec: NoteRec { deleted: true, ..rec } },
+        },
+        Body.Entry { id, rec } => match p.ledger.get_view(id) {
+            .Some(s) => .Entry { id, rec: s.rec.clone() },
+            .None => .Entry { id, rec: rec.clone() },
+        },
+    }
+}
+
+/// Whether two edits write the same slot.
+pub fn Body.same_slot(a: Body, b: Body) -> bool {
+    match a {
+        Body.Tempo { .. } => b is .Tempo { .. },
+        Body.Track { id, .. } => match b { Body.Track { id: other, .. } => id == other, _ => false },
+        Body.Mix { id, .. } => match b { Body.Mix { id: other, .. } => id == other, _ => false },
+        Body.Clip { id, .. } => match b { Body.Clip { id: other, .. } => id == other, _ => false },
+        Body.Note { id, .. } => match b { Body.Note { id: other, .. } => id == other, _ => false },
+        Body.Entry { id, .. } => match b { Body.Entry { id: other, .. } => id == other, _ => false },
+    }
+}
+
+/// What `edits`, made in this order on `p` as it stands, will change: one `Change` per slot,
+/// from what the slot holds now to the last thing written to it. Edits that leave a slot
+/// as it was are left out. Call it before making the edits.
+pub fn Project.changes_for(p: Project, edits: Vec<Body>) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for e in edits {
+        if e is .Entry { .. } { continue }
+        let known = out.find_index { c => c.after.same_slot(e) }
+        match known {
+            .Some(i) => out[i].after = e.clone(),
+            .None => out.push(Change { before: p.slot_now(e), after: e.clone() }),
+        }
+    }
+    out.retain { c => c.before != c.after }
+    out
+}
+
+priv fn flipped(rec: EntryRec, undone: bool, who: str) -> EntryRec {
+    EntryRec { undone, undone_by: who.clone(), ..rec.clone() }
+}
+
+/// The edits that take a line of the ledger back, whoever made it: each slot it changed is
+/// written back to what it held before, and the line is marked undone by `who`. Undo is
+/// itself new edits, stamped now, so it merges like anything else. A slot someone has
+/// written since is left alone: their edit is newer than the line's and undoing the line
+/// must not erase it. Empty if the line is gone or already undone. Commit them together.
+pub fn Project.undo_edits(p: Project, id: Id, who: str) -> Vec<Body> {
+    let out: Vec<Body> = []
+    let .Some(s) = p.ledger.get_view(id) else { return out }
+    if s.rec.undone { return out }
+    let i = s.rec.changes.len()
+    while i > 0 {
+        i -= 1
+        let c = s.rec.changes[i]
+        if p.slot_now(c.after) == c.after { out.push(c.before.clone()) }
+    }
+    out.push(.Entry { id, rec: flipped(s.rec, true, who) })
+    out
+}
+
+/// The edits that bring an undone line back, by the same rule: a slot is written only if it
+/// still holds what the undo left there.
+pub fn Project.redo_edits(p: Project, id: Id, who: str) -> Vec<Body> {
+    let out: Vec<Body> = []
+    let .Some(s) = p.ledger.get_view(id) else { return out }
+    if !s.rec.undone { return out }
+    for c in s.rec.changes {
+        if p.slot_now(c.before) == c.before { out.push(c.after.clone()) }
+    }
+    out.push(.Entry { id, rec: flipped(s.rec, false, who) })
+    out
+}
+
+/// A line for this replica to commit: it takes a fresh id and the next number. `rec.number`
+/// is ignored.
+pub fn Replica.new_entry(mut r: Replica, move rec: EntryRec) -> Body {
+    let number = r.project.next_number()
+    let id = r.fresh_id()
+    .Entry { id, rec: EntryRec { number, ..rec } }
+}
