@@ -1,151 +1,228 @@
 # Visual language
 
-Mockups: `docs/design/index.html`, published by `scripts/preview` at `/stem/design/`.
-Four exploratory looks far from Slate (Console, Phosphor, Blocks, Night) are in
-`docs/design/directions.html`; none is chosen or built.
-Tony picked a cross of Console and Phosphor with a shared agent; three concepts for it are in
-`docs/design/agent.html`. One will be chosen and built, and this document rewritten for it.
+The look is **Ledger**: concept C in `docs/design/agent.html`, a cross of Console (labelled
+hardware you can click) and Phosphor (monospaced amber data on black) from
+`docs/design/directions.html`. Tony chose it on 2026-12-23 (`docs/DECISIONS.md`). The desktop
+screen is built in it; the ledger column, the ask box and the settings page are not built yet.
 
-## Settled (2026-12-23)
+The source of truth is `app/theme.blood`. UI code takes every colour, size and radius from
+there, never a one-off value. Every string is in `app/words.blood` (see Words below).
 
-- **Character: calm, modern, native.** Soft dark surfaces, restrained accent, generous
-  spacing, system type. Quiet enough that the music's colour is what you notice.
-- **Dark only.** One theme to design and test.
-- **Colour has two jobs and they never mix.**
-  - A *track* colour fills that track's clips and notes.
-  - A *person* colour is only ever an outline or a thin mark: their selection ring, cursor,
-    playhead, name tag, and a brief glow on something they just changed. Your own ring is
-    the text colour, so other people's colours always mean "someone else".
-  - The accent colour is for the primary action on a screen (Play, capture) and nothing else.
-- **One touch-sized system.** Every control is at least 44 by 44 points on every device.
-  The Mac shows more of the same components; it does not get smaller ones.
-- **Semantic colours** (connected, error, recording) are separate from track, person and accent.
+## Rules
 
-## Direction: Slate (chosen 2026-12-23, "for now")
+- **Dark only.** Near-black warm ground, amber ink.
+- **Data is monospaced.** Numbers, note names, track and clip names in fields, bar numbers,
+  statuses, key caps: Menlo. **Labels are small uppercase grotesque**: Helvetica Neue
+  semibold, 10 or 11 points. The words are written in sentence case in `words.blood` and
+  upper-cased where they are drawn.
+- **Colour has jobs and they never mix.**
+  - A *track* colour fills that track's clips and notes, and the swatch at the head of its channel.
+  - A *person* colour is only ever an outline or a small mark: their selection ring, their
+    playhead, their lamp, their name tag, a brief glow on a hole they just changed. Your own
+    ring is ink (`TEXT`), so other people's colours always mean "someone else". No person
+    colour is near amber.
+  - `ACCENT` (orange) is Play and your own playhead. Nothing else.
+  - `PHOSPHOR` is what is lit: the numbers in a display, a fader's level, a toggle that is
+    on (Click, Solo, the chosen patch).
+  - The primary action of a group (Keep 1 bar, when there is something to keep) is filled with ink.
+  - `AGENT` is reserved for the shared agent's lines and marks. Nothing draws it yet.
+  - Semantic colours (`OK` connected, `BAD` muted and deleting) are separate from all of those.
+- **One touch-sized system.** Everything pressed is at least 44 by 44 points. Mute and Solo
+  show a 28-point round face inside a 44-point square that takes the press.
+- **A key is printed beside its control only if the binding exists.** The home row plays
+  notes, so no command has a letter. See Keys below.
 
-Warm charcoal, squarer shapes, monospaced numbers. The source of truth is
-`app/theme.blood`; this table is for reading.
+## Tokens
 
 | Token | Value | Use |
 |---|---|---|
-| `BG` | `#1a1917` | Window, the timeline's ground |
-| `SURFACE` | `#23211e` | The editor pane, empty slots inside the loop |
-| `RAISED` | `#2e2b27` | Buttons, clip bodies, empty cells |
-| `LINE` | `#3c3832` | Hairlines, a fader's fill, the chosen chip |
-| `TEXT` | `#ece8e1` | Text; your own selection ring and playhead; a toggle that is on |
-| `MUTED` | `#a8a195` | Secondary text |
-| `FAINT` | `#7d776d` | Marks that recede: bar numbers past the loop, a lamp that is off |
-| `ACCENT` | `#e3c27a` | The primary action only |
-| `OK` / `BAD` | `#8fb573` / `#cf6f66` | Connected; muted, deleting |
-| `CELL_ALT` / `SLOT_FAR` | `#282622` / `#1e1d1a` | Empty cells of beats 2 and 4; empty slots past the loop |
-| `TRACK_HUES` | `#d98e4a #6aa9a8 #b28bc4 #8fb573 #cf6f66 #c9b458` | Track fills, chosen from the track's id |
-| `PERSON_HUES` | `#f4a7b9 #a9dcf5 #c6e59a #c9b8ff` | Other people's outlines and marks. None may sit near `ACCENT` gold, or a person reads as the primary action |
-| `SP4` … `SP32` | 4, 8, 12, 16, 24, 32 | The spacing scale (see below) |
-| `RADIUS` | 5 | Corners (3 for step cells) |
-| `GAP` | 3 | Between cells, clips and rows of the two grids |
+| `BG` | `#0c0a07` | Window, the timeline's ground, lanes past the end of the loop |
+| `PANEL` | `#12100b` | The face, the editor pane, empty lanes inside the loop |
+| `RAISED` | `#1b1710` | Buttons, the armed track's header, anything under the pointer |
+| `LINE` | `#2f2515` | Hairline rules, outlines of buttons and key caps, a fader's groove |
+| `LCD` | `#070604` | Inset displays: the readouts, text fields |
+| `TEXT` | `#ffd9a0` | Ink: names, your selection ring, a fader's cap, a primary button's fill |
+| `MUTED` | `#a5844f` | Secondary text: labels, key caps, row names |
+| `FAINT` | `#7d6338` | Marks that recede: bar numbers past the loop, a lamp that is off |
+| `PHOSPHOR` | `#ffb454` | Numbers in a display, levels, toggles that are on |
+| `PHOSPHOR_DIM` | `#9a7436` | Labels inside a display; the position while stopped |
+| `ACCENT` | `#ff7a3d` | Play, and your own playhead |
+| `OK` / `BAD` | `#a6d96a` / `#ff6b5e` | Connected; muted, deleting |
+| `AGENT` | `#e9e4d6` | The shared agent (reserved) |
+| `HOLE` / `HOLE_ALT` | `#2e281d` / `#231e15` | An empty hole on beats 1 and 3; on beats 2 and 4 |
+| `TRACK_HUES` | `#ffb454 #6fd6e0 #f08fc0 #a6d96a #b7a6ff #ff9d8a` | Track fills, chosen from the track's id. The first four are concept C's |
+| `PERSON_HUES` | `#ff7ab8 #7fb8ff #5fe3c0 #d0a0ff` | Other people's outlines and marks |
+| `SP4` … `SP32` | 4, 8, 12, 16, 24, 32 | The spacing scale |
+| `HAIR` / `GAP` | 1 / 1 | A hairline; the rule between lanes and between a label and its steps |
+| `RADIUS` / `CLIP_RADIUS` | 4 / 2 | Displays and fields; clips and key caps. Buttons are capsules and discs |
 | `TOUCH` | 44 | Smallest side of anything pressed |
 | `EDGE` / `INSET` | 16 / 8 | Window gutter; where ink starts inside something at the gutter |
-| `TRAFFIC_W` | 84 | Room the top bar leaves for the window's buttons |
-| `HEAD_W` / `LABEL_W` | 196 / 84 | Track header and editor row label; the label in a window under `NARROW_W` (600) |
-| `DOT` / `LAMP` / `RING` / `STRIPE` / `MINI_H` | 10 / 8 / 2 / 4 / 8 | Track square; lamps; rings and marks; clip stripe; clip picture |
-| `DISABLED` / `HOVER` / `PRESSED` / `NOW` | 0.45 / 0.08 / 0.16 / 0.28 | State strengths (see below) |
-| Faces | system; system medium (slot 1) for a title; Menlo (slot 16) for numbers | Tempo, position, bar and beat numbers, note names, counts |
+| `TRAFFIC_W` | 92 | Room the face leaves for the window's buttons |
+| `HEAD_W` / `LABEL_W` | 196 / 84 | Track header and editor row label; the label in a pane under `NARROW_W` (600) |
+| `SIDE_W` | 430 | The ledger column, when it is built |
+| `STRIPE` / `SWATCH_H` | 4 / 28 | The bar of track colour at the head of a channel |
+| `LAMP` / `RING` / `MINI_H` | 9 / 2 / 8 | Lamps; rings, playheads and levels; a clip's picture of its notes |
+| `ROUND_SMALL` | 28 | The face of Mute and Solo |
+| `HOLE_D` / `HOLE_DRUM_D` | 16 / 22 | A hole of the synth grid; of the drum grid |
+| `GROOVE_H` / `THUMB_W` / `THUMB_H` | 4 / 4 / 14 | A fader's groove and its cap |
+| `LEGEND_H` | 16 | The line under a face control: its label and key cap |
+| `DISABLED` / `HOVER` / `PRESSED` / `NOW` / `TICK` | 0.45 / 0.08 / 0.16 / 0.28 / 0.7 | State strengths; the step under the playhead; note ticks on a clip |
+| `TYPE` / `TYPE_TINY` / `TYPE_CAP` / `TYPE_BIG` | 12 / 11 / 10 / 20 | Mono: data; bar numbers; key caps; the display's numbers |
+| `TYPE_LABEL` / `TYPE_LEGEND` | 11 / 10 | Uppercase labels: on buttons and names; under controls |
+| Faces | `MONO` Menlo (slot 16), `LABEL` Helvetica Neue semibold (slot 17) | Both are on a stock Mac. A slot whose font fails to load falls back to the system face |
 
-Shapes:
+## Shapes
 
-- **Clip:** a `RAISED` body with a 4-point stripe of its track's colour on top, and along
-  its foot a picture of its notes: a tick of the track's colour for each sixteenth that
-  starts one. A full arrangement stays calm; note colour carries the editor.
-- **Empty slot:** `SURFACE` inside the loop, `SLOT_FAR` past its end, where the bar numbers
-  are `FAINT` too.
-- **Note:** a cell filled with the track's colour.
-- **Selection:** a 2-point ring. Yours is `TEXT`; anyone else's is their person colour.
-- **Selected track:** its name sits on a `RAISED` fill.
-- **Capture lamp:** `FAINT` when empty, `TEXT` when it holds notes; Keep turns `ACCENT` when there is something to keep.
-- **Person:** a pill outlined in their colour, never filled.
+- **Face control:** a 44-point control over a legend (its label, then its key cap). The
+  controls share one centre line, which is also the centre line of the window's buttons.
+- **Round button:** a 44-point disc of `RAISED` with a hairline. Play is `ACCENT` with a dark
+  triangle and becomes a plain disc with a square while playing. Click carries a lamp and is
+  `PHOSPHOR` when on.
+- **Display:** an `LCD` block with a hairline. Each readout is a 20-point `PHOSPHOR` number
+  over a `PHOSPHOR_DIM` label: tempo, position, swing, key. Readouts have fixed widths, so
+  nothing moves when a number changes.
+- **Pill:** a 44-point capsule of `RAISED` with a hairline and an uppercase label; a key cap
+  inside it when it has a key. Primary is filled with ink, lit is `PHOSPHOR`, delete is an
+  outline with `MUTED` ink that fills `BAD` under the pointer.
+- **Key cap:** 10-point mono in `MUTED` inside a hairline box on `BG`.
+- **Fader:** a 4-point groove of `LINE`, lit `PHOSPHOR` up to its level (from the centre for
+  pan), with a 4 by 14 cap of ink. On the strip its label and value sit above the groove.
+  Press or drag anywhere in its 44-point height.
+- **Channel:** rows parted by hairlines. Head: swatch, track number, name, Mute, Solo. The
+  armed track's head is `RAISED`.
+- **Clip:** a flat block of its track's colour with a dark tick along its foot for each
+  sixteenth that starts a note. A muted or solo-silenced track's clips are at `DISABLED` strength.
+- **Selection:** a 2-point ring standing 2 points clear of the clip. Yours is ink; anyone
+  else's is their colour, with their name on a small dark tag inside the clip.
+- **Playhead:** a 2-point `ACCENT` line down the lanes of the bar it is in, and that bar's
+  number in `ACCENT`. Another person's is 1 point wide in their colour.
+- **Step grid:** perforated. Each cell holds a round hole in its middle; the whole cell is
+  what you press. A note is a hole filled with the track's colour; its velocity is the
+  strength of the fill, down to `VEL_FAINT` (0.4). A long note is a slot from its first
+  hole to its last. The step under the playhead is lightened by `NOW`.
+- **Person:** a round lamp in their colour, their name, and their bar while they play. The
+  legend under it says Follow or Following; while you follow, the chip is outlined in their colour.
+- **Status line:** the bottom line. A lamp (`OK` when connected) and the status in mono. Not a control.
 
-- **Chip** (patch chooser): the chosen one is a `LINE` fill with `TEXT` ink. Solo on is a
-  `TEXT` fill with `BG` ink.
-- **Fader:** level drawn in `LINE` on a `RAISED` body with a 2-point `MUTED` line along its
-  foot (the fill is too soft to read alone), label left, value right in the mono face.
-- **Tempo:** one `RAISED` body holding minus, the number and plus.
-- **Delete:** an outlined button with `MUTED` text that fills `BAD` under the pointer.
-- **Rulers:** bar numbers over the timeline, beat numbers over the editor, both tiny mono.
-  A playhead is a 2-point mark under its number: `TEXT` for yours, a person's colour for theirs.
-- **Status line:** the bottom line of the window. Hints on the left, a lamp (`OK` when
-  connected) and the status on the right, all `MUTED` small text. It is not a control.
-- **Someone else's selection:** a 2-point ring in their colour with their name as a small
-  tag; a note they just changed gets an outline in their colour that fades in about 1.5 s.
+## Layout
 
-- **Note velocity** is the strength of the fill, down to `VEL_FAINT` (0.4) for the softest.
-  A long note is one bar across its cells. Drag sideways for length, up or down for velocity.
-- **Keep preview:** 16 pips for the sixteenths of the last bar that hold notes.
+**Window.** `root` is a column: the face, then `body`. `body` is a row whose only child now
+is `main` (the timeline over the editor pane). **The ledger column goes first in `body`**,
+`SIDE_W` wide: make `side_w` in `app/view.blood` return its width, and add the column before
+`main` in `draw`. `timeline`, `editor` and everything under them take their width as an
+argument (`main_w` = window less `side_w`), so they need no other change; under `STRIP_W`
+the strip's faders already drop to a second row and under `TOP_W` the capture pips are left
+out. The face stays the full width of the window.
 
-Type sizes are tokens too: `TYPE` 14, `TYPE_SMALL` 12, `TYPE_TINY` 11, `TYPE_BIG` 17.
+**Scale.** Every gap and padding is `SP4` to `SP32`: 4 between the parts of one control, 8
+between controls, 12 inside a control, 16 at the window's edge and between groups.
 
-## Layout and spacing
+**Edges.** Everything starts at `EDGE` and ends at `EDGE` from the right of its pane. Bar 1
+and step 1 both start at `EDGE + HEAD_W + GAP`, and the last bar and step 16 both end at the
+right edge, so with 8 bars shown a bar is two steps wide. `app_tests` has a test for this.
 
-**Scale.** Every gap and padding is `SP4`, `SP8`, `SP12`, `SP16`, `SP24` or `SP32`: 4 between
-the parts of one control, 8 between controls of a group and between the window's sections,
-12 inside a control (a button's side padding), 16 at the window's edge, 24 between groups.
-The one size off the scale is `GAP` (3), between cells, clips and rows: at 4, fifteen synth
-rows no longer fit under four tracks in the window as it opens.
-
-**Edges.** Everything starts at `EDGE` (x = 16) and ends at `EDGE` from the right. Ink
-inside something that starts at the edge (track squares, row labels, "Bar 1", the status
-line) starts at `EDGE + INSET` (x = 24). Bar 1 and step 1 both start at
-`EDGE + HEAD_W + GAP` (x = 215) and the last bar and step 16 both end at the right edge, so
-with 8 bars shown a bar is exactly two steps wide and with 12 or 16 a beat is three or four
-bars. `app_tests` has a test for this. The editor pane runs the full width of the window;
-only its contents are inset.
-
-**Top bar.** Left to right: transport (Play, Click, position), tempo (the stepper, Swing),
-history (Undo, Redo), flexible space, people, the server field and Connect. 8 inside a
-group, 24 between groups (16 when the window is only just wide enough). Play, the position
-and the tempo have fixed widths, so nothing moves when they change. The bar is one row
-from `TOP_W` (940) plus the width of the people's pills; under that, people and the
+**Face.** Left to right: Play, Click; the display; Tempo (minus, plus), Swing; Undo, Redo;
+flexible space; people; Server and Connect. It is 76 points tall: `SP4`, the 44-point
+controls, `SP4`, the legend, `SP8`. The window uses `ui.app.Toolbar.Unified`, which centres
+the close, minimise and zoom buttons at y = 26: the centre of the controls. It is one row
+from `TOP_W` (1072) plus the width of the people's lamps; under that, people and the
 connection take a second row.
 
-**Rows, top to bottom.** Top bar; bar ruler and tracks; add-track buttons and capture; a
-hairline; then the pane: track strip (name, patch, faders, Delete track at the far edge),
-clip row ("Bar n", Duplicate, Delete clip at the far edge), beat ruler, steps, status line.
+**Rows, top to bottom.** Face; bar ruler and channels; Add drums, Add synth and capture; a
+hairline; the pane: track strip (swatch, name, patch, faders, Delete track at the far edge),
+clip row (title, Duplicate, Octave, Delete clip at the far edge), beat ruler, the grid, the
+status line.
 
-**States.** The same for every pressable thing:
+**States.**
 
 | State | Appearance |
 |---|---|
-| Rest | Its fill (`RAISED` for most) |
-| Hover | Fill lightened by `HOVER` (8% of `TEXT`) |
-| Pressed | Fill lightened by `PRESSED` (16%) |
-| On (Click, Solo) | `TEXT` fill, `BG` ink. Mute on is `BAD` fill, `BG` ink |
-| Chosen (patch chip, armed track) | `LINE` fill with `TEXT` ink; the armed track's name on `RAISED` |
-| Disabled (Undo, Redo, the Keeps) | The resting button at `DISABLED` (45%) strength; no hover |
-| Focus (text fields) | The `ui` focus ring, shown when the keyboard moves focus there |
+| Rest | `RAISED` with a hairline of `LINE` |
+| Hover / Pressed | Fill lightened by `HOVER` (8% of ink) / `PRESSED` (16%) |
+| On (Click, Solo, chosen patch) | `PHOSPHOR` fill, `BG` ink. Mute on is `BAD` fill, `BG` ink |
+| Primary | Ink fill, `BG` ink |
+| Disabled | The resting button at `DISABLED` (45%) strength; no hover, no press |
+| Focus (text fields) | The `ui` focus ring |
 
-**Contrast** (WCAG ratio, measured from the tokens):
+## Contrast
+
+WCAG ratios, computed from the tokens.
 
 | Pair | Ratio |
 |---|---|
-| `TEXT` on `BG` / `SURFACE` / `RAISED` / `LINE` | 14.4 / 13.2 / 11.5 / 9.5 |
-| `MUTED` on `BG` / `SURFACE` / `RAISED` / `LINE` | 6.9 / 6.3 / 5.5 / 4.5 |
-| `FAINT` on `BG` / `SURFACE` / `RAISED` | 4.0 / 3.6 / 3.2 (never body text) |
-| `BG` on `ACCENT` / `TEXT` / `BAD` | 10.3 / 14.4 / 5.1 |
-| Disabled label on its button, on `BG` / `SURFACE` | 3.8 / 3.7 |
-| A full-velocity note against an empty cell | 4.1 (red) to 6.8 (yellow) |
-| The softest note (`VEL_FAINT`) against an empty cell | 1.75 to 2.3 |
-| Empty cell on the pane: `RAISED` / `CELL_ALT` on `SURFACE` | 1.14 / 1.06 |
+| `TEXT` on `BG` / `PANEL` / `RAISED` / `LCD` | 14.8 / 14.2 / 13.3 / 15.1 |
+| `MUTED` on `BG` / `PANEL` / `RAISED` / `LCD` | 5.7 / 5.4 / 5.1 / 5.8 |
+| `PHOSPHOR` on `LCD` / `PANEL` | 11.5 / 10.8 |
+| `PHOSPHOR_DIM` on `LCD` | 4.75 |
+| `FAINT` on `BG` / `PANEL` / `RAISED` | 3.5 / 3.4 / 3.2 (never body text) |
+| `BG` ink on `TEXT` / `PHOSPHOR` / `ACCENT` / `BAD` | 14.8 / 11.2 / 7.6 / 7.1 |
+| `BG` ticks and ink on the track colours | 8.8 (pink) to 12.0 (green) |
+| Person colours on `BG` | 8.2 (pink) to 12.5 (mint) |
+| Disabled label on its button | 3.7 |
+| A full-velocity note against an empty hole | 6.5 (pink) to 8.9 (green) |
+| The softest note (`VEL_FAINT`) against an empty hole | 2.2 to 2.65 |
+| Empty hole on the pane: `HOLE` / `HOLE_ALT` on `PANEL` | 1.30 / 1.15 |
 
-Body text is at least 4.5:1 everywhere. The quiet pairs at the bottom are deliberate: empty
-cells should recede, and a soft note is still told from an empty cell by its colour.
+Secondary text is at least 4.5:1 wherever it is written. Concept C's own `--mut` (`#9a7a48`)
+and `--phd` (`#8a6630`) fell short on some grounds and were lightened to `MUTED` and
+`PHOSPHOR_DIM`. The quiet pairs at the bottom are deliberate: empty holes recede, and a soft
+note is still told from an empty hole by its colour.
 
-- **Window chrome:** the window uses `ui.app.Toolbar.Unified`, which puts the close, minimise
-  and zoom buttons on the centre line of a 52-point top bar (44-point controls, `SP4` above
-  and below, `TRAFFIC_W` clear on the left).
+## Keys
 
-Known gaps:
+Bindings that exist, and so are printed:
 
-- Editor rows share the available height (synth 22 to 44 points, drums 32 to 44),
-  so at the default window size synth cells are about 22 points tall, under `TOUCH`.
+| Key | Does | Printed |
+|---|---|---|
+| space | Play, stop | Under Play |
+| ⌘Z / ⇧⌘Z | Undo / redo | Under Undo and Redo |
+| ⌘D | Duplicate the open clip | In Duplicate |
+| ← → | Previous, next clip of the track | Beside the clip's title |
+| ↑ ↓ | Previous, next track | Beside the track's name |
+| A S D F G H J K L ; ' | Play the selected track | Beside each row of the grid |
+| Z / X | Octave down, up (synth) | Beside Octave |
+| return | Connect, from the server field | Under Connect |
+
+Return in the name field finishes the rename; nothing is printed for it.
+
+Suggested for the controls that have no key yet (not built; letters are taken):
+`1` to `9` select a track; `-` and `=` tempo down and up; `[` and `]` swing; `\` click;
+return keeps 1 bar, ⇧return 2, ⌥return 4; ⌘⌫ deletes the clip, ⇧⌘⌫ the track; ⌘T adds a
+synth, ⇧⌘T drums; ⌥M and ⌥S mute and solo the selected track; `/` puts the caret in the ask
+box and esc gives the keyboard back to the instrument; ⌘, opens settings.
+
+## What `ui` could not draw
+
+- **Letter-spacing.** There is none, so the labels are uppercase but not tracked.
+- **Inset shadows.** Only an outer drop shadow exists. Displays are a darker fill with a hairline.
+- **An outline standing off a box.** Borders are inward. A selection ring is a wrapper box
+  with 2 points of clearance inside it.
+- **Dashed outlines on a box.** Dashes exist only for canvas strokes. Nothing needs them yet;
+  a proposed (dashed) clip would have to be drawn on a canvas.
+- **Knobs.** A disc and a rotated pointer can be drawn (canvas lines take any angle), but a
+  drag reports only where the pointer is, and turning a knob needs the value it had when the
+  drag began, which is state this branch does not touch. Tempo keeps its stepper and swing
+  and the mixer keep their faders, restyled. See the roadmap.
+- **Circles that follow their row.** `corners: .Circle` is crisp on a square box only, so
+  holes have fixed sizes and do not grow when rows grow in a tall window.
+- **Gradients on pressables.** A two-stop gradient exists; it was not tried with hover and
+  pressed fills, so button caps are flat.
+- **Free positioning.** There is none. A playhead is a spacer and a line laid over each lane.
+- Horizontal scrolling (vertical only), as before.
+
+Drawn and working: discs, capsules, hairline borders, canvas triangles (Play), per-node
+hover and pressed fills, text in registered faces.
+
+## Known gaps
+
+- Hover, pressed and focus looks have not been seen live; nor has a real click.
+- Editor rows share the available height (synth 22 to 44 points, drums 32 to 44), so at the
+  default size synth cells are about 24 points tall, under `TOUCH`.
+- A person whose name is longer than about a dozen characters pushes the face to two rows
+  in the default window.
+- The Undo and Redo marks are font glyphs (↶ ↷) from the system's fallback font.
+- The phone host does not register `LABEL`, so labels there are in the system face.
+- Screen reader names for the wordless buttons are set with `View.describe`; not checked with VoiceOver.
 
 ## Words
 

@@ -126,8 +126,8 @@ priv fn connect_to_port(mut s: stem.State) -> bool needs { std.sys.Net } {
     let ip = parts.before.clone()
     s.status = try {
         s.session.connect(ip, port)?
-        "connecting to $typed…"
-    } catch { std.sys.IoError { .. } => "could not reach $typed" }
+        stem.w_connecting(typed)
+    } catch { std.sys.IoError { .. } => stem.w_unreachable(typed) }
     s.server = typed
     true
 }
