@@ -5,8 +5,15 @@ namespace stem
 @derive(bind.Pack)
 priv struct SavedReplica { client: u32, ops: Vec<stem.model.Op> }
 
+/// The same file from before clips had steps.
+@derive(bind.Pack)
+priv struct SavedReplicaOld { client: u32, ops: Vec<stem.model.OldOp> }
+
 priv const SAVE_MAGIC: [u8; 4] = b"STMR"
-priv const SAVE_VERSION: u8 = 1
+/// 2 gave clips steps, a step size and a scale, and notes chance and repeats. A version 1
+/// file still loads (`stem.model.OldOp` says how); the next save writes it as 2.
+priv const SAVE_VERSION: u8 = 2
+priv const SAVE_VERSION_OLD: u8 = 1
 
 pub fn encode_replica(r: stem.model.Replica) -> Vec<u8> {
     let out = std.buf.new<u8>()
@@ -20,6 +27,14 @@ pub fn encode_replica(r: stem.model.Replica) -> Vec<u8> {
 /// where they were, so nothing made after loading collides with what was made before.
 pub fn decode_replica(bytes: [u8]) -> stem.model.Replica fails { std.Malformed } {
     let r = try { bind.reader(bytes)? } catch { bind.TooLarge { .. } => fail std.Malformed { at: 0 } }
+    if bytes.len() > 4 && bytes[4] == SAVE_VERSION_OLD {
+        bind.expect_header(bytes, mut r, SAVE_MAGIC, SAVE_VERSION_OLD)?
+        let s: SavedReplicaOld = bind.Pack.unpack(bytes, mut r)?
+        bind.finished(bytes, r)?
+        let out = stem.model.Replica.new(s.client)
+        for op in s.ops { let _ = out.receive(op.now()) }
+        return out
+    }
     bind.expect_header(bytes, mut r, SAVE_MAGIC, SAVE_VERSION)?
     let s: SavedReplica = bind.Pack.unpack(bytes, mut r)?
     bind.finished(bytes, r)?

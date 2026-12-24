@@ -8,8 +8,16 @@ pub const MAX_BLOCK: u64 = 1024
 /// never drift.
 priv const FRAC: u64 = 32
 
+/// A note that is sounding, or has strikes still to come. `off` is when this strike ends.
+/// A repeated note is struck `repeats` times, evenly from `start` across `len`; `struck`
+/// counts the strikes made. `rings` is false for a drum hit, which needs no note-off.
 @derive(Copy)
-priv struct Held { pitch: u8, off: u64 }
+priv struct Held { pitch: u8, off: u64, start: u64 = 0, len: u64 = 0, vel: f32 = 0.0, repeats: u8 = 1, struck: u8 = 1, rings: bool = true }
+
+/// When strike `k` (from 0) of a note struck `repeats` times ends: the note's own end for the last.
+priv fn strike_end(start: u64, len: u64, repeats: u8, k: u8) -> u64 {
+    start + len * (k.to_u64() + 1) / std.num.max(repeats, 1u8).to_u64()
+}
 
 /// One track's instruments and its place in the mix. All three instruments are kept so a
 /// track can change kind or patch without reallocating.
@@ -74,6 +82,8 @@ pub struct Player {
     priv click_level: f32
     priv click_phase: f32
     priv click_turn: f32
+    /// The dice for notes with a chance: a xorshift generator, never zero.
+    priv dice: u32
 }
 
 /// How long the effects keep running after the last instrument goes quiet.
@@ -116,7 +126,25 @@ pub fn Player.new() -> Player {
         click_level: 0.0,
         click_phase: 0.0,
         click_turn: 0.0,
+        dice: 0x9E3779B9,
     }
+}
+
+/// Starts the dice for notes with a chance from `seed`, so a render can be repeated. Each
+/// player throws its own: collaborators hear the same notes only by coincidence.
+pub fn Player.seed(mut p: Player, seed: u32) { p.dice = if seed == 0 { 0x9E3779B9 } else { seed } }
+
+/// Throws the dice: whether a note with this chance (percent) plays this time round. A
+/// note that is certain throws nothing.
+@overflow(wrap)
+priv fn roll(mut dice: u32, chance: u8) -> bool {
+    if chance >= 100 { return true }
+    let x = dice
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    dice = x
+    (x >> 8) % 100 < chance.to_u32()
 }
 
 pub fn Player.is_playing(p: Player) -> bool { p.playing }
@@ -311,13 +339,25 @@ priv fn fire(mut p: Player) -> u64 {
     for play in mut p.plays {
         let i: u64 = 0
         while i < play.held.len() {
-            if play.held[i].off <= tick {
-                p.rigs[play.rig].note_off(play.held[i].pitch)
-                let last = play.held.len() - 1
-                play.held.swap(i, last)
-                play.held.truncate(last)
+            let h = play.held[i]
+            if h.off <= tick {
+                if h.rings { p.rigs[play.rig].note_off(h.pitch) }
+                if h.struck < h.repeats && !play.mute {
+                    // The next strike of a repeated note starts where this one ended.
+                    p.rigs[play.rig].note_on(play.kind, h.pitch, h.vel)
+                    let off = strike_end(h.start, h.len, h.repeats, h.struck)
+                    play.held[i] = Held { off, struck: h.struck + 1, ..h }
+                    if off > tick {
+                        if off < next { next = off }
+                        i += 1
+                    }
+                } else {
+                    let last = play.held.len() - 1
+                    play.held.swap(i, last)
+                    play.held.truncate(last)
+                }
             } else {
-                if play.held[i].off < next { next = play.held[i].off }
+                if h.off < next { next = h.off }
                 i += 1
             }
         }
@@ -325,11 +365,15 @@ priv fn fire(mut p: Player) -> u64 {
             let e = play.events[play.cursor]
             play.cursor += 1
             if play.mute { continue }
+            // Decided afresh each time the note comes round; a repeated note is all or nothing.
+            if !roll(mut p.dice, e.chance) { continue }
             let v = e.vel.to_f32() / 127.0
             p.rigs[play.rig].note_on(play.kind, e.pitch, v)
-            if play.kind is .Synth && play.held.len() < 64 {
-                play.held.push(Held { pitch: e.pitch, off: e.start + e.len })
-                if e.start + e.len < next { next = e.start + e.len }
+            let rings = play.kind is .Synth
+            if (rings || e.repeats > 1) && play.held.len() < 64 {
+                let off = strike_end(e.start, e.len, e.repeats, 0)
+                play.held.push(Held { pitch: e.pitch, off, start: e.start, len: e.len, vel: v, repeats: e.repeats, struck: 1, rings })
+                if off < next { next = off }
             }
         }
         if play.cursor < play.events.len() && play.events[play.cursor].start < next {

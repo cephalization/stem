@@ -31,7 +31,7 @@ pub fn length(p: stem.model.Project) -> u64 {
     for c in p.clips.values_view() {
         if c.rec.deleted { continue }
         if p.tracks.get_view(c.rec.track) is .Some(t) {
-            if !t.rec.deleted && c.rec.start + c.rec.len > end { end = c.rec.start + c.rec.len }
+            if !t.rec.deleted && c.rec.end() > end { end = c.rec.end() }
         }
     }
     (end + BAR - 1) / BAR * BAR

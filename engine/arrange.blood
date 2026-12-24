@@ -2,7 +2,11 @@ namespace stem.engine
 
 /// A note at an absolute timeline position, in ticks.
 @derive(Copy, Eq)
-pub struct Event { pub start: u64, pub len: u64, pub pitch: u8, pub vel: u8 }
+///
+/// `chance` is the percent of the times it comes round that it plays, 1 to 100, and
+/// `repeats` how many times it is struck across `len`, 1 to 4. Both are acted on by the
+/// player, each time the note comes round.
+pub struct Event { pub start: u64, pub len: u64, pub pitch: u8, pub vel: u8, pub chance: u8 = 100, pub repeats: u8 = 1 }
 
 /// Everything one track plays, sorted by start.
 pub struct Lane {
@@ -22,13 +26,16 @@ pub struct Lane {
 }
 
 /// A project flattened for playback: live tracks top to bottom, each with its notes placed
-/// on the timeline and cut to the clip that holds them.
+/// on the timeline and cut to where the clip that holds them stops being heard: its own
+/// end, or the start of the next clip on its track if that comes first
+/// (`stem.model.Project.heard_ends`).
 pub struct Arrangement {
     pub milli_bpm: u32
     pub lanes: Vec<Lane>
     /// Where the last note ends.
     pub end: u64
-    /// The swing already applied to every event's position, 0 to `stem.model.SWING_MAX`.
+    /// The swing already applied to the events of every clip that swings (see `swings`),
+    /// 0 to `stem.model.SWING_MAX`.
     pub swing_milli: u32 = 0
 }
 
@@ -45,6 +52,12 @@ pub fn swung(tick: u64, swing_milli: u32) -> u64 {
     let bent = if at < half { at * (half + push) / half } else { half + push + (at - half) * (half - push) / half }
     tick - at + bent
 }
+
+/// Whether a clip's notes are swung. Swing bends the song's sixteenths, so a clip on a
+/// triplet grid, which has no off-beat sixteenth, plays straight. Every other clip swings
+/// whole: a note off the grid is bent with the time around it, so it stays as far ahead
+/// of or behind its neighbours as it was played.
+pub fn swings(c: stem.model.ClipRec) -> bool { !c.size.is_triplet() }
 
 pub fn Arrangement.empty() -> Arrangement { Arrangement { milli_bpm: 120_000, lanes: [], end: 0 } }
 
@@ -72,18 +85,28 @@ pub fn arrange(p: stem.model.Project) -> Arrangement {
     lanes.sort_by { a, b => if a.order == b.order { a.track.cmp(b.track) } else { a.order.cmp(b.order) } }
 
     let swing = p.swing()
+    let ends = p.heard_ends()
     let end: u64 = 0
     for n in p.notes.values_view() {
         if n.rec.deleted { continue }
         let .Some(c) = p.clips.get_view(n.rec.clip) else { continue }
-        if c.rec.deleted || n.rec.start >= c.rec.len { continue }
-        let straight = std.num.min(n.rec.len, c.rec.len - n.rec.start)
-        let start = swung(c.rec.start + n.rec.start, swing)
+        if c.rec.deleted { continue }
+        // Where the clip stops being heard: a note at or past it is silent, and one that
+        // runs over it is cut there.
+        let stop: u64 = match ends.get_view(n.rec.clip) {
+            .Some(e) => e + 0,
+            .None => c.rec.end(),
+        }
+        let at = c.rec.start + n.rec.start
+        if n.rec.start >= c.rec.len() || at >= stop { continue }
+        let straight = std.num.min(n.rec.len, stop - at)
+        let bend = if swings(c.rec) { swing } else { 0 }
+        let start = swung(at, bend)
         // The end swings too, so a note still stops where the next one on its grid starts.
-        let len = std.num.max(swung(c.rec.start + n.rec.start + straight, swing), start + 1) - start
+        let len = std.num.max(swung(at + straight, bend), start + 1) - start
         for lane in mut lanes {
             if lane.track == c.rec.track {
-                lane.events.push(Event { start, len, pitch: n.rec.pitch, vel: n.rec.vel })
+                lane.events.push(Event { start, len, pitch: n.rec.pitch, vel: n.rec.vel, chance: n.rec.odds(), repeats: n.rec.strikes() })
                 if start + len > end { end = start + len }
             }
         }

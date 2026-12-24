@@ -7,13 +7,13 @@ priv fn demo() -> stem.model.Replica {
     let bass = r.fresh_id()
     r.commit(.Track { id: bass, rec: stem.model.TrackRec { name: "Bass", kind: .Synth, order: 1 } })
     let beat = r.fresh_id()
-    r.commit(.Clip { id: beat, rec: stem.model.ClipRec { track: drums, start: 0, len: 4 * stem.model.PPQ } })
+    r.commit(.Clip { id: beat, rec: stem.model.ClipRec { track: drums, start: 0 } })
     for q in 0..4 {
         let n = r.fresh_id()
         r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: beat, pitch: KICK, vel: 110, start: q * stem.model.PPQ, len: 120 } })
     }
     let line = r.fresh_id()
-    r.commit(.Clip { id: line, rec: stem.model.ClipRec { track: bass, start: stem.model.PPQ, len: 2 * stem.model.PPQ } })
+    r.commit(.Clip { id: line, rec: stem.model.ClipRec { track: bass, start: stem.model.PPQ, steps: 8 } })
     let n = r.fresh_id()
     r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: line, pitch: 36, vel: 100, start: 0, len: 8 * stem.model.PPQ } })
     r
@@ -311,7 +311,7 @@ priv fn busy() -> stem.model.Replica {
         r.commit(.Track { id: t, rec: stem.model.TrackRec { name: "T", kind, order: i.to_u32(), patch: patches[i] } })
         r.commit(.Mix { id: t, rec: mix })
         let c = r.fresh_id()
-        r.commit(.Clip { id: c, rec: stem.model.ClipRec { track: t, start: 0, len: stem.model.PPQ } })
+        r.commit(.Clip { id: c, rec: stem.model.ClipRec { track: t, start: 0, steps: 4 } })
         if i == 0 {
             for pitch in DRUM_PITCHES {
                 let n = r.fresh_id()
@@ -330,6 +330,15 @@ priv fn busy() -> stem.model.Replica {
 test "rendering does not allocate once warm" {
     let r = busy()
     r.commit(stem.model.swing_edit(600))
+    // Every other note is left to chance and every third is struck more than once, on
+    // the drums and on both synths, so the dice and the repeats run in what is measured.
+    let ids: Vec<stem.model.Id> = [id for id in r.project.notes.keys_view()]
+    ids.sort()
+    for i in 0..ids.len() {
+        let .Some(n) = r.project.notes.get_view(ids[i]) else { continue }
+        let rec = stem.model.NoteRec { chance: if i % 2 == 0 { 50 } else { 100 }, repeats: (i % 3).to_u8() * 2 + 1, ..n.rec }
+        r.commit(.Note { id: ids[i], rec })
+    }
     let p = Player.new()
     p.set_arrangement(arrange(r.project))
     p.set_loop(0, stem.model.PPQ)
@@ -385,7 +394,7 @@ priv fn off_beat(swing: u32) -> stem.model.Replica {
     let r = solo(.Drums, 0, DRY)
     let track = arrange(r.project).lanes[0].track
     let c = r.fresh_id()
-    r.commit(.Clip { id: c, rec: stem.model.ClipRec { track, start: 0, len: 4 * stem.model.PPQ } })
+    r.commit(.Clip { id: c, rec: stem.model.ClipRec { track, start: 0 } })
     let n = r.fresh_id()
     r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: c, pitch: RIM, vel: 110, start: 240, len: 240 } })
     r.commit(stem.model.swing_edit(swing))
@@ -619,4 +628,215 @@ test "a pluck held past its decay stops costing anything while the key is still 
     assert apart < loudest * 0.002
     assert lean_end < 40_000
     assert plain_end == std.u64.MAX
+}
+
+/// One track of `kind` with one clip `rec` (its track is filled in), and the clip's id.
+priv fn with_clip(kind: stem.model.TrackKind, patch: u8, rec: stem.model.ClipRec) -> (stem.model.Replica, stem.model.Id) {
+    let r = solo(kind, patch, DRY)
+    let track = arrange(r.project).lanes[0].track
+    let c = r.fresh_id()
+    r.commit(.Clip { id: c, rec: stem.model.ClipRec { track, ..rec } })
+    (r, c)
+}
+
+priv fn hit_at(mut r: stem.model.Replica, clip: stem.model.Id, pitch: u8, start: u64, len: u64) -> stem.model.Id {
+    let id = r.fresh_id()
+    r.commit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel: 110, start, len } })
+    id
+}
+
+priv fn starts(a: Arrangement) -> Vec<u64> { [e.start for e in a.lanes[0].events] }
+
+test "a clip of any start, step size and count plays to its computed end and no further" {
+    // Twelve eighth-note triplets from the middle of bar 1: 12 * 320 ticks.
+    let (r, c) = with_clip(.Synth, 0, stem.model.ClipRec { track: stem.model.SETTINGS, start: 1000, steps: 12, size: .EighthTriplet })
+    hit_at(mut r, c, 45, 0, 320)
+    hit_at(mut r, c, 48, 11 * 320, 900)
+    hit_at(mut r, c, 50, 12 * 320, 320)
+    hit_at(mut r, c, 52, 9000, 320)
+    let a = arrange(r.project)
+    assert a.lanes[0].events.len() == 2
+    assert a.lanes[0].events[0] == Event { start: 1000, len: 320, pitch: 45, vel: 110 }
+    // The last step's note is cut at the clip's end; the two past it are silent.
+    assert a.lanes[0].events[1] == Event { start: 1000 + 11 * 320, len: 320, pitch: 48, vel: 110 }
+    assert a.end == 1000 + 12 * 320
+    // Shorter, and the notes past the new end go quiet; longer, and they are back.
+    r.commit(.Clip { id: c, rec: stem.model.ClipRec { track: a.lanes[0].track, start: 1000, steps: 5, size: .EighthTriplet } })
+    assert starts(arrange(r.project)) == [1000u64]
+    r.commit(.Clip { id: c, rec: stem.model.ClipRec { track: a.lanes[0].track, start: 1000, steps: 64, size: .EighthTriplet } })
+    assert starts(arrange(r.project)) == [1000u64, 1000 + 11 * 320, 1000 + 12 * 320, 10_000]
+    // One step of a thirty-second is a whole clip.
+    r.commit(.Clip { id: c, rec: stem.model.ClipRec { track: a.lanes[0].track, start: 0, steps: 1, size: .ThirtySecond } })
+    let tiny = arrange(r.project)
+    assert tiny.lanes[0].events.len() == 1 && tiny.lanes[0].events[0].len == 120 && tiny.end == 120
+}
+
+test "where two clips on a track overlap, the later one plays from its start" {
+    let (r, a) = with_clip(.Synth, 0, stem.model.ClipRec { track: stem.model.SETTINGS, start: 0 })
+    let track = arrange(r.project).lanes[0].track
+    hit_at(mut r, a, 45, 0, 240)
+    hit_at(mut r, a, 45, 1800, 600)
+    hit_at(mut r, a, 45, 1920, 240)
+    hit_at(mut r, a, 45, 3600, 240)
+    assert starts(arrange(r.project)) == [0u64, 1800, 1920, 3600]
+    // B is one beat long and starts halfway through A.
+    let b = r.fresh_id()
+    r.commit(.Clip { id: b, rec: stem.model.ClipRec { track, start: 1920, steps: 4 } })
+    hit_at(mut r, b, 57, 0, 240)
+    let both = arrange(r.project)
+    // A's note that rings into B is cut at B's start; A's notes from there on are silent,
+    // also after B has ended.
+    assert both.lanes[0].events.len() == 3
+    assert both.lanes[0].events[0] == Event { start: 0, len: 240, pitch: 45, vel: 110 }
+    assert both.lanes[0].events[1] == Event { start: 1800, len: 120, pitch: 45, vel: 110 }
+    assert both.lanes[0].events[2] == Event { start: 1920, len: 240, pitch: 57, vel: 110 }
+    // Two that start on the same tick: only the one with the lowest id is heard.
+    let twin = r.fresh_id()
+    r.commit(.Clip { id: twin, rec: stem.model.ClipRec { track, start: 1920, steps: 4 } })
+    hit_at(mut r, twin, 60, 0, 240)
+    assert arrange(r.project).lanes[0].events.len() == 3
+    // Take B away and its twin is heard in its place.
+    r.commit(.Clip { id: b, rec: stem.model.ClipRec { track, start: 1920, steps: 4, deleted: true } })
+    let after = arrange(r.project)
+    assert after.lanes[0].events.len() == 3 && after.lanes[0].events[2].pitch == 60
+}
+
+test "swing leaves triplet clips straight and bends off-grid notes with the time around them" {
+    let (r, c) = with_clip(.Drums, 0, stem.model.ClipRec { track: stem.model.SETTINGS, start: 0 })
+    let track = arrange(r.project).lanes[0].track
+    hit_at(mut r, c, RIM, 240, 120)
+    // Played a little behind the off-beat sixteenth, and a little ahead of the eighth.
+    hit_at(mut r, c, RIM, 260, 120)
+    hit_at(mut r, c, RIM, 470, 120)
+    r.commit(stem.model.swing_edit(1000))
+    // Each keeps its place among the others: later than the swung sixteenth, before the eighth.
+    let bent = starts(arrange(r.project))
+    assert bent[0] == 320 && bent[1] > 320 && bent[1] < bent[2] && bent[2] < 480 && bent[2] > 470
+    // The same ticks in a triplet clip are not moved at all.
+    assert swings(stem.model.ClipRec { track, start: 0 }) && swings(stem.model.ClipRec { track, start: 0, size: .ThirtySecond })
+    assert !swings(stem.model.ClipRec { track, start: 0, size: .EighthTriplet }) && !swings(stem.model.ClipRec { track, start: 0, size: .SixteenthTriplet })
+    r.commit(.Clip { id: c, rec: stem.model.ClipRec { track, start: 0, steps: 12, size: .EighthTriplet } })
+    assert starts(arrange(r.project)) == [240u64, 260, 470]
+}
+
+test "chance and repeats reach the arrangement, within their limits" {
+    let (r, c) = with_clip(.Drums, 0, stem.model.ClipRec { track: stem.model.SETTINGS, start: 0 })
+    let n = hit_at(mut r, c, RIM, 0, 240)
+    assert arrange(r.project).lanes[0].events[0] == Event { start: 0, len: 240, pitch: RIM, vel: 110, chance: 100, repeats: 1 }
+    r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: c, pitch: RIM, vel: 110, start: 0, len: 240, chance: 35, repeats: 3 } })
+    assert arrange(r.project).lanes[0].events[0] == Event { start: 0, len: 240, pitch: RIM, vel: 110, chance: 35, repeats: 3 }
+    r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: c, pitch: RIM, vel: 110, start: 0, len: 240, chance: 0, repeats: 200 } })
+    assert arrange(r.project).lanes[0].events[0] == Event { start: 0, len: 240, pitch: RIM, vel: 110, chance: 1, repeats: 4 }
+}
+
+test "the dice: a chance is that share of the throws, and 100 never misses" {
+    let dice: u32 = 12345
+    let always: u64 = 0
+    let half: u64 = 0
+    let rare: u64 = 0
+    for _ in 0..10_000 {
+        if roll(mut dice, 100) { always += 1 }
+        if roll(mut dice, 50) { half += 1 }
+        if roll(mut dice, 1) { rare += 1 }
+    }
+    assert always == 10_000
+    assert half > 4700 && half < 5300
+    assert rare > 40 && rare < 180
+    // Certain notes do not use up throws: the dice are where they would be without them.
+    let a: u32 = 99
+    let b: u32 = 99
+    roll(mut a, 100)
+    assert a == b
+}
+
+/// How many of `passes` passes of a 3000-frame loop start with a strike: the energy of the
+/// first 600 frames of the pass is over `floor`.
+priv fn struck_passes(xs: [f32], passes: u64, floor: f32) -> u64 {
+    let n: u64 = 0
+    for k in 0..passes { if energy(xs, 0, k * 3000, k * 3000 + 600) > floor { n += 1 } }
+    n
+}
+
+test "a note with a chance is decided afresh each time it comes round" {
+    // A rim shot on the first step of a two-step clip of thirty-seconds, looped: at 240 bpm
+    // a pass is 3000 frames.
+    let (r, c) = with_clip(.Drums, 0, stem.model.ClipRec { track: stem.model.SETTINGS, start: 0, steps: 2, size: .ThirtySecond })
+    let n = hit_at(mut r, c, RIM, 0, 60)
+    r.commit(.Tempo { milli_bpm: 240_000 })
+    let sure = Player.new()
+    sure.set_arrangement(arrange(r.project))
+    sure.set_loop(0, 240)
+    sure.play()
+    let every = run(mut sure, 24 * 3000)
+    let floor = energy(every, 0, 0, 600) / 4.0
+    assert floor > 0.0 && struck_passes(every, 24, floor) == 24
+
+    r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: c, pitch: RIM, vel: 110, start: 0, len: 60, chance: 50 } })
+    let p = Player.new()
+    p.seed(7)
+    p.set_arrangement(arrange(r.project))
+    p.set_loop(0, 240)
+    p.play()
+    let some = struck_passes(run(mut p, 24 * 3000), 24, floor)
+    assert some >= 5 && some <= 19
+    // The same seed throws the same dice; a player's own dice need no seed.
+    let q = Player.new()
+    q.seed(7)
+    q.set_arrangement(arrange(r.project))
+    q.set_loop(0, 240)
+    q.play()
+    assert struck_passes(run(mut q, 24 * 3000), 24, floor) == some
+}
+
+test "a repeated note is struck evenly across its own length" {
+    // A rim shot one beat long: struck four times it sounds at 0, 240, 480 and 720 ticks,
+    // which at 120 bpm is every 6000 frames.
+    let (r, c) = with_clip(.Drums, 0, stem.model.ClipRec { track: stem.model.SETTINGS, start: 0 })
+    let n = hit_at(mut r, c, RIM, 0, 960)
+    let once = Player.new()
+    once.set_arrangement(arrange(r.project))
+    once.set_loop(0, 0)
+    once.play()
+    let single = run(mut once, 30_000)
+    r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: c, pitch: RIM, vel: 110, start: 0, len: 960, repeats: 4 } })
+    let p = Player.new()
+    p.set_arrangement(arrange(r.project))
+    p.set_loop(0, 0)
+    p.play()
+    let rolled = run(mut p, 30_000)
+    let strike = energy(single, 0, 0, 600)
+    assert strike > 0.0
+    for k in 0..4 {
+        let at = k * 6000
+        assert energy(rolled, 0, at, at + 600) > strike / 2.0
+        if k > 0 { assert energy(single, 0, at, at + 600) < strike / 20.0 }
+    }
+    // Four and no more: nothing strikes at the note's end.
+    assert energy(rolled, 0, 24_000, 24_600) < strike / 20.0
+
+    // Three strikes of a 100-tick note land at 0, 33 and 66 ticks and end with the note.
+    assert strike_end(0, 100, 3, 0) == 33 && strike_end(0, 100, 3, 1) == 66 && strike_end(0, 100, 3, 2) == 100
+    assert strike_end(500, 960, 1, 0) == 1460
+}
+
+test "a repeated synth note sounds each strike and is let go at its end" {
+    let (r, c) = with_clip(.Synth, stem.model.PATCH_PLUCK, stem.model.ClipRec { track: stem.model.SETTINGS, start: 0 })
+    let n = hit_at(mut r, c, 57, 0, 960)
+    let once = Player.new()
+    once.set_arrangement(arrange(r.project))
+    once.set_loop(0, 0)
+    once.play()
+    let single = run(mut once, 24_000)
+    r.commit(.Note { id: n, rec: stem.model.NoteRec { clip: c, pitch: 57, vel: 110, start: 0, len: 960, repeats: 2 } })
+    let p = Player.new()
+    p.set_arrangement(arrange(r.project))
+    p.set_loop(0, 0)
+    p.play()
+    let twice = run(mut p, 24_000)
+    // The second strike, halfway through, is plucked again: louder there than the one
+    // long note has decayed to.
+    assert energy(twice, 0, 12_000, 14_000) > energy(single, 0, 12_000, 14_000) * 2.0
+    // And the note is let go at its end like any other: a second later it has died away.
+    let tail = run(mut p, 72_000)
+    assert energy(tail, 0, 60_000, 72_000) < energy(twice, 0, 12_000, 14_000) / 100.0
 }

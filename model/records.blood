@@ -42,15 +42,52 @@ pub struct MixRec {
     pub delay_milli: u32 = 0
 }
 
+/// How long one step of a clip is. `PPQ` is 960, so every size is a whole number of ticks.
+/// The names people read are in `model/words.blood`.
+@derive(Copy, Eq, bind.Pack)
+pub enum StepSize { Eighth, Sixteenth, ThirtySecond, EighthTriplet, SixteenthTriplet }
+
+/// Every step size, in the order a control lists them.
+pub const STEP_SIZES: [StepSize; 5] = [.Eighth, .Sixteenth, .ThirtySecond, .EighthTriplet, .SixteenthTriplet]
+
+/// The notes a clip's editor offers and its home row plays, counted from the clip's root.
+@derive(Copy, Eq, bind.Pack)
+pub enum Scale { Chromatic, MinorPentatonic, Minor, Major, Dorian, Mixolydian }
+
+/// Every scale, in the order a control lists them.
+pub const SCALES: [Scale; 6] = [.Chromatic, .MinorPentatonic, .Minor, .Major, .Dorian, .Mixolydian]
+
+/// The fewest and most steps a clip has.
+pub const STEPS_LEAST: u64 = 1
+pub const STEPS_MOST: u64 = 64
+/// What a clip is unless told otherwise: one bar of sixteenths in A minor pentatonic.
+pub const STEPS_USUAL: u8 = 16
+pub const ROOT_USUAL: u8 = 9
+/// A note's chance is 1 to 100 percent and its repeats 1 to 4.
+pub const CHANCE_MOST: u8 = 100
+pub const REPEATS_MOST: u8 = 4
+
 /// A region on a track's timeline. Notes inside it are positioned relative to `start`.
+/// It is exactly as long as its steps: `steps` of `size`. The length is never stored; ask
+/// `ClipRec.len`. Read the count through `ClipRec.count`, which keeps it within 1 to 64
+/// whatever arrived over the wire.
 @derive(Copy, Eq, bind.Pack)
 pub struct ClipRec {
     pub track: Id
     pub start: u64
-    pub len: u64
+    pub steps: u8 = STEPS_USUAL
+    pub size: StepSize = .Sixteenth
+    /// The scale the editor shows and the home row plays, and its root as a pitch class
+    /// (0 is C, 9 is A). They do not change what the clip's notes are.
+    pub scale: Scale = .MinorPentatonic
+    pub root: u8 = ROOT_USUAL
     pub deleted: bool = false
 }
 
+/// A note in a clip. `start` and `len` are ticks from the clip's start and need not sit on
+/// the clip's grid. `chance` is the percent of the times it comes round that it plays
+/// (read it through `NoteRec.odds`), `repeats` how many times it is struck, evenly across
+/// its own length (`NoteRec.strikes`).
 @derive(Copy, Eq, bind.Pack)
 pub struct NoteRec {
     pub clip: Id
@@ -59,6 +96,8 @@ pub struct NoteRec {
     pub start: u64
     pub len: u64
     pub deleted: bool = false
+    pub chance: u8 = 100
+    pub repeats: u8 = 1
 }
 
 /// One edit. Each body overwrites one slot of the project; deleting is writing a record

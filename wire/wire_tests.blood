@@ -97,3 +97,19 @@ test "a model request has to fit" {
     for _ in 0..MODEL_SYSTEM_MOST + 1 { long.push_byte(97) }
     assert !ModelAsk { system: long.to_str()?, turns: [turn.clone()], max_tokens: 1 }.fits()
 }
+
+test "a clip's steps, size and scale and a note's chance and repeats cross the wire" {
+    let track = stem.model.Id { client: 7, seq: 1 }
+    let clip = stem.model.Id { client: 7, seq: 2 }
+    let stamp = stem.model.Stamp { time: 9, client: 7 }
+    let ops: Vec<stem.model.Op> = [
+        stem.model.Op { stamp, body: .Clip { id: clip, rec: stem.model.ClipRec { track, start: 1000, steps: 12, size: .EighthTriplet, scale: .Dorian, root: 2 } } },
+        stem.model.Op { stamp, body: .Clip { id: track, rec: stem.model.ClipRec { track, start: 0 } } },
+        stem.model.Op { stamp, body: .Note { id: stem.model.Id { client: 7, seq: 3 }, rec: stem.model.NoteRec { clip, pitch: 45, vel: 100, start: 333, len: 77, chance: 40, repeats: 3 } } },
+    ]
+    let out = std.bytes.Bytes.new()
+    put(mut out, Up.Ops { ops: ops.clone() })
+    assert take<Up>(mut out)? == .Some(Up.Ops { ops })
+    assert out.len() == 0
+    assert VERSION == 3
+}

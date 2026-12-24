@@ -9,7 +9,8 @@ pub const MAX_FRAME: u64 = 16 * 1024 * 1024
 /// The protocol a build speaks, sent in `Hello`. A server hangs up on any other number:
 /// builds that differ here cannot share a session, so every machine is rebuilt together.
 /// 2 added the version itself and the server's model (`Offer`, `Model`, `Said`, `Refused`).
-pub const VERSION: u32 = 2
+/// 3 gave clips steps, a step size and a scale, and notes chance and repeats.
+pub const VERSION: u32 = 3
 
 /// One turn of a model request: what the person's side said, or what the model answered.
 @derive(Eq, bind.Pack)

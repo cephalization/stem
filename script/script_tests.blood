@@ -187,7 +187,7 @@ return [pad.clips, song.notes("Pad", 1).map(n => n.note), song.tempo()];
             assert r.lines == ["Wrote 5 notes · Pad bar 1", "Set tempo to 124 BPM"]
             // One clip, five notes, one tempo; ids come from the asker, in order.
             assert r.edits.len() == 7
-            assert r.edits[0] == stem.model.Body.Clip { id: stem.model.Id { client: 9, seq: 1 }, rec: stem.model.ClipRec { track: stem.model.Id { client: 1, seq: 3 }, start: 0, len: BAR } }
+            assert r.edits[0] == stem.model.Body.Clip { id: stem.model.Id { client: 9, seq: 1 }, rec: stem.model.ClipRec { track: stem.model.Id { client: 1, seq: 3 }, start: 0 } }
             assert r.edits[1].entity() == .Some(stem.model.Id { client: 9, seq: 2 })
             assert r.next_seq == 7
         }

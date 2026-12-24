@@ -437,7 +437,7 @@ priv fn name_of(v: ps.Value) -> str fails { Wrong } {
 priv fn Desk.ensure_clip(mut d: Desk, row: Row, bar: u64) -> stem.model.Id fails { Wrong } {
     if d.clip(row.id, bar - 1) is .Some(id) { return id }
     let id = d.fresh_id()
-    d.write(.Clip { id, rec: stem.model.ClipRec { track: row.id, start: (bar - 1) * BAR, len: BAR } })?
+    d.write(.Clip { id, rec: stem.model.ClipRec { track: row.id, start: (bar - 1) * BAR } })?
     id
 }
 

@@ -130,10 +130,18 @@ pub fn Hub.on_close(mut h: Hub, conn: u64, mut out: Vec<Out>) {
 @derive(bind.Pack)
 priv struct Saved { next_client: u32, ops: Vec<stem.model.Op> }
 
+/// A file from before clips had steps: the same, with the records of the time.
+@derive(bind.Pack)
+priv struct SavedOld { next_client: u32, ops: Vec<stem.model.OldOp> }
+
 priv const MAGIC: [u8; 4] = b"STEM"
-/// 3 added the ledger. A version 2 file is the same bytes with no ledger in it, so it
-/// still loads; the next save writes it as 3.
-priv const VERSION: u8 = 3
+/// 3 added the ledger; a version 2 file is the same bytes with no ledger in it. 4 gave
+/// clips steps, a step size and a scale in place of a stored length, and notes chance and
+/// repeats. Files of versions 2 and 3 still load: every clip in them becomes sixteenths
+/// (a one-bar clip, 16 of them) in A minor pentatonic, and every note plays every time,
+/// once. The next save writes the file as 4, which an older build cannot read.
+priv const VERSION: u8 = 4
+priv const VERSION_LEDGER: u8 = 3
 priv const VERSION_BEFORE_LEDGER: u8 = 2
 
 /// The project as a file, and clears `dirty`.
@@ -150,12 +158,20 @@ pub fn Hub.saved(mut h: Hub) -> Vec<u8> {
 /// an id is never handed out twice for one project.
 pub fn Hub.load(bytes: [u8]) -> Hub fails { std.Malformed } {
     let r = try { bind.reader(bytes)? } catch { bind.TooLarge { .. } => fail std.Malformed { at: 0 } }
-    let version: u8 = if bytes.len() > 4 && bytes[4] == VERSION_BEFORE_LEDGER { VERSION_BEFORE_LEDGER } else { VERSION }
-    bind.expect_header(bytes, mut r, MAGIC, version)?
-    let s: Saved = bind.Pack.unpack(bytes, mut r)?
-    bind.finished(bytes, r)?
+    let old = bytes.len() > 4 && (bytes[4] == VERSION_BEFORE_LEDGER || bytes[4] == VERSION_LEDGER)
     let h = Hub.new()
-    h.next_client = s.next_client
-    for op in s.ops { h.project.apply(op) }
+    if old {
+        bind.expect_header(bytes, mut r, MAGIC, bytes[4])?
+        let s: SavedOld = bind.Pack.unpack(bytes, mut r)?
+        bind.finished(bytes, r)?
+        h.next_client = s.next_client
+        for op in s.ops { h.project.apply(op.now()) }
+    } else {
+        bind.expect_header(bytes, mut r, MAGIC, VERSION)?
+        let s: Saved = bind.Pack.unpack(bytes, mut r)?
+        bind.finished(bytes, r)?
+        h.next_client = s.next_client
+        for op in s.ops { h.project.apply(op) }
+    }
     h
 }

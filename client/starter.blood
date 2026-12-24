@@ -19,7 +19,7 @@ priv fn track(mut s: Session, name: str, kind: stem.model.TrackKind, order: u32,
 /// everything here is built from one-bar clips.
 priv fn bar_clip(mut s: Session, track: stem.model.Id, bar: u64) -> stem.model.Id {
     let id = s.replica.fresh_id()
-    s.edit(.Clip { id, rec: stem.model.ClipRec { track, start: bar * BAR, len: BAR } })
+    s.edit(.Clip { id, rec: stem.model.ClipRec { track, start: bar * BAR } })
     id
 }
 

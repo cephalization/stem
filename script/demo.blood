@@ -23,19 +23,19 @@ pub fn demo() -> stem.model.Project {
     r.commit(.Track { id: pad, rec: stem.model.TrackRec { name: "Pad", kind: .Synth, order: 2, patch: stem.model.PATCH_PAD } })
     for bar in 0..2 {
         let clip = r.fresh_id()
-        r.commit(.Clip { id: clip, rec: stem.model.ClipRec { track: drums, start: bar * BAR, len: BAR } })
+        r.commit(.Clip { id: clip, rec: stem.model.ClipRec { track: drums, start: bar * BAR } })
         for step in [1u64, 5, 9, 13] { demo_hit(mut r, clip, 36, step) }
         for step in [5u64, 13] { demo_hit(mut r, clip, 38, step) }
         for step in [1u64, 3, 5, 7, 9, 11, 13, 15] { demo_hit(mut r, clip, 42, step) }
     }
     let line = r.fresh_id()
-    r.commit(.Clip { id: line, rec: stem.model.ClipRec { track: bass, start: 0, len: BAR } })
+    r.commit(.Clip { id: line, rec: stem.model.ClipRec { track: bass, start: 0 } })
     demo_note(mut r, line, 33, 1, 2)
     demo_note(mut r, line, 33, 4, 1)
     demo_note(mut r, line, 36, 7, 2)
     demo_note(mut r, line, 40, 11, 2)
     demo_note(mut r, line, 43, 15, 1)
     let empty = r.fresh_id()
-    r.commit(.Clip { id: empty, rec: stem.model.ClipRec { track: bass, start: BAR, len: BAR } })
+    r.commit(.Clip { id: empty, rec: stem.model.ClipRec { track: bass, start: BAR } })
     std.mem.replace(mut r.project, stem.model.Project.new())
 }

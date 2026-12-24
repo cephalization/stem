@@ -4,7 +4,8 @@ namespace stem
 // reading the code. The rules are in `docs/DESIGN.md` under Words. Labels are written in
 // sentence case here; the small uppercase labels are upper-cased where they are drawn.
 // Not here, because they live in other packages: the patch names
-// (`stem.model.PATCH_NAMES`) and the drum names (`stem.engine.DRUM_NAMES`).
+// (`stem.model.PATCH_NAMES`), the drum names (`stem.engine.DRUM_NAMES`), and the names of
+// step sizes, scales and keys (`model/words.blood`).
 
 // The window.
 pub const W_APP: str = "stem"

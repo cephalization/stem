@@ -148,22 +148,56 @@ test "two people and a restarted server agree on the ledger" {
     assert redo.len() == 2 && c.project.tempo.rec == 90_000
 }
 
-test "a file saved before the ledger still loads, and anything else is refused" {
+test "files saved before the ledger and before clips had steps still load, and anything else is refused" {
     let h = Hub.new()
     let out: Vec<Out> = []
     h.on_message(1, .Hello { name: "a", version: stem.wire.VERSION }, mut out)
     h.on_message(1, .Ops { ops: [tempo(2, 1, 77)] }, mut out)
     let now = h.saved()
-    assert now[4] == 3
-    // Version 2 was these bytes with a 2 in the header.
-    let old: Vec<u8> = [b for b in now]
-    old[4] = 2
-    let loaded = Hub.load(old)?
-    assert loaded.project.tempo.rec == 77_000 && loaded.project.ledger.len() == 0
-    let older: Vec<u8> = [b for b in now]
-    older[4] = 1
-    let refused = try { Hub.load(older)?; false } catch { std.Malformed { .. } => true }
-    assert refused
+    assert now[4] == 4
+    // A tempo is the same bytes in every version: versions 2 and 3 with only a tempo in them.
+    for version in [2u8, 3] {
+        let old: Vec<u8> = [b for b in now]
+        old[4] = version
+        let loaded = Hub.load(old)?
+        assert loaded.project.tempo.rec == 77_000 && loaded.project.ledger.len() == 0
+    }
+    for version in [1u8, 5, 99] {
+        let other: Vec<u8> = [b for b in now]
+        other[4] = version
+        let refused = try { Hub.load(other)?; false } catch { std.Malformed { .. } => true }
+        assert refused
+    }
+}
+
+test "a version 3 file, as the last build wrote it, loads with plain clips and saves as version 4" {
+    // Written by the build before clips had steps (2026-12-23): a tempo, a track and its
+    // mix, a one-bar clip at bar 2 with one note, and the ledger line for the note.
+    let old = std.enc.hex_decode_vec("5354454d030106010300e8f50502030103010442617373010100020303020301bc0500f303780004030303020301801e801e00050304030303022d65d005e003000603050304010304746f6e79001a41646465642031206e6f746520c2b720426173732062617220320000000104030303022d65d005e0030104030303022d65d005e003000000")?
+    let h = Hub.load(old)?
+    let p = h.project
+    let track = stem.model.Id { client: 3, seq: 1 }
+    let clip = stem.model.Id { client: 3, seq: 2 }
+    let note = stem.model.Id { client: 3, seq: 3 }
+    assert p.tempo.rec == 97_000
+    assert p.tracks.get_view(track) is .Some(t) && t.rec.name == "Bass"
+    // Its clip is sixteen sixteenths in A minor pentatonic, as long as it was.
+    assert p.clips.get_view(clip) is .Some(c) && c.rec == stem.model.ClipRec { track, start: 3840 } && c.rec.len() == 3840
+    // Its note plays every time, once.
+    assert p.notes.get_view(note) is .Some(n) && n.rec == stem.model.NoteRec { clip, pitch: 45, vel: 101, start: 720, len: 480 }
+    assert p.ledger.len() == 1 && p.undo_edits(p.ledger_lines()[0].id, "sam").len() == 2
+    // Saved again it is a version 4 file that loads to the same project.
+    let now = h.saved()
+    assert now[4] == 4
+    let again = Hub.load(now)?
+    assert again.project.snapshot() == h.project.snapshot()
+    // The old bytes are not a version 4 file, nor the new ones a version 3.
+    let wrong: Vec<u8> = [b for b in old]
+    wrong[4] = 4
+    assert try { Hub.load(wrong)?; false } catch { std.Malformed { .. } => true }
+    let back: Vec<u8> = [b for b in now]
+    back[4] = 3
+    assert try { Hub.load(back)?; false } catch { std.Malformed { .. } => true }
 }
 
 priv fn ask(text: str) -> stem.wire.ModelAsk {

@@ -1,0 +1,61 @@
+namespace stem.model
+
+/// The semitones above the root that a scale holds, lowest first.
+pub fn Scale.degrees(s: Scale) -> [u8] {
+    match s {
+        .Chromatic => [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        .MinorPentatonic => [0u8, 3, 5, 7, 10],
+        .Minor => [0u8, 2, 3, 5, 7, 8, 10],
+        .Major => [0u8, 2, 4, 5, 7, 9, 11],
+        .Dorian => [0u8, 2, 3, 5, 7, 9, 10],
+        .Mixolydian => [0u8, 2, 4, 5, 7, 9, 10],
+    }
+}
+
+/// Whether `pitch` is a note of the scale on `root` (a pitch class; only `root % 12` counts).
+pub fn scale_has(scale: Scale, root: u8, pitch: u8) -> bool {
+    let above = ((pitch % 12) + 12 - (root % 12)) % 12
+    for d in scale.degrees() { if d == above { return true } }
+    false
+}
+
+/// Every pitch of the scale from `low` to `high`, both included, lowest first.
+pub fn scale_pitches(scale: Scale, root: u8, low: u8, high: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if low > high { return out }
+    for p in low.to_u64()..high.to_u64() + 1 {
+        if scale_has(scale, root, p.to_u8()) { out.push(p.to_u8()) }
+    }
+    out
+}
+
+/// The pitch of the scale within `low` to `high` nearest to `pitch`: `pitch` itself when
+/// it is one, and the lower of two that are equally near. `.None` if the range holds no
+/// pitch of the scale.
+pub fn nearest_scale_pitch(scale: Scale, root: u8, pitch: u8, low: u8, high: u8) -> Option<u8> {
+    let best: Option<u8> = .None
+    let far: u64 = 999
+    for p in scale_pitches(scale, root, low, high) {
+        let apart = if p > pitch { (p - pitch).to_u64() } else { (pitch - p).to_u64() }
+        if apart < far {
+            far = apart
+            best = .Some(p)
+        }
+    }
+    best
+}
+
+/// `pitch` moved `by` notes up the scale (down if negative), staying within `low` to
+/// `high`. A pitch that is not in the scale goes to the nearest one that is first.
+/// `.None` if that would leave the range.
+pub fn scale_moved(scale: Scale, root: u8, pitch: u8, by: i64, low: u8, high: u8) -> Option<u8> {
+    let all = scale_pitches(scale, root, low, high)
+    let .Some(from) = nearest_scale_pitch(scale, root, pitch, low, high) else { return .None }
+    let .Some(at) = all.find_index { p => p == from } else { return .None }
+    let to = at.to_i64() + by
+    if to < 0 || to >= all.len().to_i64() { .None } else { .Some(all[to.to_u64()]) }
+}
+
+/// The clip's scale within `low` to `high`, lowest first: the rows of its editor and the
+/// notes of its home row.
+pub fn ClipRec.pitches(c: ClipRec, low: u8, high: u8) -> Vec<u8> { scale_pitches(c.scale, c.root, low, high) }

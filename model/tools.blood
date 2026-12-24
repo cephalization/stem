@@ -1,0 +1,232 @@
+namespace stem.model
+
+// The note tools. Each is a pure function of the project that returns the edits to make,
+// in order, and makes none itself: the app, the script API and the CLI commit them
+// together, so a tool is one line of the ledger and one undo. A tool that has nothing to
+// do, or that cannot be done whole (a clip that would pass 64 steps, a note that would
+// leave the range), returns no edits. Only slots that change are written.
+//
+// "Every note" means every live note of the clip, including notes past the clip's end,
+// which are kept but not played, unless a tool says otherwise.
+
+priv fn clip_rec(p: Project, clip: Id) -> Option<ClipRec> {
+    let .Some(c) = p.clips.get_view(clip) else { return .None }
+    if c.rec.deleted { .None } else { .Some(c.rec) }
+}
+
+/// Sets how many steps the clip has, 1 to 64 (a count outside that is brought inside).
+/// No note is touched: notes past the new end stay, unplayed, and come back if the clip
+/// grows again.
+pub fn Project.set_steps_edits(p: Project, clip: Id, steps: u64) -> Vec<Body> {
+    let .Some(c) = clip_rec(p, clip) else { return [] }
+    let n = std.num.clamp(steps, STEPS_LEAST, STEPS_MOST).to_u8()
+    if n == c.steps { return [] }
+    [.Clip { id: clip, rec: ClipRec { steps: n, ..c } }]
+}
+
+/// Sets the clip's step size. Note ticks are left alone: the grid changes under them, and
+/// the clip's length with it.
+pub fn Project.set_step_size_edits(p: Project, clip: Id, size: StepSize) -> Vec<Body> {
+    let .Some(c) = clip_rec(p, clip) else { return [] }
+    if size == c.size { return [] }
+    [.Clip { id: clip, rec: ClipRec { size, ..c } }]
+}
+
+/// Sets the clip's scale and root (a pitch class: only `root % 12` counts). No note moves.
+pub fn Project.set_scale_edits(p: Project, clip: Id, scale: Scale, root: u8) -> Vec<Body> {
+    let .Some(c) = clip_rec(p, clip) else { return [] }
+    if scale == c.scale && root % 12 == c.root { return [] }
+    [.Clip { id: clip, rec: ClipRec { scale, root: root % 12, ..c } }]
+}
+
+priv fn note_rec(p: Project, note: Id) -> Option<NoteRec> {
+    let .Some(n) = p.notes.get_view(note) else { return .None }
+    if n.rec.deleted { .None } else { .Some(n.rec) }
+}
+
+/// Sets a note's chance, 1 to 100 percent (a value outside that is brought inside).
+pub fn Project.set_chance_edits(p: Project, note: Id, chance: u64) -> Vec<Body> {
+    let .Some(n) = note_rec(p, note) else { return [] }
+    let to = std.num.clamp(chance, 1u64, CHANCE_MOST.to_u64()).to_u8()
+    if to == n.chance { return [] }
+    [.Note { id: note, rec: NoteRec { chance: to, ..n } }]
+}
+
+/// Sets how many times a note is struck, 1 to 4 (a value outside that is brought inside).
+pub fn Project.set_repeats_edits(p: Project, note: Id, repeats: u64) -> Vec<Body> {
+    let .Some(n) = note_rec(p, note) else { return [] }
+    let to = std.num.clamp(repeats, 1u64, REPEATS_MOST.to_u64()).to_u8()
+    if to == n.repeats { return [] }
+    [.Note { id: note, rec: NoteRec { repeats: to, ..n } }]
+}
+
+/// Where a note at `start` lands when it is quantized by `strength` percent on a grid of
+/// `step` ticks in a clip `len` ticks long. The nearest step is the one at or before the
+/// middle of the gap (a note exactly halfway goes to the later step); a note inside the
+/// clip never leaves it, so one that would round to the clip's end goes to the last step.
+pub fn quantized(start: u64, step: u64, len: u64, strength: u32) -> u64 {
+    if step == 0 { return start }
+    let near = (start + step / 2) / step * step
+    let to = if start < len && near >= len { len - std.num.min(step, len) } else { near }
+    let pct = std.num.min(strength, 100u32).to_u64()
+    if to >= start { start + (to - start) * pct / 100 } else { start - (start - to) * pct / 100 }
+}
+
+/// Moves every note's start toward the clip's grid: all the way at 100 percent, half the
+/// way at 50. Lengths are kept. If two or more notes of one pitch end on the same tick,
+/// one stays and the others are deleted: the loudest, then the longest, then the lowest id.
+pub fn Project.quantize_edits(p: Project, clip: Id, strength: u32) -> Vec<Body> {
+    let .Some(c) = clip_rec(p, clip) else { return [] }
+    let notes = p.clip_notes(clip)
+    let moved: Vec<(Id, NoteRec)> = []
+    for n in notes {
+        moved.push((n.0, NoteRec { start: quantized(n.1.start, c.step(), c.len(), strength), ..n.1 }))
+    }
+    let out: Vec<Body> = []
+    for i in 0..moved.len() {
+        let (id, rec) = moved[i]
+        // Whether another note on this pitch and tick beats this one.
+        let beaten = false
+        for j in 0..moved.len() {
+            if j == i { continue }
+            let (other_id, other) = moved[j]
+            if other.pitch != rec.pitch || other.start != rec.start { continue }
+            let wins = if other.vel != rec.vel { other.vel > rec.vel }
+                else if other.len != rec.len { other.len > rec.len }
+                else { other_id < id }
+            if wins { beaten = true }
+        }
+        if beaten {
+            out.push(.Note { id, rec: NoteRec { deleted: true, ..notes[i].1 } })
+        } else if rec != notes[i].1 {
+            out.push(.Note { id, rec })
+        }
+    }
+    out
+}
+
+/// How many notes `quantize_edits` would move or delete: for a ledger line.
+pub fn Project.off_grid(p: Project, clip: Id) -> u64 { p.quantize_edits(clip, 100).len() }
+
+/// Shifts every note inside the clip `steps` steps later (earlier if negative), wrapping
+/// at the clip's end: a note pushed past the last step comes round to the first. A note
+/// keeps how far off the grid it was, and its length (a note that now runs past the end
+/// is cut there when played). Notes past the clip's end are not moved.
+pub fn Project.shift_edits(p: Project, clip: Id, steps: i64) -> Vec<Body> {
+    let .Some(c) = clip_rec(p, clip) else { return [] }
+    let len = c.len().to_i64()
+    let by = ((steps * c.step().to_i64()) % len + len) % len
+    let out: Vec<Body> = []
+    if by == 0 { return out }
+    for n in p.clip_notes(clip) {
+        if n.1.start >= c.len() { continue }
+        let to = (n.1.start.to_i64() + by) % len
+        out.push(.Note { id: n.0, rec: NoteRec { start: to.to_u64(), ..n.1 } })
+    }
+    out
+}
+
+/// Plays the pattern twice as fast: every note's start and length are halved, and the
+/// clip ends up half as long. The step size becomes the next finer one (1/8 to 1/16 to
+/// 1/32, 1/8T to 1/16T), so the count stays and notes stay on the grid; at 1/32 and
+/// 1/16T, which have none finer, the count is halved instead, rounded up.
+pub fn Project.double_speed_edits(p: Project, clip: Id) -> Vec<Body> {
+    let .Some(c) = clip_rec(p, clip) else { return [] }
+    let rec = match c.size.finer() {
+        .Some(size) => ClipRec { size, ..c },
+        .None => ClipRec { steps: ((c.count() + 1) / 2).to_u8(), ..c },
+    }
+    let out: Vec<Body> = []
+    if rec != c { out.push(.Clip { id: clip, rec }) }
+    for n in p.clip_notes(clip) {
+        let to = NoteRec { start: n.1.start / 2, len: std.num.max(n.1.len / 2, 1u64), ..n.1 }
+        if to != n.1 { out.push(.Note { id: n.0, rec: to }) }
+    }
+    out
+}
+
+/// Plays the pattern half as fast: every note's start and length are doubled, and the
+/// clip ends up twice as long. The step size becomes the next coarser one, so the count
+/// stays; at 1/8 and 1/8T, which have none coarser, the count is doubled instead, and
+/// nothing is done at all if that would pass 64 steps.
+pub fn Project.halve_speed_edits(p: Project, clip: Id) -> Vec<Body> {
+    let .Some(c) = clip_rec(p, clip) else { return [] }
+    let rec = match c.size.coarser() {
+        .Some(size) => ClipRec { size, ..c },
+        .None => {
+            if c.count() * 2 > STEPS_MOST { return [] }
+            ClipRec { steps: (c.count() * 2).to_u8(), ..c }
+        }
+    }
+    let out: Vec<Body> = [.Clip { id: clip, rec }]
+    for n in p.clip_notes(clip) {
+        let to = NoteRec { start: n.1.start * 2, len: n.1.len * 2, ..n.1 }
+        if to != n.1 { out.push(.Note { id: n.0, rec: to }) }
+    }
+    out
+}
+
+/// The notes `double_length_edits` would copy: those that start inside the clip. It needs
+/// one fresh id for each.
+pub fn Project.notes_inside(p: Project, clip: Id) -> u64 {
+    let .Some(c) = clip_rec(p, clip) else { return 0 }
+    let n: u64 = 0
+    for note in p.clip_notes(clip) { if note.1.start < c.len() { n += 1 } }
+    n
+}
+
+/// Makes the clip twice as long and repeats its pattern in the new half: the step count
+/// doubles and every note that starts inside the clip is copied one clip-length later.
+/// `ids` are fresh ids for the copies, at least `notes_inside(clip)` of them. Nothing is
+/// done if the clip would pass 64 steps or there are too few ids. A copy is not made where
+/// a note of the same pitch already starts (one left past the end by an earlier resize).
+pub fn Project.double_length_edits(p: Project, clip: Id, ids: Vec<Id>) -> Vec<Body> {
+    let .Some(c) = clip_rec(p, clip) else { return [] }
+    if c.count() * 2 > STEPS_MOST || ids.len() < p.notes_inside(clip) { return [] }
+    let out: Vec<Body> = [.Clip { id: clip, rec: ClipRec { steps: (c.count() * 2).to_u8(), ..c } }]
+    let notes = p.clip_notes(clip)
+    let next: u64 = 0
+    for n in notes {
+        if n.1.start >= c.len() { continue }
+        let at = n.1.start + c.len()
+        let taken = notes.find_index { m => m.1.pitch == n.1.pitch && m.1.start == at } is .Some(_)
+        if !taken { out.push(.Note { id: ids[next], rec: NoteRec { start: at, ..n.1 } }) }
+        next += 1
+    }
+    out
+}
+
+/// `Project.double_length_edits` on this replica's project, taking the ids it needs.
+pub fn Replica.double_length_edits(mut r: Replica, clip: Id) -> Vec<Body> {
+    let ids: Vec<Id> = []
+    for _ in 0..r.project.notes_inside(clip) { ids.push(r.fresh_id()) }
+    r.project.double_length_edits(clip, ids)
+}
+
+/// Moves every note `semitones` up (down if negative). All or nothing: if any note would
+/// leave `low` to `high`, no note moves.
+pub fn Project.transpose_edits(p: Project, clip: Id, semitones: i64, low: u8, high: u8) -> Vec<Body> {
+    let out: Vec<Body> = []
+    if clip_rec(p, clip) is .None || semitones == 0 { return out }
+    for n in p.clip_notes(clip) {
+        let to = n.1.pitch.to_i64() + semitones
+        if to < low.to_i64() || to > high.to_i64() { return [] }
+        out.push(.Note { id: n.0, rec: NoteRec { pitch: to.to_u8(), ..n.1 } })
+    }
+    out
+}
+
+/// Moves every note `degrees` notes up the clip's scale (down if negative). A note that
+/// is not in the scale goes to the nearest note that is first (the lower of two equally
+/// near), so with `degrees` 0 this puts every note in the scale. In a chromatic clip a
+/// degree is a semitone. All or nothing: if any note would leave `low` to `high`, no note
+/// moves.
+pub fn Project.transpose_scale_edits(p: Project, clip: Id, degrees: i64, low: u8, high: u8) -> Vec<Body> {
+    let out: Vec<Body> = []
+    let .Some(c) = clip_rec(p, clip) else { return out }
+    for n in p.clip_notes(clip) {
+        let .Some(to) = scale_moved(c.scale, c.root, n.1.pitch, degrees, low, high) else { return [] }
+        if to != n.1.pitch { out.push(.Note { id: n.0, rec: NoteRec { pitch: to, ..n.1 } }) }
+    }
+    out
+}

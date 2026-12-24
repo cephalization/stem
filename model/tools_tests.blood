@@ -1,0 +1,461 @@
+namespace stem.model
+
+/// A replica holding one synth track with one clip, and their ids.
+priv fn one_clip(rec: ClipRec) -> (Replica, Id, Id) {
+    let r = Replica.new(1)
+    let t = r.fresh_id()
+    r.commit(.Track { id: t, rec: TrackRec { name: "Bass", kind: .Synth, order: 0 } })
+    let c = r.fresh_id()
+    r.commit(.Clip { id: c, rec: ClipRec { track: t, ..rec } })
+    (r, t, c)
+}
+
+priv fn plain() -> ClipRec { ClipRec { track: SETTINGS, start: 0 } }
+
+priv fn put(mut r: Replica, clip: Id, pitch: u8, start: u64, len: u64, vel: u8) -> Id {
+    let id = r.fresh_id()
+    r.commit(.Note { id, rec: NoteRec { clip, pitch, vel, start, len } })
+    id
+}
+
+priv fn apply_all(mut r: Replica, move edits: Vec<Body>) {
+    for e in move edits { let _ = r.commit(move e) }
+}
+
+/// The live notes of a clip as (pitch, start, len), in `clip_notes` order.
+priv fn shape(p: Project, clip: Id) -> Vec<(u8, u64, u64)> { [(n.1.pitch, n.1.start, n.1.len) for n in p.clip_notes(clip)] }
+
+test "a clip is as long as its steps, and every step size is a whole number of ticks" {
+    assert StepSize.Eighth.ticks() == 480 && StepSize.Sixteenth.ticks() == 240 && StepSize.ThirtySecond.ticks() == 120
+    assert StepSize.EighthTriplet.ticks() == 320 && StepSize.SixteenthTriplet.ticks() == 160
+    for z in STEP_SIZES {
+        assert z.ticks() > 0
+        // Whole: three triplets fill two plain steps, and every size divides the bar.
+        assert (4 * PPQ) % z.ticks() == 0
+    }
+    // A clip made with only a track and a start is what every clip used to be.
+    let c = plain()
+    assert c.count() == 16 && c.step() == 240 && c.len() == 4 * PPQ && c.end() == 4 * PPQ && c.is_plain()
+    assert c.scale is .MinorPentatonic && c.key() == 9
+    let t = ClipRec { start: 960, steps: 12, size: .EighthTriplet, ..c }
+    assert t.len() == 12 * 320 && t.end() == 960 + 3840 && !t.is_plain()
+    // A count from the wire outside 1 to 64 is read as the nearest that is allowed.
+    assert ClipRec { steps: 0, ..c }.count() == 1 && ClipRec { steps: 200, ..c }.count() == 64
+    assert ClipRec { steps: 64, size: .Eighth, ..c }.len() == 64 * 480
+    // A note plays every time, once, unless told otherwise; odd values are brought inside.
+    let n = NoteRec { clip: SETTINGS, pitch: 45, vel: 100, start: 0, len: 240 }
+    assert n.chance == 100 && n.repeats == 1 && n.odds() == 100 && n.strikes() == 1
+    assert NoteRec { chance: 0, repeats: 0, ..n }.odds() == 1 && NoteRec { chance: 0, repeats: 0, ..n }.strikes() == 1
+    assert NoteRec { chance: 250, repeats: 9, ..n }.odds() == 100 && NoteRec { chance: 250, repeats: 9, ..n }.strikes() == 4
+}
+
+test "step sizes step finer and coarser within their family" {
+    assert StepSize.Eighth.finer() == .Some(StepSize.Sixteenth) && StepSize.Sixteenth.finer() == .Some(StepSize.ThirtySecond)
+    assert StepSize.ThirtySecond.finer() is .None && StepSize.SixteenthTriplet.finer() is .None
+    assert StepSize.EighthTriplet.finer() == .Some(StepSize.SixteenthTriplet)
+    assert StepSize.Eighth.coarser() is .None && StepSize.EighthTriplet.coarser() is .None
+    assert StepSize.ThirtySecond.coarser() == .Some(StepSize.Sixteenth) && StepSize.SixteenthTriplet.coarser() == .Some(StepSize.EighthTriplet)
+    assert StepSize.EighthTriplet.is_triplet() && StepSize.SixteenthTriplet.is_triplet() && !StepSize.Sixteenth.is_triplet()
+}
+
+test "scales: their pitches in a range, the nearest one, and moving along them" {
+    // The fifteen rows the editor has always shown.
+    assert scale_pitches(.MinorPentatonic, 9, 33, 67) == [33u8, 36, 38, 40, 43, 45, 48, 50, 52, 55, 57, 60, 62, 64, 67]
+    assert plain().pitches(33, 67) == scale_pitches(.MinorPentatonic, 9, 33, 67)
+    assert scale_pitches(.Chromatic, 4, 60, 71).len() == 12
+    assert scale_pitches(.Major, 0, 60, 72) == [60u8, 62, 64, 65, 67, 69, 71, 72]
+    assert scale_pitches(.Minor, 9, 57, 69) == [57u8, 59, 60, 62, 64, 65, 67, 69]
+    assert scale_pitches(.Dorian, 2, 62, 74) == [62u8, 64, 65, 67, 69, 71, 72, 74]
+    assert scale_pitches(.Mixolydian, 7, 55, 67) == [55u8, 57, 59, 60, 62, 64, 65, 67]
+    // Only the root's pitch class counts, and an empty range holds nothing.
+    assert scale_pitches(.Major, 12, 60, 72) == scale_pitches(.Major, 0, 60, 72)
+    assert scale_pitches(.Major, 0, 70, 60).len() == 0
+    for s in SCALES { assert scale_has(s, 5, 5) && scale_has(s, 5, 65) }
+    assert scale_has(.MinorPentatonic, 9, 48) && !scale_has(.MinorPentatonic, 9, 47)
+
+    // A pitch in the scale is its own nearest; halfway goes down; the range bounds it.
+    assert nearest_scale_pitch(.MinorPentatonic, 9, 45, 33, 67) == .Some(45u8)
+    assert nearest_scale_pitch(.MinorPentatonic, 9, 46, 33, 67) == .Some(45u8)
+    assert nearest_scale_pitch(.MinorPentatonic, 9, 47, 33, 67) == .Some(48u8)
+    assert nearest_scale_pitch(.MinorPentatonic, 9, 41, 33, 67) == .Some(40u8)
+    assert nearest_scale_pitch(.MinorPentatonic, 9, 20, 33, 67) == .Some(33u8)
+    assert nearest_scale_pitch(.MinorPentatonic, 9, 100, 33, 67) == .Some(67u8)
+    assert nearest_scale_pitch(.MinorPentatonic, 9, 46, 46, 47) is .None
+
+    assert scale_moved(.MinorPentatonic, 9, 45, 1, 33, 67) == .Some(48u8)
+    assert scale_moved(.MinorPentatonic, 9, 45, -2, 33, 67) == .Some(40u8)
+    assert scale_moved(.MinorPentatonic, 9, 46, 0, 33, 67) == .Some(45u8)
+    assert scale_moved(.MinorPentatonic, 9, 67, 1, 33, 67) is .None
+    assert scale_moved(.MinorPentatonic, 9, 33, -1, 33, 67) is .None
+    assert scale_moved(.Chromatic, 0, 60, 7, 0, 127) == .Some(67u8)
+}
+
+test "the names of step sizes, scales and keys" {
+    assert [z.name() for z in STEP_SIZES] == ["1/8", "1/16", "1/32", "1/8T", "1/16T"]
+    assert [s.name() for s in SCALES] == ["Chromatic", "Minor pentatonic", "Minor", "Major", "Dorian", "Mixolydian"]
+    assert root_name(9) == "A" && root_name(18) == "F#" && root_name(0) == "C"
+    assert key_name(.MinorPentatonic, 9) == "A minor pentatonic" && key_name(.Major, 2) == "D major"
+}
+
+test "setting steps, step size and scale writes the clip and touches no note" {
+    let (r, _, c) = one_clip(plain())
+    let n = put(mut r, c, 45, 15 * 240, 240, 100)
+    assert r.project.set_steps_edits(c, 16).len() == 0
+    let fewer = r.project.set_steps_edits(c, 8)
+    assert fewer.len() == 1
+    apply_all(mut r, move fewer)
+    // The note past the new end is still there, and comes back when the clip grows.
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.count() == 8 && s.rec.len() == 8 * 240
+    assert r.project.notes.get_view(n) is .Some(s) && !s.rec.deleted && s.rec.start == 15 * 240
+    apply_all(mut r, r.project.set_steps_edits(c, 16))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.is_plain()
+    // The count stays within 1 to 64.
+    apply_all(mut r, r.project.set_steps_edits(c, 0))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.steps == 1
+    apply_all(mut r, r.project.set_steps_edits(c, 900))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.steps == 64 && s.rec.len() == 64 * 240
+    assert r.project.set_steps_edits(c, 64).len() == 0
+
+    // The step size changes the grid under the notes: ticks stay, the length follows.
+    assert r.project.set_step_size_edits(c, .Sixteenth).len() == 0
+    apply_all(mut r, r.project.set_step_size_edits(c, .EighthTriplet))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.size is .EighthTriplet && s.rec.len() == 64 * 320
+    assert r.project.notes.get_view(n) is .Some(s) && s.rec.start == 15 * 240
+
+    assert r.project.set_scale_edits(c, .MinorPentatonic, 9).len() == 0
+    assert r.project.set_scale_edits(c, .MinorPentatonic, 21).len() == 0
+    apply_all(mut r, r.project.set_scale_edits(c, .Dorian, 14))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.scale is .Dorian && s.rec.root == 2
+    assert r.project.notes.get_view(n) is .Some(s) && s.rec.pitch == 45
+
+    // A clip that is gone has nothing to set.
+    let gone = Id { client: 9, seq: 9 }
+    assert r.project.set_steps_edits(gone, 8).len() == 0 && r.project.set_step_size_edits(gone, .Eighth).len() == 0
+    assert r.project.set_scale_edits(gone, .Major, 0).len() == 0
+}
+
+test "a note's chance and repeats are set within their limits" {
+    let (r, _, c) = one_clip(plain())
+    let n = put(mut r, c, 45, 0, 240, 100)
+    assert r.project.set_chance_edits(n, 100).len() == 0 && r.project.set_repeats_edits(n, 1).len() == 0
+    apply_all(mut r, r.project.set_chance_edits(n, 50))
+    apply_all(mut r, r.project.set_repeats_edits(n, 3))
+    assert r.project.notes.get_view(n) is .Some(s) && s.rec.chance == 50 && s.rec.repeats == 3 && s.rec.pitch == 45 && s.rec.len == 240
+    apply_all(mut r, r.project.set_chance_edits(n, 0))
+    apply_all(mut r, r.project.set_repeats_edits(n, 99))
+    assert r.project.notes.get_view(n) is .Some(s) && s.rec.chance == 1 && s.rec.repeats == 4
+    apply_all(mut r, r.project.set_chance_edits(n, 1000))
+    apply_all(mut r, r.project.set_repeats_edits(n, 0))
+    assert r.project.notes.get_view(n) is .Some(s) && s.rec.chance == 100 && s.rec.repeats == 1
+    // A deleted note is not changed.
+    apply_all(mut r, [.Note { id: n, rec: NoteRec { clip: c, pitch: 45, vel: 100, start: 0, len: 240, deleted: true } }])
+    assert r.project.set_chance_edits(n, 50).len() == 0 && r.project.set_repeats_edits(n, 2).len() == 0
+}
+
+test "quantize moves note starts toward the grid, all the way or half" {
+    assert quantized(250, 240, 3840, 100) == 240 && quantized(230, 240, 3840, 100) == 240
+    assert quantized(250, 240, 3840, 50) == 245 && quantized(200, 240, 3840, 50) == 220
+    assert quantized(240, 240, 3840, 100) == 240 && quantized(240, 240, 3840, 50) == 240
+    // Exactly halfway goes to the later step.
+    assert quantized(120, 240, 3840, 100) == 240 && quantized(119, 240, 3840, 100) == 0
+    // The last step's late half stays in the clip.
+    assert quantized(3800, 240, 3840, 100) == 3600
+    // Past the end, the grid carries on.
+    assert quantized(3900, 240, 3840, 100) == 3840 && quantized(4000, 240, 3840, 100) == 4080
+    assert quantized(250, 240, 3840, 0) == 250 && quantized(250, 240, 3840, 900) == 240
+
+    let (r, _, c) = one_clip(plain())
+    // An empty clip has nothing to quantize.
+    assert r.project.quantize_edits(c, 100).len() == 0 && r.project.off_grid(c) == 0
+    let on = put(mut r, c, 45, 480, 240, 100)
+    let late = put(mut r, c, 48, 500, 300, 100)
+    let early = put(mut r, c, 50, 700, 240, 100)
+    let past = put(mut r, c, 52, 4000, 240, 100)
+    assert r.project.off_grid(c) == 3
+    let half = r.project.quantize_edits(c, 50)
+    assert half.len() == 3
+    apply_all(mut r, move half)
+    assert r.project.notes.get_view(late) is .Some(s) && s.rec.start == 490 && s.rec.len == 300
+    assert r.project.notes.get_view(early) is .Some(s) && s.rec.start == 710
+    apply_all(mut r, r.project.quantize_edits(c, 100))
+    assert r.project.notes.get_view(on) is .Some(s) && s.rec.start == 480
+    assert r.project.notes.get_view(late) is .Some(s) && s.rec.start == 480 && s.rec.len == 300
+    assert r.project.notes.get_view(early) is .Some(s) && s.rec.start == 720
+    assert r.project.notes.get_view(past) is .Some(s) && s.rec.start == 4080
+    // Once on the grid there is nothing left to do.
+    assert r.project.quantize_edits(c, 100).len() == 0 && r.project.off_grid(c) == 0
+
+    // The grid is the clip's own: triplets.
+    let (t, _, tc) = one_clip(ClipRec { size: .EighthTriplet, steps: 12, ..plain() })
+    let n = put(mut t, tc, 45, 300, 100, 100)
+    apply_all(mut t, t.project.quantize_edits(tc, 100))
+    assert t.project.notes.get_view(n) is .Some(s) && s.rec.start == 320
+}
+
+test "quantize keeps one of the notes that land on the same step and pitch" {
+    let (r, _, c) = one_clip(plain())
+    let soft = put(mut r, c, 45, 230, 240, 60)
+    let loud = put(mut r, c, 45, 250, 240, 110)
+    let other = put(mut r, c, 48, 245, 240, 60)
+    let edits = r.project.quantize_edits(c, 100)
+    assert edits.len() == 3
+    apply_all(mut r, move edits)
+    // The loudest stays; another pitch on the same step is no clash.
+    assert r.project.notes.get_view(soft) is .Some(s) && s.rec.deleted
+    assert r.project.notes.get_view(loud) is .Some(s) && !s.rec.deleted && s.rec.start == 240
+    assert r.project.notes.get_view(other) is .Some(s) && !s.rec.deleted && s.rec.start == 240
+
+    // Equally loud: the longer. Equal in both: the lowest id.
+    let (q, _, d) = one_clip(plain())
+    let short = put(mut q, d, 45, 10, 100, 90)
+    let long = put(mut q, d, 45, 20, 400, 90)
+    let first = put(mut q, d, 50, 950, 240, 90)
+    let second = put(mut q, d, 50, 970, 240, 90)
+    apply_all(mut q, q.project.quantize_edits(d, 100))
+    assert q.project.notes.get_view(short) is .Some(s) && s.rec.deleted
+    assert q.project.notes.get_view(long) is .Some(s) && !s.rec.deleted && s.rec.start == 0
+    assert q.project.notes.get_view(first) is .Some(s) && !s.rec.deleted && s.rec.start == 960
+    assert q.project.notes.get_view(second) is .Some(s) && s.rec.deleted
+    // At half strength they only meet if they end on the very same tick.
+    let (h, _, e) = one_clip(plain())
+    let a = put(mut h, e, 45, 230, 240, 60)
+    let b = put(mut h, e, 45, 250, 240, 110)
+    apply_all(mut h, h.project.quantize_edits(e, 50))
+    assert h.project.notes.get_view(a) is .Some(s) && !s.rec.deleted && s.rec.start == 235
+    assert h.project.notes.get_view(b) is .Some(s) && !s.rec.deleted && s.rec.start == 245
+}
+
+test "shift moves every note a step and wraps at the clip's end" {
+    let (r, _, c) = one_clip(ClipRec { steps: 8, ..plain() })
+    assert r.project.shift_edits(c, 1).len() == 0
+    let first = put(mut r, c, 45, 0, 240, 100)
+    let off = put(mut r, c, 48, 250, 240, 100)
+    let last = put(mut r, c, 50, 7 * 240, 480, 100)
+    let past = put(mut r, c, 52, 9 * 240, 240, 100)
+    let right = r.project.shift_edits(c, 1)
+    assert right.len() == 3
+    apply_all(mut r, move right)
+    assert r.project.notes.get_view(first) is .Some(s) && s.rec.start == 240
+    // A note off the grid stays as far off it.
+    assert r.project.notes.get_view(off) is .Some(s) && s.rec.start == 490
+    // The last step comes round to the first, with its length.
+    assert r.project.notes.get_view(last) is .Some(s) && s.rec.start == 0 && s.rec.len == 480
+    // A note past the end is not part of the pattern.
+    assert r.project.notes.get_view(past) is .Some(s) && s.rec.start == 9 * 240
+    apply_all(mut r, r.project.shift_edits(c, -1))
+    assert shape(r.project, c) == [(45u8, 0u64, 240u64), (48, 250, 240), (50, 7 * 240, 480), (52, 9 * 240, 240)]
+    // Left from the first step wraps to the last.
+    apply_all(mut r, r.project.shift_edits(c, -1))
+    assert r.project.notes.get_view(first) is .Some(s) && s.rec.start == 7 * 240
+    assert r.project.notes.get_view(last) is .Some(s) && s.rec.start == 6 * 240
+    apply_all(mut r, r.project.shift_edits(c, 1))
+    // A whole turn, or none, changes nothing.
+    assert r.project.shift_edits(c, 8).len() == 0 && r.project.shift_edits(c, 0).len() == 0 && r.project.shift_edits(c, -16).len() == 0
+    // Many steps are the same as their remainder.
+    assert r.project.shift_edits(c, 9) == r.project.shift_edits(c, 1) && r.project.shift_edits(c, -7) == r.project.shift_edits(c, 1)
+}
+
+test "double and halve speed keep the pattern and change how long the clip is" {
+    let (r, _, c) = one_clip(plain())
+    let a = put(mut r, c, 45, 0, 240, 100)
+    let b = put(mut r, c, 48, 3 * 240, 480, 100)
+    let past = put(mut r, c, 50, 20 * 240, 240, 100)
+    apply_all(mut r, r.project.double_speed_edits(c))
+    // Sixteenths become thirty-seconds: same steps, half the length, notes still on the grid.
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.size is .ThirtySecond && s.rec.count() == 16 && s.rec.len() == 2 * PPQ
+    assert r.project.notes.get_view(a) is .Some(s) && s.rec.start == 0 && s.rec.len == 120
+    assert r.project.notes.get_view(b) is .Some(s) && s.rec.start == 3 * 120 && s.rec.len == 240
+    // What was past the end still is.
+    assert r.project.notes.get_view(past) is .Some(s) && s.rec.start == 20 * 120
+    // No finer size than 1/32: the count halves instead, rounded up.
+    apply_all(mut r, r.project.double_speed_edits(c))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.size is .ThirtySecond && s.rec.count() == 8 && s.rec.len() == PPQ
+    assert r.project.notes.get_view(b) is .Some(s) && s.rec.start == 180 && s.rec.len == 120
+    // And back: coarser sizes while there are any.
+    apply_all(mut r, r.project.halve_speed_edits(c))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.size is .Sixteenth && s.rec.count() == 8
+    apply_all(mut r, r.project.halve_speed_edits(c))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.size is .Eighth && s.rec.count() == 8 && s.rec.len() == 4 * PPQ
+    assert shape(r.project, c) == [(45u8, 0u64, 240u64), (48, 3 * 240, 480), (50, 20 * 240, 240)]
+    // No coarser size than 1/8: the count doubles, while it fits in 64.
+    apply_all(mut r, r.project.halve_speed_edits(c))
+    apply_all(mut r, r.project.halve_speed_edits(c))
+    apply_all(mut r, r.project.halve_speed_edits(c))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.size is .Eighth && s.rec.count() == 64
+    assert r.project.notes.get_view(b) is .Some(s) && s.rec.start == 3 * 240 * 8 && s.rec.len == 480 * 8
+    // At the limit nothing is done: no clip edit and no note moved.
+    assert r.project.halve_speed_edits(c).len() == 0
+
+    // An odd count rounds up, a single step stays one, and a tick-long note stays a note.
+    let (o, _, d) = one_clip(ClipRec { steps: 5, size: .SixteenthTriplet, ..plain() })
+    let tiny = put(mut o, d, 45, 1, 1, 100)
+    apply_all(mut o, o.project.double_speed_edits(d))
+    assert o.project.clips.get_view(d) is .Some(s) && s.rec.count() == 3 && s.rec.size is .SixteenthTriplet
+    assert o.project.notes.get_view(tiny) is .Some(s) && s.rec.start == 0 && s.rec.len == 1
+    apply_all(mut o, o.project.double_speed_edits(d))
+    apply_all(mut o, o.project.double_speed_edits(d))
+    assert o.project.clips.get_view(d) is .Some(s) && s.rec.count() == 1
+    // An empty clip is still made faster or slower.
+    let (e, _, f) = one_clip(plain())
+    assert e.project.double_speed_edits(f).len() == 1 && e.project.halve_speed_edits(f).len() == 1
+}
+
+test "doubling a clip's length repeats its pattern, up to 64 steps" {
+    let (r, _, c) = one_clip(ClipRec { steps: 8, ..plain() })
+    // An empty clip just grows.
+    assert r.double_length_edits(c).len() == 1
+    let a = put(mut r, c, 45, 0, 240, 100)
+    let b = put(mut r, c, 48, 7 * 240 + 10, 480, 90)
+    apply_all(mut r, r.project.set_chance_edits(b, 40))
+    // One left past the end by an earlier resize, where a copy of `a` would land.
+    let old = put(mut r, c, 45, 8 * 240, 100, 70)
+    assert r.project.notes_inside(c) == 2
+    let before = r.next_seq
+    let edits = r.double_length_edits(c)
+    assert r.next_seq == before + 2
+    // The clip, and one copy: the other would sit on the note that was already there.
+    assert edits.len() == 2
+    apply_all(mut r, move edits)
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.count() == 16 && s.rec.size is .Sixteenth
+    assert shape(r.project, c) == [(45u8, 0u64, 240u64), (48, 7 * 240 + 10, 480), (45, 8 * 240, 100), (48, 15 * 240 + 10, 480)]
+    // The copy is the note in every other way.
+    let notes = r.project.clip_notes(c)
+    assert notes[3].1.vel == 90 && notes[3].1.chance == 40 && notes[3].0 != b
+    assert r.project.notes.get_view(a) is .Some(s) && s.rec.start == 0
+    assert r.project.notes.get_view(old) is .Some(s) && s.rec.start == 8 * 240
+
+    // 16 to 32 to 64, and then no further: nothing is written at the limit.
+    apply_all(mut r, r.double_length_edits(c))
+    apply_all(mut r, r.double_length_edits(c))
+    assert r.project.clips.get_view(c) is .Some(s) && s.rec.count() == 64
+    assert r.project.clip_notes(c).len() == 16
+    assert r.double_length_edits(c).len() == 0
+    // 33 steps cannot double either.
+    let (q, _, d) = one_clip(ClipRec { steps: 33, ..plain() })
+    put(mut q, d, 45, 0, 240, 100)
+    assert q.double_length_edits(d).len() == 0
+    // Too few ids is a refusal, not half a pattern.
+    let (w, _, e) = one_clip(plain())
+    put(mut w, e, 45, 0, 240, 100)
+    put(mut w, e, 48, 240, 240, 100)
+    assert w.project.double_length_edits(e, [Id { client: 1, seq: 900 }]).len() == 0
+}
+
+test "transpose moves every note by semitones or along the clip's scale, or none at all" {
+    let (r, _, c) = one_clip(plain())
+    assert r.project.transpose_edits(c, 2, 33, 67).len() == 0
+    let low = put(mut r, c, 33, 0, 240, 100)
+    let mid = put(mut r, c, 45, 240, 240, 100)
+    let out = put(mut r, c, 46, 480, 240, 100)
+    let past = put(mut r, c, 64, 5000, 240, 100)
+    assert r.project.transpose_edits(c, 0, 33, 67).len() == 0
+    apply_all(mut r, r.project.transpose_edits(c, 3, 33, 67))
+    assert shape(r.project, c) == [(36u8, 0u64, 240u64), (48, 240, 240), (49, 480, 240), (67, 5000, 240)]
+    // The highest note is at the top of the range: one more semitone and nothing moves.
+    assert r.project.transpose_edits(c, 1, 33, 67).len() == 0
+    assert r.project.transpose_edits(c, -4, 33, 67).len() == 0
+    apply_all(mut r, r.project.transpose_edits(c, -3, 33, 67))
+    assert r.project.notes.get_view(low) is .Some(s) && s.rec.pitch == 33
+
+    // Along A minor pentatonic: 33 36 38 40 43 45 48 ... A note outside the scale (46)
+    // goes to the nearest in it (45) and moves from there.
+    let up = r.project.transpose_scale_edits(c, 1, 33, 67)
+    assert up.len() == 4
+    apply_all(mut r, move up)
+    assert r.project.notes.get_view(low) is .Some(s) && s.rec.pitch == 36
+    assert r.project.notes.get_view(mid) is .Some(s) && s.rec.pitch == 48
+    assert r.project.notes.get_view(out) is .Some(s) && s.rec.pitch == 48
+    assert r.project.notes.get_view(past) is .Some(s) && s.rec.pitch == 67
+    // The top note cannot go higher, so nothing does.
+    assert r.project.transpose_scale_edits(c, 1, 33, 67).len() == 0
+    apply_all(mut r, r.project.transpose_scale_edits(c, -1, 33, 67))
+    assert r.project.notes.get_view(low) is .Some(s) && s.rec.pitch == 33
+    assert r.project.transpose_scale_edits(c, -1, 33, 67).len() == 0
+    // Every note is in the scale now: no degrees, no edits.
+    assert r.project.transpose_scale_edits(c, 0, 33, 67).len() == 0
+
+    // In a chromatic clip a degree is a semitone.
+    apply_all(mut r, r.project.set_scale_edits(c, .Chromatic, 0))
+    apply_all(mut r, r.project.transpose_scale_edits(c, 1, 33, 67))
+    assert r.project.notes.get_view(low) is .Some(s) && s.rec.pitch == 34
+}
+
+test "a tool's edits are one undoable line" {
+    let (r, _, c) = one_clip(plain())
+    put(mut r, c, 45, 250, 240, 100)
+    put(mut r, c, 48, 500, 240, 100)
+    let was = shape(r.project, c)
+    let edits = r.project.quantize_edits(c, 100)
+    let changes = r.project.changes_for(edits)
+    assert changes.len() == 2
+    apply_all(mut r, move edits)
+    let line = r.new_entry(EntryRec { number: 0, by: 1, name: "tony", line: "Quantized 2 notes · Bass", changes: move changes })
+    let id = line.entity() ?? SETTINGS
+    r.commit(move line)
+    assert shape(r.project, c) == [(45u8, 240u64, 240u64), (48, 480, 240)]
+    apply_all(mut r, r.project.undo_edits(id, "tony"))
+    assert shape(r.project, c) == was
+}
+
+test "two clips on a track: the later one is heard from its start" {
+    let (r, t, a) = one_clip(plain())
+    let ends = r.project.heard_ends()
+    assert ends.get_view(a) is .Some(e) && e == 3840
+    // B starts inside A: A is heard up to B.
+    let b = r.fresh_id()
+    r.commit(.Clip { id: b, rec: ClipRec { track: t, start: 1920, steps: 4 } })
+    let ends = r.project.heard_ends()
+    assert ends.get_view(a) is .Some(e) && e == 1920
+    assert ends.get_view(b) is .Some(e) && e == 1920 + 960
+    assert r.project.overlaps(b, ClipRec { track: t, start: 1920, steps: 4 })
+    // End to start is not overlap, and a clip does not overlap itself.
+    assert !r.project.overlaps(b, ClipRec { track: t, start: 3840, steps: 4 })
+    // Another track is another matter.
+    let other = r.fresh_id()
+    r.commit(.Track { id: other, rec: TrackRec { name: "Pad", kind: .Synth, order: 1 } })
+    let c = r.fresh_id()
+    r.commit(.Clip { id: c, rec: ClipRec { track: other, start: 960 } })
+    assert r.project.heard_ends().get_view(a) is .Some(e) && e == 1920
+    assert r.project.heard_ends().get_view(c) is .Some(e) && e == 960 + 3840
+    assert !r.project.overlaps(c, ClipRec { track: other, start: 960 })
+    // Two that start together: the lowest id is heard and the other is silent.
+    let twin = r.fresh_id()
+    r.commit(.Clip { id: twin, rec: ClipRec { track: t, start: 1920, steps: 16 } })
+    let ends = r.project.heard_ends()
+    assert ends.get_view(b) is .Some(e) && e == 1920 + 960
+    assert ends.get_view(twin) is .Some(e) && e == 1920
+    assert ends.get_view(a) is .Some(e) && e == 1920
+    // A deleted clip is in nobody's way.
+    r.commit(.Clip { id: b, rec: ClipRec { track: t, start: 1920, steps: 4, deleted: true } })
+    r.commit(.Clip { id: twin, rec: ClipRec { track: t, start: 1920, steps: 16, deleted: true } })
+    assert r.project.heard_ends().get_view(a) is .Some(e) && e == 3840
+    assert r.project.heard_ends().get_view(b) is .None
+    assert r.project.song_end() == 960 + 3840
+}
+
+test "edits saved before clips had steps are read as plain clips and notes" {
+    // The six edits of a file written by the build before this one (2026-12-23): a tempo,
+    // a track, its mix, a one-bar clip at bar 2, a note, and the ledger line for the note.
+    let bytes = std.enc.hex_decode_vec("010300e8f50502030103010442617373010100020303020301bc0500f303780004030303020301801e801e00050304030303022d65d005e003000603050304010304746f6e79001a41646465642031206e6f746520c2b720426173732062617220320000000104030303022d65d005e0030104030303022d65d005e003000000")?
+    let rd = bind.reader(bytes.view_of())?
+    let p = Project.new()
+    for _ in 0..6 {
+        let op: OldOp = bind.Pack.unpack(bytes.view_of(), mut rd)?
+        assert p.apply(op.now())
+    }
+    bind.finished(bytes.view_of(), rd)?
+    let t = Id { client: 3, seq: 1 }
+    let c = Id { client: 3, seq: 2 }
+    let n = Id { client: 3, seq: 3 }
+    assert p.tempo.rec == 97_000
+    assert p.tracks.get_view(t) is .Some(s) && s.rec.name == "Bass" && s.rec.patch == 2
+    assert p.mix(t).gain_milli == 700 && p.mix(t).pan_milli == -250
+    assert p.clips.get_view(c) is .Some(s) && s.rec == ClipRec { track: t, start: 3840 } && s.rec.is_plain()
+    assert p.notes.get_view(n) is .Some(s) && s.rec == NoteRec { clip: c, pitch: 45, vel: 101, start: 720, len: 480 }
+    // The line still undoes: its changes were brought over with it.
+    let lines = p.ledger_lines()
+    assert lines.len() == 1
+    assert p.ledger.get_view(lines[0].id) is .Some(e) && e.rec.line == "Added 1 note · Bass bar 2" && e.rec.changes.len() == 1
+    let undo = p.undo_edits(lines[0].id, "sam")
+    assert undo.len() == 2 && undo[0] == Body.Note { id: n, rec: NoteRec { clip: c, pitch: 45, vel: 101, start: 720, len: 480, deleted: true } }
+}

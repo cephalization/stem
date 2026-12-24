@@ -56,7 +56,8 @@ pub fn History.to_redo(h: History) -> Option<stem.model.Id> {
 pub enum Did { Added, Removed, Changed }
 
 @derive(Copy, Eq)
-pub enum ClipDid { Added, Removed, Moved, Resized }
+/// `Changed` is anything else about the clip: its step size at the same length, its scale.
+pub enum ClipDid { Added, Removed, Moved, Resized, Changed }
 
 /// One thing a line of the ledger did, with the names it is told by. `app/words_ledger.blood`
 /// turns it into text.
@@ -159,7 +160,8 @@ pub fn ledger_facts(p: stem.model.Project, changes: Vec<stem.model.Change>) -> V
                         else if was.deleted { .Some(.Added) }
                         else if rec.deleted { .Some(.Removed) }
                         else if was.track != rec.track || was.start != rec.start { .Some(.Moved) }
-                        else if was.len != rec.len { .Some(.Resized) }
+                        else if was.len() != rec.len() { .Some(.Resized) }
+                        else if was != rec { .Some(.Changed) }
                         else { .None }
                     if did is .Some(d) {
                         out.push(.Clip { did: d, track: ledger_track_name(p, rec.track), bar: rec.start / BAR + 1, id, on: rec.track })

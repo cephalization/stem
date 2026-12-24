@@ -6,8 +6,32 @@ Add it under the milestone it blocks.
 
 ## In progress
 
-**Milestone S: the clip sequencer** (`docs/SEQUENCER.md`). `s1-model` first; then
-`s2-editor`, `s3-timeline` and `s4-script` in parallel.
+**Milestone S: the clip sequencer** (`docs/SEQUENCER.md`).
+
+- S1. Records, playback, note tools, formats, and the app's files split. `s1-model`: done
+  on the branch, 2026-12-23, not merged. `scripts/check` passes; the app looks and plays
+  as before. Checked by tests and by loading a real old server file in a private server;
+  nobody has listened to chance, repeats or an overlap. `docs/SEQUENCER.md` ("Built on
+  `s1-model`") has the calls, the rules chosen for what was open, and what is left.
+- S2. `s2-editor`: unclaimed. Steps and step size controls, off-grid notes, 12 notes and
+  scales, chance and repeats, the tools and their keys.
+- S3. `s3-timeline`: unclaimed. Free clip placement, snapping, overlap; Keep with the
+  player's timing.
+- S4. `s4-script`: unclaimed. The `song` API, prompt, CLI and ledger words for clips with
+  a start and steps.
+
+Known after S1, for whoever takes the next three:
+
+- Wire protocol 3, server file 4, autosave 2. **Every machine is rebuilt and the server
+  restarted together.** Old files open; once saved they cannot be read by an older build.
+- Until S2 the editor shows a clip that is not sixteen sixteenths on the sixteenth grid
+  and ignores presses in it. Until S3 a clip shows only in the lane of the bar it starts
+  in, however long it is, and a press on a lane it runs over makes a new clip that cuts it.
+- Nothing in the app runs the note tools yet, so nothing writes their ledger lines.
+- The rules chosen for what the spec left open (overlap, the dice, swing on triplets,
+  quantize collisions, tools that cannot be done whole) are Tony's to confirm.
+- New text Tony has not read: the names in `model/words.blood` and the tools' lines in
+  `app/words_ledger.blood`.
 
 **Milestone L: Ledger and the shared agent** (concept C in `docs/design/agent.html`; decisions
 of 2026-12-23). Four branches run in parallel, then get joined.

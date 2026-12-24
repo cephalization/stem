@@ -253,6 +253,26 @@ Things that have already cost time here:
 - `blood build` is already optimised: `--release` changed neither size nor speed.
 - Code in `third_party/` is someone else's. Do not edit it beyond the changes its README lists.
 
+- A clip has no stored length. Use `c.len()`, `c.end()`, `c.step()` and `c.count()`
+  (`model/clip.blood`); never multiply `steps` yourself, the field may hold anything.
+  Likewise `n.odds()` and `n.strikes()` for a note's chance and repeats.
+- A change to `ClipRec`, `NoteRec` or anything else inside `stem.model.Body` changes the
+  wire and both save files. Bump `stem.wire.VERSION`, the hub's `VERSION` and the app's
+  `SAVE_VERSION`, and keep old files opening: `model/legacy.blood` has the old records
+  and `OldOp.now()`. To prove an old file loads, print one from the build before your
+  change with a throwaway test (`dbg(std.enc.hex_str(h.saved()))`) and load those bytes
+  in a test; the `2026-12-23` fixtures in `hub_tests`, `app_tests` and `tools_tests` are
+  the example.
+- Note tools belong in `model/tools.blood` and return edits; the app, `script` and `cli`
+  commit them. Do not write a second quantize or transpose in a caller.
+- Moving a function between files of one namespace changes nothing: use that to keep
+  `app/` files apart (`editor*.blood`, `timeline*.blood`, `strip.blood`) so two agents do
+  not edit the same file.
+- `git checkout FILE` to undo an experiment throws away every uncommitted change in the
+  file, not just the experiment. Make a WIP commit before trying something you mean to revert.
+- A `Map.get_view` result is a `view T`; to keep a plain number from it, write `e + 0`
+  or copy it out in a `match` with a typed `let`.
+
 ## Rules of the codebase
 
 - The audio thread never allocates, locks for long, or runs script code. `engine` has a

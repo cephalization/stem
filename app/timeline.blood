@@ -1,0 +1,243 @@
+namespace stem
+
+// The timeline's drawing: the ruler, a row for each track, and the capture strip under
+// them. Its messages are handled in `timeline_update.blood`; the shared pieces (`label`,
+// `pill`, `lamp_toggle`, `ruler_col`) are in `view.blood`.
+
+/// Capture is always listening: what it has heard on the selected track, and the buttons
+/// that keep the last bars of it. Keeping is the primary action here, and only when there
+/// is something to keep.
+priv fn capture_strip(s: State, mut v: ui.View<Msg>, w: f32) {
+    let p = s.session.replica.project
+    let heard: u64 = match armed_track(s) {
+        .Some((track, _)) => s.capture.count(track),
+        .None => 0,
+    }
+    v.row("heard", ui.Box { w: .Hug, gap: SP8, align: .Center }) { mut v =>
+        v.rect("lamp", ui.Box { w: .Fixed(LAMP), h: .Fixed(LAMP), style: disc_style(mut v, if heard > 0 { PHOSPHOR } else { FAINT }) })
+        label(mut v, "what", W_CAPTURE, MUTED, TYPE_LEGEND)
+        match armed_track(s) {
+            .Some((track, _)) => {
+                let name = match p.tracks.get_view(track) {
+                    .Some(t) => t.rec.name.clone(),
+                    .None => "",
+                }
+                // Beside the ledger there is room for the count and no more.
+                if w >= TOP_W { v.text("track", name, type_style(mut v, MUTED, TYPE, MONO)) }
+                v.text("heard", w_notes(heard), type_style(mut v, if heard > 0 { TEXT } else { MUTED }, TYPE, MONO))
+                if s.midi_sources > 0 && w >= TOP_W { v.text("midi", w_midi(s.midi_sources), type_style(mut v, MUTED, TYPE, MONO)) }
+            }
+            .None => v.text("track", W_NO_TRACK, type_style(mut v, MUTED, TYPE, MONO)),
+        }
+    }
+    // What "Keep 1 bar" would keep: the sixteenths of that bar, lit where a note is.
+    let got = capture_preview(s)
+    // Not where there is too little room for it: the buttons matter more.
+    if heard > 0 && w >= TOP_W {
+        v.row("last", ui.Box { w: .Hug, gap: PIP_GAP, align: .Center }) { mut v =>
+            for i in 0..16 {
+                v.rect(PIP_KEYS[i], ui.Box { w: .Fixed(PIP_W), h: .Fixed(if i % 4 == 0 { LAMP + PIP_W } else { LAMP }), style: fill_style(mut v, if got.steps[i] { PHOSPHOR } else { LINE }) })
+            }
+        }
+    }
+    v.spacer("gap", .Fixed(SP4), .Fixed(HAIR))
+    // The longer keeps are there to press once that many bars hold something.
+    pill(mut v, "keep1", w_keep(1), .None, if heard > 0 { Press.Primary } else { Press.Off }, Msg.Keep { bars: 1 })
+    pill(mut v, "keep2", w_keep(2), .None, if heard > 0 && got.bars >= 2 { Press.Plain } else { Press.Off }, Msg.Keep { bars: 2 })
+    pill(mut v, "keep4", w_keep(4), .None, if heard > 0 && got.bars >= 3 { Press.Plain } else { Press.Off }, Msg.Keep { bars: 4 })
+}
+
+/// The head of a channel: the track's colour, its number, its name, Mute and Solo.
+priv fn track_head(s: State, mut v: ui.View<Msg>, t: TrackRow, number: u64, hue: u32, quiet: bool, touched: Touched) {
+    v.row("head", ui.Box { w: .Fixed(HEAD_W), align: .Center, style: fill_style(mut v, BG) }) { mut v =>
+        // Pressing the name makes this the track the keys play; it shows as raised.
+        let armed = s.armed is .Some(a) && a == t.id
+        let ground = if armed { RAISED } else { BG }
+        let pick = v.style(ui.Style {
+            bg: .Some(rgb(ground)),
+            hover_bg: .Some(if armed { blend(RAISED, TEXT, HOVER) } else { rgb(RAISED) }),
+            pressed_bg: .Some(blend(RAISED, TEXT, PRESSED)),
+            clip_children: true,
+        })
+        v.row("pick", ui.Box { w: .Fill, h: .Fixed(TOUCH), gap: SP8, align: .Center, style: pick }) { mut v =>
+            v.on_click(Msg.SelectTrack { id: t.id })
+            v.rect("swatch", ui.Box { w: .Fixed(STRIPE), h: .Fixed(SWATCH_H), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(hue, if quiet { DISABLED } else { 1.0 })) }) })
+            v.text_box("n", "$number", .Fixed(SP16), .Hug, num_style(mut v, MUTED, TYPE_TINY, .Right))
+            v.col("id", ui.Box { w: .Fill }) { mut v =>
+                label(mut v, "name", t.name, if quiet { MUTED } else { TEXT }, TYPE_LABEL)
+            }
+            // The selected line of the ledger changed this track: its maker's mark.
+            if touched.tracks.contains(t.id) { maker_mark(mut v, "led", touched.agent, touched.hue) }
+            // Anyone else whose keys are on this track: a mark in their colour.
+            for o in s.others {
+                if o.track is .Some(theirs) {
+                    if theirs == t.id {
+                        v.col_at("on", o.client.to_u64(), ui.Box { w: .Fixed(RING + HAIR), h: .Fixed(TOUCH / 2.0), style: fill_style(mut v, person_hue(o.client)) }) { mut _v => }
+                    }
+                }
+            }
+        }
+        lamp_toggle(mut v, "mute", W_MUTE, W_MUTE_NAME, t.mute, BAD, Msg.ToggleMute { id: t.id })
+        lamp_toggle(mut v, "solo", W_SOLO, W_SOLO_NAME, s.solo.contains(t.id), PHOSPHOR, Msg.ToggleSolo { id: t.id })
+    }
+}
+
+/// A clip's picture of itself: a dark tick for each sixteenth that starts a note, laid
+/// along the bar. `w` is the width there is for all sixteen.
+priv fn clip_mini(mut v: ui.View<Msg>, steps: [bool; 16], w: f32) {
+    let pitch = w / 16.0
+    let tick = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, TICK)) })
+    let wide = std.f32.max(pitch - HAIR, HAIR)
+    v.row("mini", ui.Box { h: .Fixed(MINI_H) }) { mut v =>
+        // Each tick's box runs from the end of the tick before it, so a clip costs two
+        // nodes a note and nothing for its rests.
+        let from: f32 = 0.0
+        for i in 0..16 {
+            if !steps[i] { continue }
+            let end = i.to_f32() * pitch + wide
+            v.row_ix(i, ui.Box { w: .Fixed(end - from), h: .Fill, justify: .End }) { mut v =>
+                v.rect("t", ui.Box { w: .Fixed(wide), h: .Fill, style: tick })
+            }
+            from = end
+        }
+    }
+}
+
+/// A playhead crossing a lane: a line `wide` points wide, `at` points along it.
+priv fn playhead(mut v: ui.View<Msg>, key: str, ix: u64, at: f32, wide: f32, hue: u32) {
+    v.row_at(key, ix, ui.Box { h: .Fill }) { mut v =>
+        v.spacer("lead", .Fixed(at), .Fixed(HAIR))
+        v.rect("line", ui.Box { w: .Fixed(wide), h: .Fill, style: fill_style(mut v, hue) })
+    }
+}
+
+/// The channels: a ruler of bar numbers, then one row a track, parted by hairlines. A clip
+/// is a flat block of its track's colour.
+priv fn timeline(s: State, mut v: ui.View<Msg>, w: f32) {
+    let p = s.session.replica.project
+    let now_bar = s.tick / BAR
+    let bars = shown_bars(p)
+    let used = used_bars(p)
+    // A lane: a bar's column, clear of the rule before it.
+    let lane_w = std.f32.max((w - 2.0 * EDGE - HEAD_W) / bars.to_f32() - GAP, SP16)
+    // What a lane has for a clip's picture, inside the ring's clearance and the clip's padding.
+    let mini_w = std.f32.max(lane_w - 2.0 * HAIR - 4.0 * RING - 2.0 * INSET, SP16)
+    let rules = fill_style(mut v, LINE)
+    let touched = ledger_touched(s)
+    v.col("timeline", ui.Box { pad: ui.Insets { left: EDGE, top: SP4, right: EDGE, bottom: SP8, specified: true } }) { mut v =>
+        v.row("ruler", ui.Box { gap: GAP, style: rules }) { mut v =>
+            v.rect("gutter", ui.Box { w: .Fixed(HEAD_W), h: .Fixed(RULER_H), style: fill_style(mut v, BG) })
+            for bar in 0..bars {
+                // The bar number wears the colour of a playhead that is in its bar.
+                let mark: Option<u32> = if s.playing && bar == now_bar { .Some(ACCENT) } else { .None }
+                for o in s.others { if o.playing && o.tick / BAR == bar && mark is .None { mark = .Some(person_hue(o.client)) } }
+                let ink = mark ?? (if bar < used { MUTED } else { FAINT })
+                ruler_col(mut v, bar, .Some("${bar + 1}"), ink, .None, BG)
+            }
+        }
+        let rows = tracks(p)
+        // With more tracks than fit in the upper part of the window, the tracks scroll.
+        let most = std.f32.max(TRACKS_MIN * (TOUCH + HAIR), v.height() * TRACKS_SHARE - TRACKS_LESS)
+        // The rules between the channels and between the lanes are the ground showing
+        // through the gaps.
+        v.scroll("tracks", ui.Box { gap: HAIR, max_h: most, pad: ui.Insets.xy(0.0, HAIR), style: rules }) { mut v =>
+            for i in 0..rows.len() {
+                let t = rows[i]
+                let hue = track_hue(t.id)
+                let quiet = t.mute || solo_silences(s, t.id)
+                v.row_ix(i, ui.Box { gap: GAP, align: .Center }) { mut v =>
+                    track_head(s, mut v, t, i + 1, hue, quiet, touched)
+                    for bar in 0..bars {
+                        let clip = clip_at(p, t.id, bar)
+                        // An empty lane inside the loop is a place for a clip; past the end
+                        // of the loop it is road not yet reached, and darker.
+                        let ground = if bar < used { PANEL } else { BG }
+                        let lane = v.style(ui.Style {
+                            pad: ui.Insets.xy(HAIR, HAIR),
+                            bg: .Some(rgb(ground)),
+                            hover_bg: .Some(rgb(RAISED)),
+                            pressed_bg: .Some(blend(RAISED, TEXT, HOVER)),
+                        })
+                        v.stack_ix(bar, ui.Box { h: .Fixed(TOUCH), style: lane }) { mut v =>
+                            v.on_click(Msg.Bar { track: t.id, bar })
+                            if clip is .Some(c) {
+                                // What the selected line of the ledger changed is ringed in
+                                // its maker's colour. Otherwise your selection rings the
+                                // clip in ink, and anyone else's in their colour.
+                                let picked = s.selected is .Some(sel) && sel == c
+                                let theirs = ring_on(s, c)
+                                let ring: Option<u32> = if touched.clips.contains(c) { .Some(touched.hue) } else if picked { .Some(TEXT) } else {
+                                    match theirs {
+                                        .Some(who) => .Some(person_hue(who)),
+                                        .None => .None,
+                                    }
+                                }
+                                let around = v.style(ui.Style {
+                                    radius: CLIP_RADIUS + 2.0 * RING,
+                                    pad: ui.Insets.xy(2.0 * RING, 2.0 * RING),
+                                    border_w: RING,
+                                    border: .Some(match ring {
+                                        .Some(hue) => rgb(hue),
+                                        .None => ui.Color.clear(),
+                                    }),
+                                })
+                                let body = v.style(ui.Style {
+                                    radius: CLIP_RADIUS,
+                                    bg: .Some(if quiet { blend(BG, hue, DISABLED) } else { rgb(hue) }),
+                                    clip_children: true,
+                                })
+                                v.col("ring", ui.Box { h: .Fill, style: around }) { mut v =>
+                                    v.col("clip", ui.Box { h: .Fill, style: body }) { mut v =>
+                                        // Whoever else is on this clip signs it, above its notes.
+                                        v.row("label", ui.Box { h: .Fill, pad: ui.Insets { left: RING, top: RING, right: RING, bottom: 0.0, specified: true } }) { mut v =>
+                                            // The maker of the selected ledger line signs what it changed.
+                                            if touched.clips.contains(c) {
+                                                let tag = v.style(ui.Style { radius: CLIP_RADIUS, bg: .Some(rgb(BG)), pad: ui.Insets.xy(RING, RING) })
+                                                v.row("led", ui.Box { w: .Hug, style: tag }) { mut v => maker_mark(mut v, "mark", touched.agent, touched.hue) }
+                                            }
+                                            if theirs is .Some(who) {
+                                                v.space()
+                                                let tag = v.style(ui.Style { radius: CLIP_RADIUS, bg: .Some(rgb(BG)), pad: ui.Insets.xy(SP4, HAIR) })
+                                                v.row("who", ui.Box { w: .Hug, style: tag }) { mut v =>
+                                                    v.text("t", peer_name(s, who), type_style(mut v, person_hue(who), TYPE_CAP, MONO))
+                                                }
+                                            }
+                                        }
+                                        v.col("notes", ui.Box { pad: ui.Insets { left: INSET, top: 0.0, right: INSET, bottom: SP4, specified: true } }) { mut v =>
+                                            clip_mini(mut v, clip_steps(p, c), mini_w)
+                                        }
+                                    }
+                                }
+                            }
+                            // The playheads cross the lanes of the bar they are in: yours in
+                            // the accent, other people's thinner and in their colour.
+                            for o in s.others {
+                                if o.playing && o.tick / BAR == bar {
+                                    playhead(mut v, "their", o.client.to_u64(), std.f32.min((o.tick % BAR).to_f32() / BAR.to_f32() * lane_w, lane_w - HAIR), HAIR, person_hue(o.client))
+                                }
+                            }
+                            if s.playing && bar == now_bar {
+                                playhead(mut v, "now", 0, std.f32.min((s.tick % BAR).to_f32() / BAR.to_f32() * lane_w, lane_w - RING), RING, ACCENT)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // In a narrow pane capture takes a row of its own under the add buttons.
+        let one_row = w >= FOOT_W
+        v.row("add", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: 0.0, top: SP8, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            pill(mut v, "drums", W_ADD_DRUMS, .None, .Plain, Msg.AddTrack { kind: .Drums })
+            pill(mut v, "synth", W_ADD_SYNTH, .None, .Plain, Msg.AddTrack { kind: .Synth })
+            if one_row {
+                v.space()
+                capture_strip(s, mut v, w)
+            }
+        }
+        if !one_row {
+            v.row("add2", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: 0.0, top: SP8, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                capture_strip(s, mut v, w)
+            }
+        }
+    }
+}
