@@ -440,3 +440,29 @@ test "every error has short plain words that hold nothing the server or a key wr
         assert !w.contains("from-server") && !w.contains("sk-") && !w.contains("req_")
     }
 }
+
+test "a stub gives its canned replies in order, round and round, and calls itself a stub" {
+    let s = Stub.parse("```js\nsong.setTempo(98)\n```\n---\n\n---\nASK: Louder, or busier?\n  ---  \n")
+    assert s.len() == 2
+    let first = s.say()?
+    assert first.text == "```js\nsong.setTempo(98)\n```" && first.model == "stub" && first.stop is .EndTurn
+    assert s.say()?.text == "ASK: Louder, or busier?"
+    assert s.say()?.text == first.text
+    let none = Stub.parse(" \n---\n")
+    assert (try none.say()) == .Err(Error.Empty)
+}
+
+test "a stub is only there when the environment names its file" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        assert stub_from_env() is .None
+        std.sys.Env.Test.set(STUB_ENV, "/replies.txt")
+        // A file that is not there is a stub that fails, never a fall back to a real model.
+        let missing = stub_from_env()
+        assert missing is .Some(m) && m.len() == 0
+        std.sys.Fs.write_atomic("/replies.txt", std.bytes.of_str("one\n---\ntwo\n"))?
+        let found = stub_from_env()
+        assert found is .Some(f) && f.len() == 2
+        let s = Settings { provider: .OpenAi, ..Settings.new() }.for_stub()
+        assert s.provider is .Claude && s.claude.model == "stub"
+    }
+}

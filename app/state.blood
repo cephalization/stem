@@ -86,6 +86,24 @@ pub enum Msg {
     LedgerBringBack,
     ServerText { text: str },
     Connect,
+    /// A request typed into the ask box, in plain language.
+    AgentAsk { text: str },
+    /// Drops the request the agent is working on.
+    AgentCancel,
+    /// This machine's model answered request `id`: `text` is the reply, or with `ok`
+    /// false the line that says why there is none. Sent by `agent_in`, not by a view.
+    AgentAnswer { id: u32, ok: bool, text: str, input: u64, output: u64 },
+    /// Settings: which provider this machine calls, a provider's model, and whether to
+    /// use the connected server's model when it offers one. They change the settings in
+    /// memory; `SaveSettings` writes the file.
+    SetProvider { provider: stem.llm.Provider },
+    SetModel { provider: stem.llm.Provider, model: str },
+    SetDefer { on: bool },
+    SaveSettings,
+    /// Keeps a provider's key in the Keychain, or removes it from there. At once, and
+    /// never in the settings file.
+    SetKey { provider: stem.llm.Provider, secret: str },
+    RemoveKey { provider: stem.llm.Provider },
 }
 
 /// Another person's playhead and selection, as last heard.
@@ -178,6 +196,8 @@ pub struct State {
     /// The line of the ledger the keys are on, and whether it is open.
     pub ledger_sel: Option<stem.model.Id> = .None
     pub ledger_open: bool = false
+    /// The shared agent: how it is set up here and what it is doing. See `app/agent.blood`.
+    pub agent: Agent = Agent {}
     /// Ticks at the project tempo since launch, in millionths, on a clock that never stops,
     /// and the audio frame count it was last brought up to.
     priv lin_micro: u64 = 0
@@ -1176,7 +1196,7 @@ pub fn open_track(mut s: State, n: u64) {
 }
 
 /// Takes in one thing the session noticed. Returns whether the project changed.
-pub fn on_event(mut s: State, e: stem.client.Event, player: std.sync.Mutex<stem.engine.Player>) -> bool {
+pub fn on_event(mut s: State, e: stem.client.Event, player: std.sync.Mutex<stem.engine.Player>) -> bool needs { std.sys.Clock } {
     match e {
         stem.client.Event.Joined => {
             s.status = w_connected(s.dialled)
@@ -1230,7 +1250,19 @@ pub fn on_event(mut s: State, e: stem.client.Event, player: std.sync.Mutex<stem.
             }
             false
         }
+        // What the server offers is read from the session when it is needed.
+        stem.client.Event.Offer => false,
+        stem.client.Event.Said { id, said } => {
+            agent_answer(mut s, id, .Ok(stem.agent.Reply { text: said.text.clone(), input: said.input, output: said.output }), player)
+            // The agent's edits were ours: made, sent and resynced already.
+            false
+        }
+        stem.client.Event.Refused { id, why } => {
+            agent_answer(mut s, id, .Err(w_model_fault(why)), player)
+            false
+        }
         stem.client.Event.Lost => {
+            agent_lost(mut s)
             s.status = W_LOST
             s.others.clear()
             s.follow = .None
@@ -1253,7 +1285,7 @@ pub fn glow_at(s: State, clip: stem.model.Id, pitch: u8, step: u64) -> Option<(u
 /// button moves keyboard focus to it; typing in a text field must stay in the field.
 priv fn returns_keys(msg: Msg) -> bool {
     match msg {
-        Msg.Tick | Msg.ServerText { .. } | Msg.NameText { .. } | Msg.KeyDown { .. } | Msg.KeyUp { .. } | Msg.KeysOff | Msg.NoteOff { .. } | Msg.MidiNote { .. } | Msg.MidiSources { .. } => false,
+        Msg.Tick | Msg.AgentAnswer { .. } | Msg.SetModel { .. } | Msg.ServerText { .. } | Msg.NameText { .. } | Msg.KeyDown { .. } | Msg.KeyUp { .. } | Msg.KeysOff | Msg.NoteOff { .. } | Msg.MidiNote { .. } | Msg.MidiSources { .. } => false,
         _ => true,
     }
 }
@@ -1261,7 +1293,7 @@ priv fn returns_keys(msg: Msg) -> bool {
 /// The node that hears the instrument keys: see `draw`.
 pub fn keys_node() -> ui.Id { ui.key("root") }
 
-pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net } {
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net, std.sys.Clock } {
     if returns_keys(msg) || (msg is Msg.Tick && s.frames == 0) { cmds.focus(keys_node()) }
     // Doing anything else finishes a name being typed and lets go of a fader, each as an
     // undo step of its own.
@@ -1277,7 +1309,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
     record(mut s)
 }
 
-priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net } {
+priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net, std.sys.Clock } {
     match move msg {
         Msg.Tick => {
             s.frames += 1
@@ -1293,6 +1325,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
                 touch(mut s)
                 resync(s, player)
             }
+            agent_tick(mut s)
             if s.frames % 6 == 0 {
                 s.session.here(stem.wire.Presence { tick: s.tick, playing: s.playing, clip: s.selected, track: s.armed })
             }
@@ -1490,6 +1523,26 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             let to = s.server.trim()
             dial(mut s, to)
         }
+        Msg.AgentAsk { text } => agent_ask(mut s, text),
+        Msg.AgentCancel => agent_cancel(mut s),
+        Msg.AgentAnswer { id, ok, text, input, output } => {
+            let reply: Result<stem.agent.Reply, str> = if ok { .Ok(stem.agent.Reply { text, input, output }) } else { .Err(text) }
+            agent_answer(mut s, id, move reply, player)
+        }
+        Msg.SetProvider { provider } => {
+            s.agent.settings.provider = provider
+            s.agent.unsaved = true
+        }
+        Msg.SetModel { provider, model } => set_model(mut s, provider, model),
+        Msg.SetDefer { on } => {
+            s.agent.settings.defer_to_server = on
+            s.agent.unsaved = true
+        }
+        Msg.SaveSettings => s.agent.chores.push(.SaveSettings),
+        Msg.SetKey { provider, secret } => {
+            if !secret.trim().is_empty() { s.agent.chores.push(.SetKey { provider, secret: secret.trim() }) }
+        }
+        Msg.RemoveKey { provider } => s.agent.chores.push(.RemoveKey { provider }),
     }
 }
 

@@ -2,10 +2,14 @@
 Package {
     name: "stem.cli"
     entry: "stem.cli.main"
-    caps: [.Net, .Env, .Stdio, .Clock, .Random]
+    caps: [.Net, .Env, .Stdio, .Clock, .Random, .Fs, .Process, .Scheduler]
     deps: [
         Dep { name: "stem.model" }
         Dep { name: "stem.wire" }
         Dep { name: "stem.client", caps: [.Net] }
+        Dep { name: "stem.script" }
+        Dep { name: "stem.agent" }
+        Dep { name: "stem.llm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

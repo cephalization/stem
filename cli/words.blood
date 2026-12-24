@@ -1,0 +1,29 @@
+namespace stem.cli
+
+// Every string `stem-cli` prints for the agent and the ledger. It is a tool for trying a
+// server and the agent without the window; the app's own strings are in `app/words*.blood`.
+
+pub const USAGE: str = "usage: stem-cli IP[:PORT] show | starter | tempo BPM | note TRACK PITCH STEP | watch | ask [--local] \"REQUEST\" | ledger | undo N | redo N"
+
+/// The ledger lines `stem-cli ask` writes, which must read as the app's do
+/// (`app/words_ledger.blood`): a script's own change line when it made one, else these.
+pub const LINE_NOTHING: str = "Changed nothing"
+pub fn line_several(count: u64) -> str { "Made $count changes" }
+
+pub const NO_AGENT_STUB: str = "stub model: canned replies from STEM_AGENT_STUB, not a real model"
+pub const NO_LINE: str = "No such line. Run ledger to list them."
+pub const NOTHING_TO_FLIP: str = "Nothing to change."
+pub const LEDGER_EMPTY: str = "Ledger empty."
+
+/// `1.2 s · Server · claude-sonnet-5-6 · 2 calls · 2100 tokens in, 40 out`
+pub fn summary(ms: u64, source: str, model: str, calls: u32, input: u64, output: u64) -> str {
+    let n = if calls == 1 { "1 call" } else { "$calls calls" }
+    "${ms / 1000}.${(ms % 1000) / 100} s · $source · $model · $n · $input tokens in, $output out"
+}
+
+/// `15  Agent for tony  Added 4 notes · Bass bar 2  Undone`
+pub fn ledger_row(number: u32, name: str, agent: bool, line: str, undone: bool) -> str {
+    let who = if agent { "Agent for $name" } else { name.clone() }
+    let mark = if undone { "  Undone" } else { "" }
+    "$number  $who  $line$mark"
+}

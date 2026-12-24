@@ -1,0 +1,107 @@
+namespace stem.agent
+
+/// One turn of the conversation with the model.
+@derive(Eq)
+pub struct Message { pub assistant: bool, pub text: str }
+
+/// What the model said, and what it cost in tokens.
+pub struct Reply {
+    pub text: str
+    pub input: u64 = 0
+    pub output: u64 = 0
+}
+
+/// How one request ended.
+pub enum Outcome {
+    /// The script ran and these are its edits. Nothing is changed yet: set the asking
+    /// replica's `next_seq`, then commit `edits` in order.
+    Changed { script: str, edits: Vec<stem.model.Body>, lines: Vec<str>, next_seq: u32 },
+    /// The script ran and changed nothing.
+    Unchanged { script: str },
+    /// The agent asked a question instead of changing anything.
+    Question { text: str },
+    /// Nothing happened. `message` is the line to show a person; `detail` is what the
+    /// script said went wrong, if it got that far, and `script` the last script tried.
+    Failed { message: str, detail: str, script: str },
+}
+
+/// An outcome and what it took to get there.
+pub struct Report {
+    pub outcome: Outcome
+    /// From the request to the edits, model calls included.
+    pub ms: u64
+    /// Tokens sent and received over every call.
+    pub input: u64
+    pub output: u64
+    /// Model calls made: 1, or 2 when the first reply had to be corrected.
+    pub calls: u32
+}
+
+/// One request on its way to an outcome. The caller makes the model calls, so this does
+/// no I/O and a test can play the model:
+///
+/// 1. `Job.new` builds the prompt. Send `system` and `messages` to the model.
+/// 2. Give the reply, or the line that says why there is none, to `take`.
+/// 3. `take` returns the report, or `.None` when the model must be asked again: `messages`
+///    has grown by the reply and the error to correct. That happens at most once.
+pub struct Job {
+    pub system: str
+    pub messages: Vec<Message>
+    priv started: u64
+    priv calls: u32 = 0
+    priv input: u64 = 0
+    priv output: u64 = 0
+}
+
+pub fn Job.new(project: stem.model.Project, ask: Ask) -> Job needs { std.sys.Clock } {
+    Job { system: system_prompt(), messages: [Message { assistant: false, text: user_message(project, ask) }], started: std.sys.Clock.now() }
+}
+
+/// Model calls answered so far.
+pub fn Job.calls(j: Job) -> u32 { j.calls }
+
+priv fn Job.report(j: Job, move outcome: Outcome) -> Report needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let ns = if now > j.started { now - j.started } else { 0 }
+    Report { outcome: move outcome, ms: ns / 1_000_000, input: j.input, output: j.output, calls: j.calls }
+}
+
+/// Asks the model once more, with what was wrong, unless it has already been asked twice.
+priv fn Job.again(mut j: Job, said: str, wrong: str) -> bool {
+    if j.calls >= 2 { return false }
+    j.messages.push(Message { assistant: true, text: said.clone() })
+    j.messages.push(Message { assistant: false, text: wrong.clone() })
+    true
+}
+
+/// Takes the model's reply, or `.Err` with the line that says why there is none, and runs
+/// the script it holds against `project` as it stands now. `ctx` is the asking replica's
+/// client id and id counter. Returns the report, or `.None` to ask the model again with
+/// `messages`: a script that fails is sent back once with its error, for a corrected one.
+pub fn Job.take(mut j: Job, project: stem.model.Project, ctx: stem.script.Context, move reply: Result<Reply, str>) -> Option<Report> needs { std.sys.Clock } {
+    j.calls += 1
+    let r = match move reply {
+        .Ok(r) => r,
+        .Err(words) => return .Some(j.report(.Failed { message: move words, detail: "", script: "" })),
+    }
+    j.input += r.input
+    j.output += r.output
+    match parse_reply(r.text) {
+        .Question { text } => .Some(j.report(.Question { text })),
+        .Unusable => {
+            if j.again(r.text, NOT_A_SCRIPT) { return .None }
+            .Some(j.report(.Failed { message: FAILED_UNREADABLE, detail: "", script: "" }))
+        }
+        .Script { code } => match stem.script.run(project, code, ctx, stem.script.Limits {}) {
+            .Ok(run) => {
+                if run.edits.is_empty() { return .Some(j.report(.Unchanged { script: code })) }
+                let stem.script.Run { edits, lines, next_seq, .. } = move run
+                .Some(j.report(.Changed { script: code, edits, lines, next_seq }))
+            }
+            .Err(e) => {
+                if j.again(r.text, script_failed(e)) { return .None }
+                .Some(j.report(.Failed { message: FAILED_SCRIPT, detail: e.message.clone(), script: code }))
+            }
+        },
+    }
+}

@@ -24,3 +24,22 @@ blood_run() {
     tail -n "${BLOOD_TAIL:-25}" "$LOGS/$name.log"
     return $status
 }
+
+# load_env: puts the keys in the git-ignored .env (see .env.example) into the environment
+# of the stem binaries a script runs. Lines that are empty or unset are skipped, so an
+# empty `ANTHROPIC_API_KEY=` never hides a key already in the environment. Nothing is
+# printed: never `set -x`, echo or log around this, and never pass a key on a command line.
+load_env() {
+    [ -f "$ROOT/.env" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in ''|'#'*) continue ;; esac
+        name=${line%%=*}
+        value=${line#*=}
+        [ "$name" != "$line" ] && [ -n "$value" ] || continue
+        case $name in *[!A-Za-z0-9_]*|[0-9]*) continue ;; esac
+        # A value may be wrapped in one pair of quotes.
+        case $value in \"*\") value=${value#\"}; value=${value%\"} ;; \'*\') value=${value#\'}; value=${value%\'} ;; esac
+        export "$name=$value"
+    done < "$ROOT/.env"
+    unset line name value
+}

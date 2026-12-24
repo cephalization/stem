@@ -1,0 +1,12 @@
+/// `stem.agent`: what happens between a request typed in plain language and the edits it
+/// becomes. It builds the prompt, reads the model's reply, runs the script and decides
+/// whether to ask the model once more. No I/O: the caller makes the model calls.
+Package {
+    name: "stem.agent"
+    caps: []
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "stem.script" }
+    ]
+    test_caps: [.Clock]
+}

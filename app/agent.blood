@@ -1,0 +1,431 @@
+namespace stem
+
+// The shared agent, from the ask box to the ledger line, with nothing drawn here.
+//
+// A request (`Msg.AgentAsk`) becomes a `stem.agent.Job`: the prompt and the conversation
+// with the model. The model call is made off this thread, by one of two routes that
+// `stem.llm.availability` chooses between:
+//
+// - the connected server's model: `update` sends the request over the session and the
+//   answer comes back as a session event;
+// - this machine's provider: `update` leaves a `Chore.Call`; `agent_out` (which may read
+//   the environment and the Keychain) hands it to the worker thread through `AgentDesk`,
+//   and `agent_in` brings the reply back on a tick as `Msg.AgentAnswer`.
+//
+// Either way the reply reaches `agent_answer`, which gives it to the job. The job runs the
+// script against the song as it is at that moment, and the edits and their ledger line
+// are made in the same `update`, so nothing can come between the script and its edits.
+// `update` itself touches no file, key or socket of the model's: like autosave and MIDI,
+// that is left to whoever owns them (`app/main.blood`).
+
+/// What this machine's environment says about the model, read once at launch. It is never
+/// saved: the settings file keeps what the person chose.
+pub struct AgentEnv {
+    /// `STEM_MODEL` and `OPENAI_BASE_URL`.
+    pub model: Option<str> = .None
+    pub url: Option<str> = .None
+    /// `STEM_AGENT_STUB` is set: this machine's own calls get canned replies (development).
+    pub stub: bool = false
+}
+
+/// A request the agent is working on.
+pub struct AgentRunning {
+    /// What was asked, as typed, and by whom.
+    pub request: str
+    pub asker: str
+    /// Where the model call is being made, and the model.
+    pub source: stem.llm.Source
+    pub model: str
+    /// `State.frames` when it was asked.
+    pub started: u64
+    priv id: u32
+    priv job: stem.agent.Job
+}
+
+/// Something for whoever owns the disk, the Keychain and the worker thread to do.
+pub enum Chore {
+    /// Call this machine's model with the conversation so far.
+    Call { id: u32, system: str, messages: Vec<stem.agent.Message> },
+    SaveSettings,
+    SetKey { provider: stem.llm.Provider, secret: str },
+    RemoveKey { provider: stem.llm.Provider },
+}
+
+/// The agent as the app holds it: how it is configured, and what it is doing.
+pub struct Agent {
+    /// The settings as chosen and as saved. Calls use `agent_call_settings`.
+    pub settings: stem.llm.Settings = stem.llm.Settings {}
+    /// They differ from the file: `Msg.SaveSettings` writes them.
+    pub unsaved: bool = false
+    pub env: AgentEnv = AgentEnv {}
+    /// Where each provider's key is, in the order of `PROVIDERS`. Never the key itself.
+    pub key_sources: [stem.llm.KeySource; 4] = [.Nowhere, .Nowhere, .Nowhere, .Nowhere]
+    /// The request in flight, if there is one.
+    pub run: Option<AgentRunning> = .None
+    /// What the agent asked instead of doing the last request; empty if it did not. It is
+    /// also the newest ledger line.
+    pub question: str = ""
+    /// Why the last request did nothing; empty if it did something. `error_detail` is what
+    /// the script said went wrong, when it got that far, and `error_script` the script.
+    pub error: str = ""
+    pub error_detail: str = ""
+    pub error_script: str = ""
+    /// Why the settings or a key could not be saved or read; empty when all is well.
+    pub settings_error: str = ""
+    /// The ledger line of the last request that ended in one.
+    pub last_line: Option<stem.model.Id> = .None
+    /// Tokens the last request sent and received, and the model calls it took.
+    pub last_input: u64 = 0
+    pub last_output: u64 = 0
+    pub last_calls: u32 = 0
+    priv chores: Vec<Chore> = []
+    priv next_id: u32 = 1
+}
+
+/// Every provider, in the order a settings page lists them.
+pub const PROVIDERS: [stem.llm.Provider; 4] = [.Claude, .OpenAi, .OpenAiSubscription, .OpenAiCompatible]
+
+/// Frames a request may wait on the server's model before it is given up: two and a half
+/// minutes, longer than the server waits on its provider.
+priv const SERVER_WAIT_FRAMES: u64 = 150 * 30
+
+priv fn provider_slot(p: stem.llm.Provider) -> u64 {
+    match p {
+        .Claude => 0,
+        .OpenAi => 1,
+        .OpenAiSubscription => 2,
+        .OpenAiCompatible => 3,
+    }
+}
+
+/// Where a provider's key is: the environment, the Keychain, or nowhere.
+pub fn agent_key_source(s: State, p: stem.llm.Provider) -> stem.llm.KeySource { s.agent.key_sources[provider_slot(p)] }
+
+priv fn agent_keys(s: State) -> stem.llm.Present {
+    let has = [!(k is .Nowhere) for k in s.agent.key_sources]
+    stem.llm.Present { claude: has[0] || s.agent.env.stub, openai: has[1], openai_subscription: has[2], openai_compatible: has[3] }
+}
+
+/// The settings a call from this machine is made with: the chosen ones with the
+/// environment's overrides, or the stub's when one is set.
+pub fn agent_call_settings(s: State) -> stem.llm.Settings {
+    if s.agent.env.stub { return s.agent.settings.clone().for_stub() }
+    s.agent.settings.clone().with_overrides(s.agent.env.model, s.agent.env.url)
+}
+
+priv fn agent_offer(s: State) -> Option<stem.llm.ServerModel> {
+    if !s.session.is_online() { return .None }
+    match s.session.offer {
+        .Some(model) => .Some(stem.llm.ServerModel { model: model.clone() }),
+        .None => .None,
+    }
+}
+
+/// Whether there is an agent to ask, and through what: the connected server's model when
+/// it offers one and the person defers to it, else this machine's provider if it has a key.
+pub fn agent_availability(s: State) -> stem.llm.Availability {
+    stem.llm.availability(agent_call_settings(s), agent_keys(s), agent_offer(s))
+}
+
+/// Whether to show the ask box at all.
+pub fn agent_ready(s: State) -> bool { agent_availability(s).is_ready() }
+
+/// What to say where the ask box would be when there is no agent: `No API key. Add one in
+/// Settings.` Empty when there is one.
+pub fn agent_off_words(s: State) -> str {
+    match agent_availability(s) {
+        .Ready { .. } => "",
+        .Off { why } => why.words(),
+    }
+}
+
+/// The models a settings page lists: the server's first, when it offers one, then each
+/// provider's. `ModelChoice.label()` is the line; `chosen` marks the one in use.
+pub fn agent_choices(s: State) -> Vec<stem.llm.ModelChoice> {
+    stem.llm.model_choices(agent_call_settings(s), agent_keys(s), agent_offer(s))
+}
+
+/// Whether a request is in flight.
+pub fn agent_busy(s: State) -> bool { s.agent.run is .Some(_) }
+
+/// How long the request in flight has been going, in milliseconds; 0 when there is none.
+pub fn agent_elapsed_ms(s: State) -> u64 {
+    match s.agent.run {
+        .Some(r) => (s.frames - std.num.min(r.started, s.frames)) * 33,
+        .None => 0,
+    }
+}
+
+priv fn agent_fail(mut s: State, words: str, detail: str, script: str) {
+    s.agent.run = .None
+    s.agent.error = words.clone()
+    s.agent.error_detail = detail.clone()
+    s.agent.error_script = script.clone()
+}
+
+/// Sends the job's conversation to the model by the run's route.
+priv fn agent_send(mut s: State, move run: AgentRunning) {
+    let id = s.agent.next_id
+    s.agent.next_id += 1
+    let run = AgentRunning { id, ..run }
+    match run.source {
+        .Server => {
+            let turns = [stem.wire.ModelTurn { assistant: m.assistant, text: m.text.clone() } for m in run.job.messages]
+            let ask = stem.wire.ModelAsk { system: run.job.system.clone(), turns: move turns, max_tokens: s.agent.settings.max_tokens }
+            if !s.session.ask_model(id, move ask) {
+                agent_fail(mut s, W_AGENT_LOST, "", "")
+                return
+            }
+        }
+        .Local { .. } => s.agent.chores.push(.Call { id, system: run.job.system.clone(), messages: run.job.messages.clone() }),
+    }
+    s.agent.run = .Some(move run)
+}
+
+/// Where the person is looking, as a script counts: the track the keys play, and the bar
+/// of the clip that is open.
+priv fn agent_looking(s: State) -> (Option<u64>, Option<u64>) {
+    let p = s.session.replica.project
+    let place: Option<(stem.model.Id, u64)> = match s.selected {
+        .Some(clip) => clip_place(p, clip),
+        .None => .None,
+    }
+    let track: Option<stem.model.Id> = match place {
+        .Some((t, _)) => .Some(t),
+        .None => s.armed,
+    }
+    let number: Option<u64> = match track {
+        .Some(t) => stem.script.track_number(p, t),
+        .None => .None,
+    }
+    let bar: Option<u64> = match place {
+        .Some((_, b)) => .Some(b + 1),
+        .None => .None,
+    }
+    (number, bar)
+}
+
+/// A request typed into the ask box. One at a time: while one is in flight another is not
+/// taken. With no agent, the reason is left in `agent.error`.
+priv fn agent_ask(mut s: State, text: str) needs { std.sys.Clock } {
+    let request = text.trim()
+    if request.is_empty() || s.agent.run is .Some(_) { return }
+    s.agent.question = ""
+    s.agent.error = ""
+    s.agent.error_detail = ""
+    s.agent.error_script = ""
+    let route = match agent_availability(s) {
+        .Ready { route } => route,
+        .Off { why } => {
+            s.agent.error = why.words()
+            return
+        }
+    }
+    let (track, bar) = agent_looking(s)
+    let asker = s.session.name.clone()
+    let job = stem.agent.Job.new(s.session.replica.project, stem.agent.Ask { text: request.clone(), asker: asker.clone(), track, bar })
+    agent_send(mut s, AgentRunning { request, asker, source: route.source, model: route.model.clone(), started: s.frames, id: 0, job: move job })
+}
+
+/// Drops the request in flight. Its reply, when it comes, is ignored. A call already with
+/// the server's model still runs there to its end.
+priv fn agent_cancel(mut s: State) { s.agent.run = .None }
+
+/// The model answered request `id`, or `.Err` with the line that says why it did not. The
+/// script in the reply runs against the song as it is now, and its edits and their ledger
+/// line are made here; a script that fails goes back to the model once.
+priv fn agent_answer(mut s: State, id: u32, move reply: Result<stem.agent.Reply, str>, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Clock } {
+    let waiting = match s.agent.run {
+        .Some(r) => r.id == id,
+        .None => false,
+    }
+    if !waiting { return }
+    let .Some(run) = std.mem.take(mut s.agent.run) else { return }
+    let r = move run
+    let ctx = stem.script.Context { client: s.session.replica.client, next_seq: s.session.replica.next_seq }
+    let done = r.job.take(s.session.replica.project, ctx, move reply)
+    let .Some(report) = move done else {
+        agent_send(mut s, move r)
+        return
+    }
+    let stem.agent.Report { outcome, ms, input, output, calls } = move report
+    s.agent.last_input = input
+    s.agent.last_output = output
+    s.agent.last_calls = calls
+    let took = std.num.min(ms, 0xffff_ffffu64).to_u32()
+    let line: Option<stem.model.Id> = match move outcome {
+        .Changed { script, edits, next_seq, .. } => {
+            s.session.replica.next_seq = std.num.max(next_seq, s.session.replica.next_seq)
+            .Some(record_agent_run(mut s, move edits, AgentRun { request: r.request.clone(), script, ms: took, asker: r.asker.clone() }, player))
+        }
+        .Unchanged { script } => .Some(record_agent_run(mut s, [], AgentRun { request: r.request.clone(), script, ms: took, asker: r.asker.clone() }, player)),
+        .Question { text } => {
+            s.agent.question = text.clone()
+            .Some(record_agent_run(mut s, [], AgentRun { request: r.request.clone(), ms: took, line: stem.agent.asked_line(text), asker: r.asker.clone() }, player))
+        }
+        .Failed { message, detail, script } => {
+            agent_fail(mut s, message, detail, script)
+            .None
+        }
+    }
+    if line is .Some(id) {
+        s.agent.last_line = .Some(id)
+        s.ledger_sel = .Some(id)
+    }
+}
+
+/// On a tick: gives up on a server that has not answered.
+priv fn agent_tick(mut s: State) {
+    let late = match s.agent.run {
+        .Some(r) => r.source is .Server && s.frames > r.started + SERVER_WAIT_FRAMES,
+        .None => false,
+    }
+    if late { agent_fail(mut s, stem.llm.Error.TimedOut.words(), "", "") }
+}
+
+/// The connection went while the server's model was being asked.
+priv fn agent_lost(mut s: State) {
+    let hit = match s.agent.run {
+        .Some(r) => r.source is .Server,
+        .None => false,
+    }
+    if hit { agent_fail(mut s, W_AGENT_LOST, "", "") }
+}
+
+/// The id of the request in flight, for whoever answers it.
+pub fn agent_waiting_on(s: State) -> Option<u32> {
+    match s.agent.run {
+        .Some(r) => .Some(r.id),
+        .None => .None,
+    }
+}
+
+priv fn set_model(mut s: State, p: stem.llm.Provider, model: str) {
+    let m = model.trim()
+    match p {
+        .Claude => { s.agent.settings.claude.model = m }
+        .OpenAi => { s.agent.settings.openai.model = m }
+        .OpenAiSubscription => { s.agent.settings.openai_subscription.model = m }
+        .OpenAiCompatible => { s.agent.settings.openai_compatible.model = m }
+    }
+    s.agent.unsaved = true
+}
+
+// ---------------------------------------------------------------------------
+// Off the UI's own state: the worker's desk, the disk and the Keychain
+// ---------------------------------------------------------------------------
+
+/// A model call for the worker thread, with everything it needs: a forked task cannot
+/// read the environment or the settings.
+pub struct AgentCall {
+    pub id: u32
+    pub system: str
+    pub messages: Vec<stem.llm.Message>
+    pub settings: stem.llm.Settings
+    pub key: stem.llm.Key
+    /// A canned reply to give instead of calling (the development stub).
+    pub canned: Option<Result<stem.llm.Reply, stem.llm.Error>> = .None
+}
+
+/// What came of an `AgentCall`: the reply, or the words that say why there is none.
+pub struct AgentDone { pub id: u32, pub ok: bool, pub text: str, pub input: u64, pub output: u64 }
+
+pub fn AgentDone.from(id: u32, move got: Result<stem.llm.Reply, stem.llm.Error>) -> AgentDone {
+    match move got {
+        .Ok(r) => AgentDone { id, ok: true, text: r.text.clone(), input: r.usage.input + r.usage.cache_read + r.usage.cache_write, output: r.usage.output },
+        .Err(e) => AgentDone { id, ok: false, text: e.words(), input: 0, output: 0 },
+    }
+}
+
+/// Where the UI thread and the model worker meet, as `MidiDesk` is for MIDI: the UI
+/// thread leaves calls and collects answers; the worker does the reverse.
+pub struct AgentDesk {
+    pub calls: Vec<AgentCall> = []
+    pub done: Vec<AgentDone> = []
+    pub stub: Option<stem.llm.Stub> = .None
+}
+
+pub fn AgentDesk.new(move stub: Option<stem.llm.Stub>) -> AgentDesk { AgentDesk { stub: move stub } }
+
+/// The worker's side: the next call to make, if there is one.
+pub fn AgentDesk.next(mut d: AgentDesk) -> Option<AgentCall> { d.calls.try_remove(0) }
+
+/// Reads how the agent is set up on this machine: the settings file in `dir`, the
+/// environment's overrides, and which providers have a key. Call it once at launch.
+pub fn agent_open(mut s: State, dir: str) needs { std.sys.Fs, std.sys.Env, stem.llm.KeyStore } {
+    s.agent.settings = try { stem.llm.load(dir)? } catch {
+        e => {
+            s.agent.settings_error = e.words()
+            stem.llm.Settings.new()
+        }
+    }
+    s.agent.env = AgentEnv {
+        model: std.sys.Env.var_non_empty(stem.llm.MODEL_ENV),
+        url: std.sys.Env.var_non_empty(stem.llm.OPENAI_URL_ENV),
+        stub: std.sys.Env.var_non_empty(stem.llm.STUB_ENV) is .Some(_),
+    }
+    agent_find_keys(mut s)
+}
+
+priv fn agent_find_keys(mut s: State) needs { std.sys.Env, stem.llm.KeyStore } {
+    for p in PROVIDERS { s.agent.key_sources[provider_slot(p)] = stem.llm.find_key_for(p).source }
+}
+
+/// After `update`: does what it left to be done with the disk, the Keychain and the
+/// worker. A key goes to the Keychain and nowhere else; the settings file never holds one.
+pub fn agent_out(mut s: State, desk: std.sync.Mutex<AgentDesk>, dir: str) needs { std.sys.Fs, std.sys.Env, stem.llm.KeyStore } {
+    if s.agent.chores.is_empty() { return }
+    for chore in std.mem.take(mut s.agent.chores) {
+        match chore {
+            Chore.Call { id, system, messages } => {
+                let settings = agent_call_settings(s)
+                let key = if s.agent.env.stub { stem.llm.Key.none() } else { stem.llm.find_key(settings) }
+                let turns = [if m.assistant { stem.llm.Message.assistant(m.text) } else { stem.llm.Message.user(m.text) } for m in messages]
+                let call = AgentCall { id, system: system.clone(), messages: move turns, settings: move settings, key: move key }
+                desk.with { mut d =>
+                    let canned: Option<Result<stem.llm.Reply, stem.llm.Error>> = if std.mem.take(mut d.stub) is .Some(stub) {
+                        let st = move stub
+                        let said = try st.say()
+                        d.stub = .Some(move st)
+                        .Some(move said)
+                    } else { .None }
+                    d.calls.push(AgentCall { canned: move canned, ..call.clone() })
+                }
+            }
+            Chore.SaveSettings => {
+                let saved = try stem.llm.save(dir, s.agent.settings)
+                match saved {
+                    .Ok(_) => {
+                        s.agent.unsaved = false
+                        s.agent.settings_error = ""
+                    }
+                    .Err(e) => s.agent.settings_error = e.words(),
+                }
+            }
+            Chore.SetKey { provider, secret } => {
+                let kept = try stem.llm.save_key(provider, secret)
+                s.agent.settings_error = match kept {
+                    .Ok(_) => "",
+                    .Err(e) => e.words(),
+                }
+                agent_find_keys(mut s)
+            }
+            Chore.RemoveKey { provider } => {
+                let gone = try stem.llm.forget_key(provider)
+                s.agent.settings_error = match gone {
+                    .Ok(_) => "",
+                    .Err(e) => e.words(),
+                }
+                agent_find_keys(mut s)
+            }
+        }
+    }
+}
+
+/// On a tick, before `update`: hands it the replies the worker has left.
+pub fn agent_in(mut s: State, mut cmds: ui.Cmds<Msg>, desk: std.sync.Mutex<AgentDesk>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net, std.sys.Clock } {
+    let done = desk.with { mut d => std.mem.take(mut d.done) }
+    for d in move done {
+        update(mut s, Msg.AgentAnswer { id: d.id, ok: d.ok, text: d.text.clone(), input: d.input, output: d.output }, mut cmds, player, tick, clock)
+    }
+}

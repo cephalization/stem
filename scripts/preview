@@ -20,6 +20,9 @@ esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 "$ROOT/scripts/check" > "$run/check.txt" 2>&1 && checked=pass || checked=FAIL
 tests=$(tail -n 1 "$run/check.txt")
 "$ROOT/scripts/build" > "$run/build.txt" 2>&1 && built=pass || built=FAIL
+# After the tests and the build, which must not depend on anyone's keys: the app that is
+# screenshotted gets the keys in .env, so the agent shows as it would for this person.
+load_env
 
 audio=""
 render() { # render NAME LABEL [PROJECT]

@@ -3,7 +3,7 @@ namespace stem.wire
 test "frames round-trip and wait for missing bytes" {
     let op = stem.model.Op { stamp: stem.model.Stamp { time: 3, client: 2 }, body: .Tempo { milli_bpm: 98_000 } }
     let out = std.bytes.Bytes.new()
-    put(mut out, Up.Hello { name: "tony" })
+    put(mut out, Up.Hello { name: "tony", version: VERSION })
     put(mut out, Up.Ops { ops: [op.clone()] })
 
     let inbox = std.bytes.Bytes.new()
@@ -15,7 +15,7 @@ test "frames round-trip and wait for missing bytes" {
         if take<Up>(mut inbox)? is .Some(m) { got.push(move m) }
     }
     assert got.len() == 2
-    assert got[0] == Up.Hello { name: "tony" }
+    assert got[0] == Up.Hello { name: "tony", version: VERSION }
     assert got[1] == Up.Ops { ops: [op] }
     assert inbox.len() == 0
 }
@@ -66,4 +66,34 @@ test "a ledger line crosses the wire whole, with its changes" {
     assert take<Up>(mut out)? == .Some(Up.Ops { ops: [op.clone()] })
     assert take<Down>(mut out)? == .Some(Down.Welcome { client: 3, ops: [op], peers: [] })
     assert out.len() == 0
+}
+
+test "a model request and its answers cross the wire" {
+    let ask = ModelAsk { system: "You write scripts.", turns: [ModelTurn { assistant: false, text: "make it louder" }, ModelTurn { assistant: true, text: "ASK: Which track?" }], max_tokens: 4096 }
+    let out = std.bytes.Bytes.new()
+    put(mut out, Up.Model { id: 7, ask: ask.clone() })
+    put(mut out, Down.Offer { model: .Some("claude-sonnet-5-6") })
+    put(mut out, Down.Offer { model: .None })
+    put(mut out, Down.Said { id: 7, said: ModelSaid { text: "song.setTempo(98)", model: "claude-sonnet-5-6", input: 1200, output: 14 } })
+    put(mut out, Down.Refused { id: 8, why: .Busy })
+    put(mut out, Down.Refused { id: 9, why: .Failed { words: "No reply in time. Try again." } })
+    assert take<Up>(mut out)? == .Some(Up.Model { id: 7, ask })
+    assert take<Down>(mut out)? == .Some(Down.Offer { model: .Some("claude-sonnet-5-6") })
+    assert take<Down>(mut out)? == .Some(Down.Offer { model: .None })
+    assert take<Down>(mut out)? == .Some(Down.Said { id: 7, said: ModelSaid { text: "song.setTempo(98)", model: "claude-sonnet-5-6", input: 1200, output: 14 } })
+    assert take<Down>(mut out)? == .Some(Down.Refused { id: 8, why: .Busy })
+    assert take<Down>(mut out)? == .Some(Down.Refused { id: 9, why: .Failed { words: "No reply in time. Try again." } })
+    assert out.len() == 0
+}
+
+test "a model request has to fit" {
+    let turn = ModelTurn { assistant: false, text: "louder" }
+    assert ModelAsk { system: "", turns: [turn.clone()], max_tokens: 1 }.fits()
+    assert !ModelAsk { system: "", turns: [], max_tokens: 1 }.fits()
+    let many: Vec<ModelTurn> = []
+    for _ in 0..MODEL_TURNS_MOST + 1 { many.push(turn.clone()) }
+    assert !ModelAsk { system: "", turns: move many, max_tokens: 1 }.fits()
+    let long = std.bytes.Bytes.new()
+    for _ in 0..MODEL_SYSTEM_MOST + 1 { long.push_byte(97) }
+    assert !ModelAsk { system: long.to_str()?, turns: [turn.clone()], max_tokens: 1 }.fits()
 }

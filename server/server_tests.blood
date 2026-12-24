@@ -1,0 +1,77 @@
+namespace stem.server
+
+// The path a client's model request takes through the server, without sockets: the hub
+// accepts it, the loop moves it to the bench, a worker answers it, and the hub sends the
+// answer to the one who asked. The model is a stub, or Blood's `http` stub.
+
+priv fn joined(mut hub: stem.hub.Hub, conn: u64, mut out: Vec<stem.hub.Out>) {
+    let _ = hub.on_message(conn, .Hello { name: "t", version: stem.wire.VERSION }, mut out)
+}
+
+priv fn request(text: str) -> stem.wire.ModelAsk {
+    stem.wire.ModelAsk { system: "sys", turns: [stem.wire.ModelTurn { assistant: false, text: text.clone() }], max_tokens: 512 }
+}
+
+priv fn no_http() -> http.ClientStubConfig { http.ClientStubConfig.empty() }
+
+test "a server with a stub offers it by name and answers from it, to the asker only" {
+    provide { http.Client.Stub(no_http()), std.sys.Clock.Test } {
+        let bench = Bench { settings: stem.llm.Settings.new().for_stub(), key: stem.llm.Key.none(), stub: .Some(stem.llm.Stub.parse("```js\nsong.setTempo(98)\n```\n---\nASK: Which track?")) }
+        assert bench_offer(bench) == .Some("stub")
+        let s = Server { hub: stem.hub.Hub.new(), conns: Map.new(), path: "" }
+        let out: Vec<stem.hub.Out> = []
+        s.hub.offer_model(bench_offer(bench), mut out)
+        joined(mut s.hub, 1, mut out)
+        joined(mut s.hub, 2, mut out)
+        out.clear()
+        let shared = std.sync.Mutex.new(move bench)
+
+        assert s.hub.on_message(2, .Model { id: 4, ask: request("slower") }, mut out)
+        trade_calls(mut s, shared, mut out)
+        assert s.calls_out == 1 && out.len() == 0
+        // What a worker does, here on this thread.
+        let work = shared.with { mut b => bench_next(mut b) }
+        let .Some(w) = move work else { assert false; return }
+        let done = answer(move w)
+        shared.with { mut b => b.done.push(done.clone()) }
+        trade_calls(mut s, shared, mut out)
+        assert s.calls_out == 0 && out.len() == 1 && out[0].conn == 2
+        assert out[0].msg == stem.wire.Down.Said { id: 4, said: stem.wire.ModelSaid { text: "```js\nsong.setTempo(98)\n```", model: "stub", input: 0, output: 0 } }
+        // No request left this machine.
+        assert http.ClientStubCtrl.request_count() == 0
+        let _ = std.sync.Mutex.into_inner(move shared)
+    }
+}
+
+test "a server with a key calls the model itself, and the key goes nowhere but the request" {
+    let reply = "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5-6\",\"content\":[{\"type\":\"text\",\"text\":\"ASK: Louder, or busier?\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":900,\"output_tokens\":9}}"
+    let route = http.StubRoute.text(http.Method.Post, http.StubMatch.Any, 200, reply)
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_route(move route)), std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, stem.llm.KeyStore.None } {
+        assert bench_offer(open_bench()) is .None
+        std.sys.Env.Test.set("ANTHROPIC_API_KEY", "sk-test-server-only")
+        let bench = open_bench()
+        assert bench_offer(bench) == .Some("claude-sonnet-5-6")
+        bench.jobs.push(stem.hub.Call { client: 3, id: 8, ask: request("make it slap") })
+        let .Some(w) = bench_next(mut bench) else { assert false; return }
+        let done = answer(move w)
+        assert done.client == 3 && done.id == 8
+        assert done.result == .Ok(stem.wire.ModelSaid { text: "ASK: Louder, or busier?", model: "claude-sonnet-5-6", input: 900, output: 9 })
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].headers.get("x-api-key") == .Some("sk-test-server-only")
+        // The client's limit on the reply is the one sent.
+        let http.ClientBody.Json { data } = sent[0].body else { assert false; return }
+        assert data.contains("\"max_tokens\":512")
+    }
+}
+
+test "a failed call goes back as words to show, with nothing of the provider's in them" {
+    let body = "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key sk-test-server-only\"}}"
+    let route = http.StubRoute.text(http.Method.Post, http.StubMatch.Any, 401, body)
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_route(move route)), std.sys.Clock.Test, std.sys.Env.Test, std.sys.MemFs, stem.llm.KeyStore.None } {
+        std.sys.Env.Test.set("ANTHROPIC_API_KEY", "sk-test-server-only")
+        let bench = open_bench()
+        bench.jobs.push(stem.hub.Call { client: 3, id: 8, ask: request("x") })
+        let .Some(w) = bench_next(mut bench) else { assert false; return }
+        assert answer(move w).result == .Err(.Failed { words: "API key rejected. Check it in Settings." })
+    }
+}

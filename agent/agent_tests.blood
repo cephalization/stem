@@ -1,0 +1,218 @@
+namespace stem.agent
+
+priv const ASKER: stem.script.Context = stem.script.Context { client: 9, next_seq: 1 }
+
+priv fn request(text: str) -> Ask { Ask { text: text.clone(), asker: "tony", track: .Some(2), bar: .Some(2) } }
+
+priv fn says(text: str) -> Result<Reply, str> { .Ok(Reply { text: text.clone(), input: 1000, output: 20 }) }
+
+/// Plays the model: gives the job each canned reply in turn until it reports. Returns
+/// the report and how many turns the conversation had grown to.
+priv fn play(project: stem.model.Project, ask: Ask, move replies: Vec<Result<Reply, str>>) -> (Report, u64) needs { std.sys.Clock } {
+    let job = Job.new(project, ask)
+    for r in move replies {
+        if job.take(project, ASKER, r) is .Some(report) { return (move report, job.messages.len()) }
+    }
+    (Report { outcome: .Failed { message: "the test ran out of replies", detail: "", script: "" }, ms: 0, input: 0, output: 0, calls: job.calls() }, job.messages.len())
+}
+
+priv fn applied(project: stem.model.Project, edits: Vec<stem.model.Body>) -> stem.model.Project {
+    let r = stem.model.Replica.new(9)
+    for op in project.snapshot() { let _ = r.receive(op) }
+    for e in edits { let _ = r.commit(e.clone()) }
+    std.mem.replace(mut r.project, stem.model.Project.new())
+}
+
+test "a reply is a script, a question, or nothing usable" {
+    assert parse_reply("```js\nsong.setTempo(98);\n```") == .Script { code: "song.setTempo(98);" }
+    assert parse_reply("Here you go:\n\n```javascript\nsong.setTempo(98)\n```\nDone.") == .Script { code: "song.setTempo(98)" }
+    assert parse_reply("```\nsong.setTempo(98)\n```\n```js\nsong.setSwing(1)\n```") == .Script { code: "song.setTempo(98)" }
+    // No fence at all: the whole reply is the script. An unclosed fence runs to the end.
+    assert parse_reply("  song.setTempo(98)\n") == .Script { code: "song.setTempo(98)" }
+    assert parse_reply("```js\nsong.setTempo(98)") == .Script { code: "song.setTempo(98)" }
+    assert parse_reply("ASK: Louder, or busier?") == .Question { text: "Louder, or busier?" }
+    assert parse_reply("\n ask:   Which track?  \nI could not tell.") == .Question { text: "Which track?" }
+    assert parse_reply("") == .Unusable
+    assert parse_reply("  \n") == .Unusable
+    assert parse_reply("ASK:") == .Unusable
+    assert parse_reply("```js\n```") == .Unusable
+    assert parse_reply("```js") == .Unusable
+    // A script that merely mentions the word is still a script.
+    assert parse_reply("```js\n// ASK: nothing\nsong.setSwing(10)\n```") == .Script { code: "// ASK: nothing\nsong.setSwing(10)" }
+    let long = "ASK: ${"why ".repeat(60)}"
+    let .Question { text } = parse_reply(long) else { assert false; return }
+    assert text.len() <= 124 && text.ends_with("…")
+}
+
+test "the system prompt is the rules, how a song is written, and the reference, and never varies" {
+    let s = system_prompt()
+    assert s.starts_with("You are the agent in stem")
+    assert s.contains("single ```js block and nothing else")
+    assert s.contains("starts with `ASK:`")
+    assert s.contains("`A2@5`")
+    assert s.contains(stem.script.REFERENCE.trim())
+    assert s == system_prompt()
+    // Nothing about one song or one person is in it: that is what lets it be cached.
+    assert !s.contains("tony") && !s.contains("Looking at:")
+}
+
+test "the request message describes the song, where the person is, and what they asked" {
+    let got = user_message(stem.script.demo(), request("  make the bass busier in this bar\n"))
+    let want = """
+## The song
+
+Tempo 120 BPM, swing 0.
+1 "Drums": drums. Volume 80, pan 0, reverb 12, delay 0. Clips in bars 1, 2.
+  bar 1: Kick 1 5 9 13; Snare 5 13; Hat 1 3 5 7 9 11 13 15
+  bar 2: Kick 1 5 9 13; Snare 5 13; Hat 1 3 5 7 9 11 13 15
+2 "Bass": synth, sound Bass. Volume 80, pan 0, reverb 12, delay 0. Clips in bars 1, 2.
+  bar 1: A1@1+2 A1@4 C2@7+2 E2@11+2 G2@15
+  bar 2: empty
+3 "Pad": synth, sound Pad. Volume 80, pan 0, reverb 12, delay 0. No clips.
+
+Looking at: track 2 "Bass", bar 2.
+
+## Request from tony
+
+make the bass busier in this bar
+"""
+    assert got == "${want}\n"
+}
+
+test "the description keeps velocities, mutes and odd values, and an empty song is said to be empty" {
+    let r = stem.model.Replica.new(1)
+    assert stem.script.describe(r.project) == "Tempo 120 BPM, swing 0.\nNo tracks.\n"
+    for op in stem.script.demo().snapshot() { let _ = r.receive(op) }
+    let run = provide { std.sys.Clock.Fixed } {
+        stem.script.run(r.project, "song.setTempo(97.5); song.setSwing(30); song.setMute('Pad', true); song.setPan('Pad', -25); song.hits('Drums', 2, 'Hat', [2], 60); song.setNotes('Pad', 3, [{ note: 'C3', step: 1, length: 8, velocity: 90 }])", ASKER, stem.script.Limits {})
+    }
+    let .Ok(done) = move run else { assert false; return }
+    let text = stem.script.describe(applied(r.project, done.edits))
+    assert text.contains("Tempo 97.5 BPM, swing 30.")
+    assert text.contains("  bar 2: Kick 1 5 9 13; Snare 5 13; Hat 1 2v60 3 5 7 9 11 13 15\n")
+    assert text.contains("3 \"Pad\": synth, sound Pad. Volume 80, pan -25, reverb 12, delay 0, muted. Clips in bars 3.\n  bar 3: C3@1+8v90\n")
+    // Nobody is looking anywhere, and nobody is named.
+    let bare = user_message(r.project, Ask { text: "louder" })
+    assert bare.contains("Looking at: nothing selected.\n\n## Request\n\nlouder\n")
+    // A track number that is not there is not passed on.
+    assert user_message(r.project, Ask { text: "x", track: .Some(9) }).contains("Looking at: nothing selected.")
+    assert user_message(r.project, Ask { text: "x", track: .Some(1) }).contains("Looking at: track 1 \"Drums\".")
+}
+
+test "a good script comes back as edits, change lines and the time it took" {
+    provide { std.sys.Clock.Test } {
+        let song = stem.script.demo()
+        let job = Job.new(song, request("put a bass note on every beat of bar 2"))
+        assert job.messages.len() == 1 && !job.messages[0].assistant && job.system == system_prompt()
+        std.sys.Clock.Test.advance(std.time.millis(900))
+        let got = job.take(song, ASKER, says("```js\nsong.setNotes(\"Bass\", 2, [1, 5, 9, 13].map(step => ({ note: \"A1\", step })));\n```"))
+        let .Some(report) = move got else { assert false; return }
+        assert report.calls == 1 && report.input == 1000 && report.output == 20 && report.ms >= 900 && report.ms < 2000
+        let .Changed { script, edits, lines, next_seq } = report.outcome else { assert false; return }
+        assert script == "song.setNotes(\"Bass\", 2, [1, 5, 9, 13].map(step => ({ note: \"A1\", step })));"
+        assert edits.len() == 4 && next_seq == 5 && lines.len() == 1
+        assert stem.script.describe(applied(song, edits)).contains("  bar 2: A1@1 A1@5 A1@9 A1@13\n")
+        // The song it was given is untouched.
+        assert stem.script.describe(song).contains("  bar 2: empty\n")
+    }
+}
+
+test "a question comes back as a question and changes nothing" {
+    provide { std.sys.Clock.Fixed } {
+        let (report, turns) = play(stem.script.demo(), request("make it slap"), [says("ASK: Louder, or busier?")])
+        assert report.outcome is .Question { text } && text == "Louder, or busier?"
+        assert report.calls == 1 && turns == 1
+        assert asked_line("Louder, or busier?") == "Asked · Louder, or busier?"
+    }
+}
+
+test "a script that fails is sent back once with its error and the corrected one runs" {
+    provide { std.sys.Clock.Fixed } {
+        let song = stem.script.demo()
+        let job = Job.new(song, request("mute the base"))
+        assert job.take(song, ASKER, says("```js\nsong.setMute(\"Base\", true)\n```")) is .None
+        // The model is shown its own reply and what went wrong, in the script's own words.
+        assert job.messages.len() == 3 && job.messages[1].assistant && !job.messages[2].assistant
+        assert job.messages[1].text == "```js\nsong.setMute(\"Base\", true)\n```"
+        assert job.messages[2].text.contains("That script failed on line 1 and changed nothing")
+        assert job.messages[2].text.contains("No track \"Base\". Tracks: 1 \"Drums\", 2 \"Bass\", 3 \"Pad\".")
+        let got = job.take(song, ASKER, says("```js\nsong.setMute(\"Bass\", true)\n```"))
+        let .Some(report) = move got else { assert false; return }
+        assert report.calls == 2 && report.input == 2000 && report.output == 40
+        let .Changed { script, edits, lines, .. } = report.outcome else { assert false; return }
+        assert script == "song.setMute(\"Bass\", true)" && edits.len() == 1 && lines == ["Muted · Bass"]
+    }
+}
+
+test "a script that fails again after the retry is a failure that changes nothing" {
+    provide { std.sys.Clock.Fixed } {
+        let (report, turns) = play(stem.script.demo(), request("mute the base"), [
+            says("```js\nsong.setMute(\"Base\", true)\n```"),
+            says("```js\nsong.setTempo(120); song.setMute(\"Basse\", true)\n```"),
+            says("```js\nsong.setMute(\"Bass\", true)\n```"),
+        ])
+        // Two calls and no more, and the edit the second script made before it failed is not kept.
+        assert report.calls == 2 && turns == 3
+        let .Failed { message, detail, script } = report.outcome else { assert false; return }
+        assert message == "Script failed. Ask another way."
+        assert detail == "No track \"Basse\". Tracks: 1 \"Drums\", 2 \"Bass\", 3 \"Pad\"."
+        assert script == "song.setTempo(120); song.setMute(\"Basse\", true)"
+    }
+}
+
+test "a syntax error and a runaway script are sent back like any other failure" {
+    provide { std.sys.Clock.Fixed } {
+        let (fixed, _) = play(stem.script.demo(), request("faster"), [says("```js\nsong.setTempo(140\n```"), says("```js\nsong.setTempo(140)\n```")])
+        assert fixed.calls == 2 && fixed.outcome is .Changed { .. }
+        let (stuck, _) = play(stem.script.demo(), request("faster"), [says("```js\nwhile (true) {}\n```"), says("```js\nwhile (true) {}\n```")])
+        let .Failed { message, detail, .. } = stuck.outcome else { assert false; return }
+        assert message == FAILED_SCRIPT && detail == "The script ran too long and was stopped."
+    }
+}
+
+test "a reply that is no script is asked for again once, then given up on" {
+    provide { std.sys.Clock.Fixed } {
+        let (ok, turns) = play(stem.script.demo(), request("faster"), [says("```js\n```"), says("```js\nsong.setTempo(140)\n```")])
+        assert ok.calls == 2 && turns == 3 && ok.outcome is .Changed { .. }
+        let (bad, _) = play(stem.script.demo(), request("faster"), [says(""), says("  ")])
+        let .Failed { message, detail, .. } = bad.outcome else { assert false; return }
+        assert bad.calls == 2 && message == "Unreadable reply. Try again." && detail.is_empty()
+    }
+}
+
+test "a script that changes nothing is reported as that" {
+    provide { std.sys.Clock.Fixed } {
+        let (same, _) = play(stem.script.demo(), request("set the tempo to 120"), [says("```js\nsong.setTempo(120)\n```")])
+        assert same.outcome is .Unchanged { script } && script == "song.setTempo(120)"
+        let (read, _) = play(stem.script.demo(), request("what is the tempo"), [says("```js\nreturn song.tempo()\n```")])
+        assert read.calls == 1 && read.outcome is .Unchanged { .. }
+    }
+}
+
+test "a model call that fails ends the run with the caller's words" {
+    provide { std.sys.Clock.Fixed } {
+        let (report, _) = play(stem.script.demo(), request("faster"), [.Err("No reply in time. Try again.")])
+        let .Failed { message, .. } = report.outcome else { assert false; return }
+        assert message == "No reply in time. Try again." && report.calls == 1 && report.input == 0
+        // The same after a first script failed: the retry's failure is what is shown.
+        let (late, _) = play(stem.script.demo(), request("faster"), [says("```js\nnope(\n```"), .Err("Claude is busy. Try again.")])
+        assert late.calls == 2 && late.outcome is .Failed { message, .. } && message == "Claude is busy. Try again."
+    }
+}
+
+test "the script runs against the song as it is when the reply arrives" {
+    provide { std.sys.Clock.Fixed } {
+        let song = stem.script.demo()
+        let job = Job.new(song, request("drop the bass an octave... no, mute it"))
+        // While the model was thinking, someone renamed the track the script names.
+        let r = stem.model.Replica.new(4)
+        for op in song.snapshot() { let _ = r.receive(op) }
+        let now = provide { std.sys.Clock.Fixed } { stem.script.run(r.project, "song.renameTrack(2, 'Low')", ASKER, stem.script.Limits {}) }
+        let .Ok(renamed) = move now else { assert false; return }
+        let later = applied(song, renamed.edits)
+        assert job.take(later, ASKER, says("```js\nsong.setMute(\"Bass\", true)\n```")) is .None
+        assert job.messages[2].text.contains("No track \"Bass\". Tracks: 1 \"Drums\", 2 \"Low\", 3 \"Pad\".")
+        let got = job.take(later, ASKER, says("```js\nsong.setMute(\"Low\", true)\n```"))
+        assert got is .Some(report) && report.outcome is .Changed { .. }
+    }
+}

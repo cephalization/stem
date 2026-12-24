@@ -14,6 +14,12 @@ pub enum Event {
     /// Someone else wrote a note (added, changed or removed it): `by` is who, and the rest
     /// says which cell of which clip.
     Note { by: u32, clip: stem.model.Id, pitch: u8, start: u64 },
+    /// The server now offers another model, or none: read `Session.offer`.
+    Offer,
+    /// The server's model answered the request sent with `Session.ask_model`.
+    Said { id: u32, said: stem.wire.ModelSaid },
+    /// That request got no reply.
+    Refused { id: u32, why: stem.wire.ModelFault },
     /// The connection is gone. The project stays editable; nothing is sent until reconnected.
     Lost,
 }
@@ -22,6 +28,8 @@ pub struct Session {
     pub replica: stem.model.Replica
     pub peers: Vec<stem.wire.Peer>
     pub name: str
+    /// The model the connected server offers to call for us, if it has one.
+    pub offer: Option<str> = .None
     priv conn: Option<stem.net.Conn>
     priv joined: bool
 }
@@ -39,13 +47,14 @@ pub fn Session.is_online(s: Session) -> bool { s.joined }
 pub fn Session.connect(mut s: Session, ip: str, port: u16) needs { std.sys.Net } fails { std.sys.IoError } {
     s.disconnect()
     let c = stem.net.dial(ip, port)?
-    c.send(stem.wire.Up.Hello { name: s.name.clone() })
+    c.send(stem.wire.Up.Hello { name: s.name.clone(), version: stem.wire.VERSION })
     s.conn = .Some(move c)
 }
 
 pub fn Session.disconnect(mut s: Session) needs { std.sys.Net } {
     if std.mem.take(mut s.conn) is .Some(c) { stem.net.close_fd(c.fd) }
     s.joined = false
+    s.offer = .None
     s.peers.clear()
 }
 
@@ -75,6 +84,15 @@ priv fn send_up(mut s: Session, move msg: stem.wire.Up) {
 /// Tells the others where our playhead is and what we have selected.
 pub fn Session.here(mut s: Session, at: stem.wire.Presence) {
     send_up(mut s, .Here { at })
+}
+
+/// Asks the server's model. The answer comes back from `pump` as `Event.Said` or
+/// `Event.Refused` with the same `id`, or never if the connection is lost first
+/// (`Event.Lost`). Returns `false`, having sent nothing, when there is no server.
+pub fn Session.ask_model(mut s: Session, id: u32, move ask: stem.wire.ModelAsk) -> bool {
+    if !s.joined { return false }
+    send_up(mut s, .Model { id, ask: move ask })
+    true
 }
 
 priv fn on_down(mut s: Session, mut c: stem.net.Conn, move msg: stem.wire.Down, mut events: Vec<Event>) {
@@ -111,6 +129,12 @@ priv fn on_down(mut s: Session, mut c: stem.net.Conn, move msg: stem.wire.Down, 
             events.push(.Peers)
         }
         stem.wire.Down.Here { client, at } => events.push(.Here { client, at }),
+        stem.wire.Down.Offer { model } => {
+            s.offer = move model
+            events.push(.Offer)
+        }
+        stem.wire.Down.Said { id, said } => events.push(.Said { id, said: move said }),
+        stem.wire.Down.Refused { id, why } => events.push(.Refused { id, why: move why }),
     }
 }
 
@@ -128,6 +152,7 @@ pub fn Session.pump(mut s: Session, mut events: Vec<Event>) needs { std.sys.Net 
     } else {
         stem.net.close_fd(c.fd)
         s.joined = false
+        s.offer = .None
         s.peers.clear()
         events.push(.Lost)
     }

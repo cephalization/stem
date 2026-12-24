@@ -2,11 +2,13 @@
 Package {
     name: "stem.server"
     entry: "stem.server.main"
-    caps: [.Net, .Fs, .Env, .Stdio, .Process]
+    caps: [.Net, .Fs, .Env, .Stdio, .Process, .Clock, .Random, .Scheduler]
     deps: [
         Dep { name: "stem.model" }
         Dep { name: "stem.wire" }
         Dep { name: "stem.hub" }
         Dep { name: "stem.net", caps: [.Net] }
+        Dep { name: "stem.llm", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

@@ -6,6 +6,57 @@ pub const PORT: u16 = 7836
 /// Largest frame either side accepts.
 pub const MAX_FRAME: u64 = 16 * 1024 * 1024
 
+/// The protocol a build speaks, sent in `Hello`. A server hangs up on any other number:
+/// builds that differ here cannot share a session, so every machine is rebuilt together.
+/// 2 added the version itself and the server's model (`Offer`, `Model`, `Said`, `Refused`).
+pub const VERSION: u32 = 2
+
+/// One turn of a model request: what the person's side said, or what the model answered.
+@derive(Eq, bind.Pack)
+pub struct ModelTurn { pub assistant: bool, pub text: str }
+
+/// A request for the server's model. It carries no key and no model name: the server
+/// calls the model it offers, with the key it holds.
+@derive(Eq, bind.Pack)
+pub struct ModelAsk {
+    pub system: str
+    pub turns: Vec<ModelTurn>
+    /// The most tokens the reply may use. The server lowers it to `MODEL_TOKENS_MOST`.
+    pub max_tokens: u32
+}
+
+/// What a server accepts in one `ModelAsk`.
+pub const MODEL_SYSTEM_MOST: u64 = 64 * 1024
+pub const MODEL_TURNS_MOST: u64 = 8
+pub const MODEL_TEXT_MOST: u64 = 256 * 1024
+pub const MODEL_TOKENS_MOST: u32 = 8192
+
+/// Whether a request is within what a server accepts.
+pub fn ModelAsk.fits(a: ModelAsk) -> bool {
+    if a.system.len() > MODEL_SYSTEM_MOST || a.turns.len() == 0 || a.turns.len() > MODEL_TURNS_MOST { return false }
+    let total: u64 = 0
+    for t in a.turns { total += t.text.len() }
+    total <= MODEL_TEXT_MOST
+}
+
+/// The model's reply and what it cost, in tokens.
+@derive(Eq, bind.Pack)
+pub struct ModelSaid { pub text: str, pub model: str, pub input: u64, pub output: u64 }
+
+/// Why a model request got no reply.
+@derive(Eq, bind.Pack)
+pub enum ModelFault {
+    /// The server offers no model.
+    NoModel,
+    /// This client already has a request with the server.
+    Busy,
+    /// The request is larger than `ModelAsk.fits` allows.
+    TooLarge,
+    /// The call failed. `words` is the line to show, from `stem.llm.Error.words`: it
+    /// never holds a key, an address or anything the model's provider wrote.
+    Failed { words: str },
+}
+
 @derive(Eq, bind.Pack)
 pub struct Peer { pub client: u32, pub name: str }
 
@@ -24,11 +75,13 @@ pub struct Presence {
 @derive(Eq, bind.Pack)
 pub enum Up {
     /// First message on a connection.
-    Hello { name: str },
+    Hello { name: str, version: u32 },
     /// Edits this client made.
     Ops { ops: Vec<stem.model.Op> },
     /// Where this client is. Not stored; only relayed.
     Here { at: Presence },
+    /// Asks the server's model. `id` comes back with the answer. One at a time per client.
+    Model { id: u32, ask: ModelAsk },
 }
 
 /// Server to client.
@@ -41,6 +94,13 @@ pub enum Down {
     Joined { peer: Peer },
     Left { client: u32 },
     Here { client: u32, at: Presence },
+    /// The model the server offers to make calls with, or none. Sent after `Welcome` and
+    /// again whenever it changes.
+    Offer { model: Option<str> },
+    /// The answer to `Up.Model { id }`, to the client that asked and nobody else.
+    Said { id: u32, said: ModelSaid },
+    /// `Up.Model { id }` got no reply.
+    Refused { id: u32, why: ModelFault },
 }
 
 /// Appends `msg` to `out` as one frame: a 4-byte big-endian length, then the packed message.

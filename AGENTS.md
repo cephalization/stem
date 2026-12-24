@@ -21,18 +21,41 @@ the scripts log to `build/logs/` and print the tail.
 | Publish screenshots, audio and test results for Tony to review | `scripts/preview "what changed"` |
 | Build the phone app and run it in the iOS Simulator (see `docs/IOS.md`) | `scripts/ios`; `PREVIEW_IOS=1 scripts/preview "..."` adds its screen to the preview |
 | Put the preview page on this machine's tailnet address (once per machine) | `scripts/preview-serve` |
+| Run a built binary with the keys in `.env` | `scripts/run stem-app`, `scripts/run stem-cli IP ask "..."` |
 
 `docs/ARCHITECTURE.md` says what each package is. Running things:
 
 ```sh
 build/stem-app [IP[:PORT]]      # STEM_SERVER, STEM_NAME, STEM_HOME (autosave dir); STEM_OPEN=n opens track n's clip; STEM_SIZE=WxH
 build/midi-probe [SECONDS]      # prints incoming MIDI; build it with: blood build stem.mididev.probe.main -o build/midi-probe
-build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem)
+build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem);
+                                # with ANTHROPIC_API_KEY it offers its model to everyone who joins (STEM_MODEL picks it)
 build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch | note TRACK PITCH STEP
+build/stem-cli IP[:PORT] ask "make the bass busier in bar 2"   # the agent, without the window; --local skips the server's model
+build/stem-cli IP[:PORT] ledger # every line, newest first; then: undo N | redo N
 build/stem-render OUT.wav [PROJECT.stem] [PASSES]
 build/stem-ask "prompt"         # one reply from the model in $STEM_HOME/settings.json. Environment only: ANTHROPIC_API_KEY, STEM_MODEL, STEM_ASK_SYSTEM
 build/stem-script run FILE.js [PROJECT.stem]   # what a PsychoScript file would change; also: bench FILE.js [RUNS] | reference
 ```
+
+## Keys and `.env`
+
+The agent is optional and needs a model: a key on this machine, or a server that offers its
+own. Keys come from the environment first, then the macOS Keychain (the app only).
+
+- `.env` at the repo root is git-ignored; `.env.example` lists the names. `scripts/serve`,
+  `scripts/preview` and `scripts/run` load it into the binaries they start (`load_env` in
+  `scripts/lib.sh`). A line left empty is skipped. `scripts/check` and `scripts/build` do
+  not load it: tests never need a key.
+- Never commit `.env`, never print, echo or log a key, never put one on a command line, and
+  do not run those scripts under `set -x`. Do not go looking for a key to borrow.
+- A binary started by hand (`build/stem-app`) sees only your shell's environment.
+- No key? `STEM_AGENT_STUB=FILE` makes a binary answer model calls from `FILE` instead:
+  canned replies, separated by lines holding only `---`, given in order and then round
+  again. It is for development only and says so wherever it shows: the model is named
+  `stub`, the server and `stem-cli` announce it on stderr, and it is not a provider and is
+  never saved. Set it on the server to try the server's model, or on `stem-cli` with
+  `ask --local` to try a machine's own. Example replies are in `docs/SCRIPT.md`.
 
 ## Before you say something is done
 
@@ -139,6 +162,26 @@ Things that have already cost time here:
 - `dbg` in a test prints nowhere `build/logs/` keeps; assert instead.
 - `corners: .Circle` is a disc only on a square box. `ui` has no letter-spacing, no inset
   shadow and no outline outside a box (`docs/DESIGN.md` lists what it could not draw).
+- A `priv fn T.method` can be called only from the file that declares it (`no method`),
+  though a plain `priv fn` is shared by the whole namespace. Put helpers that need a type's
+  private methods in its file, or make them plain functions.
+- A `"""` string has no newline at its start or end, whatever the layout.
+- `?` and `fail` are refused while a linear value is alive (`linear_not_consumed`): a
+  `Mutex`, a `TempDir`, an `Fd`. Make the calls that can fail first, or keep the result
+  with `let r = try f()` and match on it.
+- A closure cannot move a captured local into something (`desk.with { mut d => d.done.push(x) }`
+  is refused): push `x.clone()`.
+- `http.Client.Host` is a bundle that already holds `std.sys.Host` and `std.tasks.PoolTasks`.
+  Where those are provided anyway (the app), provide `http.DnsLookup, http.Client.Live`
+  instead, or the build says `ambiguous_provider`.
+- A package that depends on the root package (`ios`) must grant every capability the
+  root's own dependencies use; the error names the ones missing.
+- A layer argument declared `move` wants an owned value even for a constant: `Store(SERVICE.clone())`.
+- `update` reads no environment, file or Keychain. What needs them is left as a chore and
+  done by `agent_out` in `main.blood`, the way autosave is; the model call itself runs on
+  its own thread (`agent_loop`) and comes back on a tick, the way MIDI does.
+- The wire protocol has a version (`stem.wire.VERSION`, sent in `Hello`). Bump it when a
+  message changes; a server hangs up on any other number, so rebuild every machine together.
 - New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
 - The repo root is itself a package (the desktop app, sources in `app/`, namespace `stem`),
   listed as `"."` in `workspace.blood`. That is what makes a bare `blood build` work at the

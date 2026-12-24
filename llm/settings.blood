@@ -75,21 +75,28 @@ pub fn Settings.endpoint(s: Settings) -> Endpoint {
     }
 }
 
+/// The settings with development overrides applied: `model` replaces the chosen
+/// provider's model, `url` the OpenAI-compatible address. Use the result for calls and
+/// keep the original for saving, so an override is never saved.
+pub fn Settings.with_overrides(move s: Settings, model: Option<str>, url: Option<str>) -> Settings {
+    if url is .Some(u) { s.openai_compatible.base_url = u.trim() }
+    if model is .Some(m) {
+        let name = m.trim()
+        match s.provider {
+            .Claude => { s.claude.model = name }
+            .OpenAi => { s.openai.model = name }
+            .OpenAiSubscription => { s.openai_subscription.model = name }
+            .OpenAiCompatible => { s.openai_compatible.model = name }
+        }
+    }
+    s
+}
+
 /// The settings with the environment's development overrides applied: `STEM_MODEL` for
 /// the chosen provider's model, `OPENAI_BASE_URL` for the OpenAI-compatible address. Use
 /// the result for calls and keep the original for saving, so an override is never saved.
 pub fn Settings.with_env(move s: Settings) -> Settings needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty(OPENAI_URL_ENV) is .Some(url) { s.openai_compatible.base_url = url.trim() }
-    if std.sys.Env.var_non_empty(MODEL_ENV) is .Some(m) {
-        let model = m.trim()
-        match s.provider {
-            .Claude => { s.claude.model = model }
-            .OpenAi => { s.openai.model = model }
-            .OpenAiSubscription => { s.openai_subscription.model = model }
-            .OpenAiCompatible => { s.openai_compatible.model = model }
-        }
-    }
-    s
+    s.with_overrides(std.sys.Env.var_non_empty(MODEL_ENV), std.sys.Env.var_non_empty(OPENAI_URL_ENV))
 }
 
 /// Where secrets a person enters are kept: API keys and sign-in tokens, one per name.

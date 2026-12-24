@@ -1,0 +1,47 @@
+namespace stem
+
+// Every string the agent and its settings show in the app. The rules are in
+// `docs/DESIGN.md` under Words. The errors of a model call are in `llm/words.blood`, the
+// agent's own in `agent/words.blood`, and the provider names in `llm/words.blood`.
+
+// The ask box.
+pub const W_ASK: str = "Ask"
+pub const W_ASK_HINT: str = "Ask for a change"
+pub const W_ASK_CANCEL: str = "Cancel"
+
+/// Beside the ask box while the agent is at work: `Working · 1.2 s`.
+pub fn w_agent_working(ms: u64) -> str { "Working · ${ms / 1000}.${(ms % 1000) / 100} s" }
+
+// Why a request to the server's model got nowhere.
+pub const W_AGENT_NO_SERVER_MODEL: str = "Server has no model. Choose one in Settings."
+pub const W_AGENT_BUSY: str = "Agent busy. Try again."
+pub const W_AGENT_LOST: str = "Connection lost. Ask again."
+
+// Settings.
+pub const W_SETTINGS: str = "Settings"
+pub const W_SET_MODEL: str = "Model"
+pub const W_SET_PROVIDER: str = "Provider"
+pub const W_SET_KEY: str = "API key"
+pub const W_SET_KEY_HINT: str = "Paste a key"
+pub const W_SET_KEY_REMOVE: str = "Remove key"
+pub const W_SET_DEFER: str = "Use the server's model"
+pub const W_SET_SAVE: str = "Save"
+
+/// Where a provider's key is, without showing it.
+pub fn w_key_source(source: stem.llm.KeySource) -> str {
+    match source {
+        .Environment => "From environment",
+        .Store => "In Keychain",
+        .Nowhere => "No key",
+    }
+}
+
+/// What to show when a request to the server's model was turned away.
+pub fn w_model_fault(why: stem.wire.ModelFault) -> str {
+    match why {
+        .NoModel => W_AGENT_NO_SERVER_MODEL,
+        .Busy => W_AGENT_BUSY,
+        .TooLarge => stem.llm.Error.Api { problem: .TooLarge, status: 0, kind: "", code: "", message: "", request_id: "" }.words(),
+        .Failed { words } => words.clone(),
+    }
+}

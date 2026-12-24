@@ -1,0 +1,65 @@
+namespace stem.llm
+
+// A stand-in for a model, for development and tests only: a file of canned replies given
+// back in order. It exists so the path from a request to a ledger line can be run on a
+// machine with no key. It cannot be mistaken for a provider: it is used only when
+// `STEM_AGENT_STUB` names the file, it is not in `Provider` or the settings file, and the
+// model it reports everywhere (the settings list, a server's offer, `stem-cli`) is `stub`.
+
+/// Names a file of canned replies. Set, it replaces the model call made from this machine.
+pub const STUB_ENV: str = "STEM_AGENT_STUB"
+/// The model name a stub reports.
+pub const STUB_MODEL: str = "stub"
+/// A line holding only this separates one canned reply from the next.
+pub const STUB_BREAK: str = "---"
+
+pub struct Stub {
+    priv replies: Vec<str> = []
+    priv at: u64 = 0
+}
+
+/// Reads canned replies: the text between lines that hold only `---`. Blank ones are dropped.
+pub fn Stub.parse(text: str) -> Stub {
+    let replies: Vec<str> = []
+    let now = ""
+    for line in std.text.lines(text) {
+        if line.trim() == STUB_BREAK {
+            if !now.trim().is_empty() { replies.push(now.trim()) }
+            now = ""
+        } else {
+            now.push(line)
+            now.push("\n")
+        }
+    }
+    if !now.trim().is_empty() { replies.push(now.trim()) }
+    Stub { replies: move replies }
+}
+
+pub fn Stub.len(s: Stub) -> u64 { s.replies.len() }
+
+/// The next canned reply; after the last, the first again. Fails with `Empty` when the
+/// file held none.
+pub fn Stub.say(mut s: Stub) -> Reply fails { Error } {
+    if s.replies.is_empty() { fail Error.Empty }
+    let text = s.replies[s.at % s.replies.len()].clone()
+    s.at += 1
+    Reply { text, stop: .EndTurn, usage: Usage {}, model: STUB_MODEL }
+}
+
+/// The stub `STEM_AGENT_STUB` names, if it is set. A file that cannot be read is a stub
+/// with no replies, so a mistyped path fails every call rather than reaching a real model.
+pub fn stub_from_env() -> Option<Stub> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = std.sys.Env.var_non_empty(STUB_ENV) else { return .None }
+    let text = try { std.sys.Fs.read_text(path.trim())? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => "",
+    }
+    .Some(Stub.parse(text))
+}
+
+/// The settings a machine with a stub uses for its own calls: Claude's slot, with the
+/// stub's name as the model. Never save the result.
+pub fn Settings.for_stub(move s: Settings) -> Settings {
+    s.provider = .Claude
+    s.claude.model = STUB_MODEL
+    s
+}

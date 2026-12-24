@@ -3,7 +3,12 @@ namespace stem.hub
 /// A message for one connection.
 pub struct Out { pub conn: u64, pub msg: stem.wire.Down }
 
-priv struct Member { conn: u64, client: u32, name: str }
+/// `asking` is the id of the model request this member is waiting on, if any.
+priv struct Member { conn: u64, client: u32, name: str, asking: Option<u32> = .None }
+
+/// A model request the hub has accepted. Whoever owns the network makes the call (the hub
+/// does no I/O) and hands the result to `Hub.on_answer` with the same `client` and `id`.
+pub struct Call { pub client: u32, pub id: u32, pub ask: stem.wire.ModelAsk }
 
 /// One project and the people connected to it. The hub is itself a replica: it merges every
 /// edit it is sent, so it can hand a newcomer the whole project and keep it while nobody is
@@ -14,6 +19,10 @@ pub struct Hub {
     priv members: Vec<Member>
     /// Set when the project changed since `saved` was last called.
     pub dirty: bool
+    /// The model this server offers to call for its clients, if it has one.
+    priv offer: Option<str> = .None
+    /// Model requests accepted and not yet collected with `take_calls`.
+    priv calls: Vec<Call> = []
 }
 
 pub fn Hub.new() -> Hub {
@@ -21,6 +30,32 @@ pub fn Hub.new() -> Hub {
 }
 
 pub fn Hub.member_count(h: Hub) -> u64 { h.members.len() }
+
+/// Says which model this server offers, or that it offers none, and tells everyone here
+/// if that is news. The model's key stays with whoever makes the calls.
+pub fn Hub.offer_model(mut h: Hub, move model: Option<str>, mut out: Vec<Out>) {
+    if h.offer == model { return }
+    h.offer = move model
+    for m in h.members { out.push(Out { conn: m.conn, msg: .Offer { model: h.offer.clone() } }) }
+}
+
+/// The model requests accepted since the last call, oldest first. Each must be answered
+/// once with `on_answer`.
+pub fn Hub.take_calls(mut h: Hub) -> Vec<Call> { std.mem.take(mut h.calls) }
+
+/// Takes in the result of a model call and sends it to the client that asked, and to
+/// nobody else. If that client has gone, or is no longer waiting on `id`, it is dropped.
+pub fn Hub.on_answer(mut h: Hub, client: u32, id: u32, move result: Result<stem.wire.ModelSaid, stem.wire.ModelFault>, mut out: Vec<Out>) {
+    for m in mut h.members {
+        if m.client != client || m.asking != .Some(id) { continue }
+        m.asking = .None
+        match move result {
+            .Ok(said) => out.push(Out { conn: m.conn, msg: .Said { id, said: move said } }),
+            .Err(why) => out.push(Out { conn: m.conn, msg: .Refused { id, why: move why } }),
+        }
+        return
+    }
+}
 
 priv fn client_of(h: Hub, conn: u64) -> Option<u32> {
     for m in h.members { if m.conn == conn { return .Some(m.client) } }
@@ -31,13 +66,14 @@ priv fn client_of(h: Hub, conn: u64) -> Option<u32> {
 /// the connection broke protocol and should be closed.
 pub fn Hub.on_message(mut h: Hub, conn: u64, move msg: stem.wire.Up, mut out: Vec<Out>) -> bool {
     match move msg {
-        stem.wire.Up.Hello { name } => {
-            if client_of(h, conn) is .Some(_) { return false }
+        stem.wire.Up.Hello { name, version } => {
+            if client_of(h, conn) is .Some(_) || version != stem.wire.VERSION { return false }
             let client = h.next_client
             h.next_client = h.next_client + 1
             h.dirty = true
             let peers: Vec<stem.wire.Peer> = [stem.wire.Peer { client: m.client, name: m.name.clone() } for m in h.members]
             out.push(Out { conn, msg: .Welcome { client, ops: h.project.snapshot(), peers: move peers } })
+            out.push(Out { conn, msg: .Offer { model: h.offer.clone() } })
             for m in h.members {
                 out.push(Out { conn: m.conn, msg: .Joined { peer: stem.wire.Peer { client, name: name.clone() } } })
             }
@@ -65,6 +101,20 @@ pub fn Hub.on_message(mut h: Hub, conn: u64, move msg: stem.wire.Up, mut out: Ve
             for m in h.members {
                 if m.conn != conn { out.push(Out { conn: m.conn, msg: .Here { client, at } }) }
             }
+            true
+        }
+        stem.wire.Up.Model { id, ask } => {
+            let .Some(client) = client_of(h, conn) else { return false }
+            let busy = false
+            for m in h.members { if m.conn == conn && m.asking is .Some(_) { busy = true } }
+            let why: Option<stem.wire.ModelFault> = if h.offer is .None { .Some(.NoModel) } else if busy { .Some(.Busy) } else if !ask.fits() { .Some(.TooLarge) } else { .None }
+            if move why is .Some(w) {
+                out.push(Out { conn, msg: .Refused { id, why: move w } })
+                return true
+            }
+            for m in mut h.members { if m.conn == conn { m.asking = .Some(id) } }
+            let tokens = std.num.max(std.num.min(ask.max_tokens, stem.wire.MODEL_TOKENS_MOST), 1u32)
+            h.calls.push(Call { client, id, ask: stem.wire.ModelAsk { max_tokens: tokens, ..ask } })
             true
         }
     }

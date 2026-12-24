@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs a stem binary from build/ with the keys in .env (git-ignored; see .env.example) in
+# its environment, without printing them.
+# usage: scripts/run stem-app [ARGS...] | stem-cli IP ask "..." | stem-server | stem-ask "..."
+. "$(dirname -- "$0")/lib.sh"
+[ $# -ge 1 ] || { echo "usage: scripts/run BINARY [ARGS...]   (a name in build/, for example stem-app)" >&2; exit 2; }
+bin=$1; shift
+[ -x "$ROOT/build/$bin" ] || "$ROOT/scripts/build" || exit 1
+load_env
+exec "$ROOT/build/$bin" "$@"

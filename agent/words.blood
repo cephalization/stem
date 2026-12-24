@@ -1,0 +1,14 @@
+namespace stem.agent
+
+// Every string this package shows a person. The rules are in `docs/DESIGN.md` under Words.
+// What the model is told (`prompt.blood`) is not shown to anyone and is not here.
+
+/// The script failed, and so did the one the model wrote after being shown the error.
+pub const FAILED_SCRIPT: str = "Script failed. Ask another way."
+/// The model answered twice with something that is neither a script nor a question. The
+/// same words as `stem.llm.Error.Unreadable`, which this package cannot reach.
+pub const FAILED_UNREADABLE: str = "Unreadable reply. Try again."
+
+/// The ledger line for a question the agent asked instead of changing anything:
+/// `Asked · Louder, or busier?`
+pub fn asked_line(question: str) -> str { "Asked · ${question}" }

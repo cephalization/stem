@@ -1,0 +1,343 @@
+namespace stem
+
+// The agent from `Msg.AgentAsk` to the ledger line, with the model played by the test.
+
+/// A state whose own machine has a model: the development stub.
+priv fn with_stub() -> State {
+    let s = fresh()
+    s.agent.env.stub = true
+    s
+}
+
+/// What the worker thread does for one call: here, at once, from the stub on the desk.
+priv fn work(desk: std.sync.Mutex<AgentDesk>) -> u64 {
+    let n: u64 = 0
+    loop {
+        let next = desk.with { mut d => d.next() }
+        let .Some(call) = move next else { break }
+        let AgentCall { id, canned, .. } = move call
+        let got: Result<stem.llm.Reply, stem.llm.Error> = match move canned {
+            .Some(c) => c,
+            .None => .Err(stem.llm.Error.NoKey),
+        }
+        let done = AgentDone.from(id, move got)
+        desk.with { mut d => d.done.push(done.clone()) }
+        n += 1
+    }
+    n
+}
+
+/// One turn of the app's loop around a message: `agent_in` on a tick, `update`, `agent_out`.
+priv fn turn(mut s: State, move msg: Msg, desk: std.sync.Mutex<AgentDesk>, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, stem.llm.KeyStore } {
+    let cmds = ui.Cmds.new<Msg>()
+    let tick = std.sync.Atomic.new(0u64)
+    let clock = std.sync.Atomic.new(0u64)
+    if msg is Msg.Tick { agent_in(mut s, mut cmds, desk, player, tick, clock) }
+    update(mut s, move msg, mut cmds, player, tick, clock)
+    agent_out(mut s, desk, "/nowhere")
+    let _ = std.sync.Atomic.into_inner(move tick)
+    let _ = std.sync.Atomic.into_inner(move clock)
+}
+
+priv fn stub_desk(replies: str) -> std.sync.Mutex<AgentDesk> { std.sync.Mutex.new(AgentDesk.new(.Some(stem.llm.Stub.parse(replies)))) }
+
+test "with no key and no server model there is no agent, and asking says what to do" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        assert !agent_ready(s) && agent_off_words(s) == "No API key. Add one in Settings."
+        send(mut s, .AgentAsk { text: "make it slap" }, player)
+        assert !agent_busy(s) && s.agent.error == "No API key. Add one in Settings."
+        assert ledger_rows(s).len() == 0
+        // A key in the environment or the Keychain is enough.
+        s.agent.key_sources[0] = .Store
+        assert agent_ready(s) && agent_off_words(s).is_empty()
+        assert agent_availability(s) == stem.llm.Availability.Ready { route: stem.llm.Route { source: .Local { provider: .Claude }, model: "claude-sonnet-5-6" } }
+        // A provider that cannot be called yet is not an agent, whatever keys there are.
+        send(mut s, .SetProvider { provider: .OpenAi }, player)
+        s.agent.key_sources[1] = .Environment
+        assert !agent_ready(s) && agent_off_words(s) == "OpenAI is not available yet. Choose Claude in Settings."
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a request becomes a script, its edits, and one ledger line that says all of it" {
+    provide { std.sys.Host, stem.llm.KeyStore.None } {
+        let s = with_stub()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = stub_desk("```js\nsong.setNotes(\"Bass\", 2, [1, 5, 9, 13].map(step => ({ note: \"A1\", step })));\nsong.setTempo(98);\n```")
+        let bass = tracks(s.session.replica.project)[1].id
+        send(mut s, .SelectTrack { id: bass }, player)
+        assert agent_ready(s) && agent_choices(s)[0].label() == "Claude · stub"
+
+        turn(mut s, .AgentAsk { text: "  a bass note on every beat of bar 2, and slow down " }, desk, player)
+        assert agent_busy(s) && s.agent.error.is_empty()
+        let .Some(run) = s.agent.run else { assert false; return }
+        assert run.request == "a bass note on every beat of bar 2, and slow down" && run.model == "stub" && run.source is .Local { .. }
+        // A second request waits its turn: it is not taken.
+        turn(mut s, .AgentAsk { text: "and louder" }, desk, player)
+        // The call is on the desk with the prompt, and nothing has changed yet.
+        let seen = desk.with { mut d => (d.calls.len(), d.calls[0].system.clone(), d.calls[0].messages[0].text.clone()) }
+        assert seen.0 == 1 && seen.1 == stem.agent.system_prompt()
+        assert seen.2.contains("Looking at: track 2 \"Bass\"") && seen.2.contains("## Request from t\n\na bass note on every beat of bar 2, and slow down\n")
+        assert s.session.replica.project.tempo.rec == 120_000 && ledger_rows(s).len() == 0
+
+        for _ in 0..30 { turn(mut s, .Tick, desk, player) }
+        assert agent_elapsed_ms(s) == 30 * 33
+        assert work(desk) == 1
+        turn(mut s, .Tick, desk, player)
+        assert !agent_busy(s) && s.agent.error.is_empty() && s.agent.question.is_empty()
+        assert s.session.replica.project.tempo.rec == 98_000
+        let .Some(clip) = clip_at(s.session.replica.project, bass, 1) else { assert false; return }
+        assert notes_in(s.session.replica.project, clip) == 4
+
+        // The line is the newest, is selected, and carries the request, the script and the changes.
+        send(mut s, .LedgerOpen, player)
+        let rows = ledger_rows(s)
+        assert rows[0].selected && rows[0].open && s.agent.last_line == .Some(rows[0].id)
+        assert rows[0].agent && rows[0].name == "Agent" && rows[0].asked_by == "t" && rows[0].mine
+        assert rows[0].request == "a bass note on every beat of bar 2, and slow down"
+        assert rows[0].script == "song.setNotes(\"Bass\", 2, [1, 5, 9, 13].map(step => ({ note: \"A1\", step })));\nsong.setTempo(98);"
+        assert rows[0].line == "Made 2 changes"
+        assert rows[0].changes == ["Bass bar 2 · clip added", "Bass bar 2 · 4 notes added", "Tempo 98 bpm"]
+        assert s.agent.last_calls == 1
+
+        // Anyone can take it back, all of it, and bring it back.
+        send(mut s, .LedgerUndo, player)
+        assert s.session.replica.project.tempo.rec == 120_000 && clip_at(s.session.replica.project, bass, 1) is .None
+        assert ledger_rows(s)[0].detail == "Undone"
+        send(mut s, .LedgerBringBack, player)
+        assert s.session.replica.project.tempo.rec == 98_000 && notes_in(s.session.replica.project, clip) == 4
+        // What the person makes next does not collide with what the script made.
+        send(mut s, .AddTrack { kind: .Synth }, player)
+        assert tracks(s.session.replica.project).len() == 3 && notes_in(s.session.replica.project, clip) == 4
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "a question from the agent is a ledger line that changes nothing" {
+    provide { std.sys.Host, stem.llm.KeyStore.None } {
+        let s = with_stub()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = stub_desk("ASK: Louder, or busier?")
+        let before = ledger_rows(s).len()
+        turn(mut s, .AgentAsk { text: "make it slap" }, desk, player)
+        assert work(desk) == 1
+        turn(mut s, .Tick, desk, player)
+        assert !agent_busy(s) && s.agent.question == "Louder, or busier?" && s.agent.error.is_empty()
+        let rows = ledger_rows(s)
+        assert rows.len() == before + 1 && rows[0].selected
+        assert rows[0].line == "Asked · Louder, or busier?" && rows[0].detail == "No change" && rows[0].agent
+        // The next request clears it.
+        turn(mut s, .AgentAsk { text: "busier" }, desk, player)
+        assert s.agent.question.is_empty() && agent_busy(s)
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "a script that fails is corrected by a second call; one that fails twice changes nothing" {
+    provide { std.sys.Host, stem.llm.KeyStore.None } {
+        let s = with_stub()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = stub_desk("```js\nsong.setMute(\"Base\", true)\n```\n---\n```js\nsong.setMute(\"Bass\", true)\n```\n---\n```js\nnope(\n```\n---\n```js\nsong.setMute(\"Basse\", true)\n```")
+        turn(mut s, .AgentAsk { text: "mute the base" }, desk, player)
+        assert work(desk) == 1
+        turn(mut s, .Tick, desk, player)
+        // Still at work: the error has gone back to the model.
+        assert agent_busy(s)
+        let sent = desk.with { mut d => d.calls[0].messages.len() }
+        assert sent == 3
+        assert work(desk) == 1
+        turn(mut s, .Tick, desk, player)
+        assert !agent_busy(s) && s.agent.error.is_empty() && s.agent.last_calls == 2
+        send(mut s, .LedgerOpen, player)
+        assert ledger_rows(s)[0].line == "Muted · Bass" && ledger_rows(s)[0].script == "song.setMute(\"Bass\", true)"
+
+        let lines = ledger_rows(s).len()
+        turn(mut s, .AgentAsk { text: "mute the basse" }, desk, player)
+        assert work(desk) == 1
+        turn(mut s, .Tick, desk, player)
+        assert work(desk) == 1
+        turn(mut s, .Tick, desk, player)
+        assert !agent_busy(s) && s.agent.error == "Script failed. Ask another way."
+        assert s.agent.error_detail.starts_with("No track \"Basse\".") && s.agent.error_script == "song.setMute(\"Basse\", true)"
+        assert ledger_rows(s).len() == lines
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "a cancelled request changes nothing when its reply comes, and a failed call says why" {
+    provide { std.sys.Host, stem.llm.KeyStore.None } {
+        let s = with_stub()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = stub_desk("```js\nsong.setTempo(98)\n```")
+        turn(mut s, .AgentAsk { text: "slower" }, desk, player)
+        turn(mut s, .AgentCancel, desk, player)
+        assert !agent_busy(s)
+        assert work(desk) == 1
+        turn(mut s, .Tick, desk, player)
+        assert s.session.replica.project.tempo.rec == 120_000 && s.agent.error.is_empty()
+
+        // A model call that fails: here, a stub with nothing in it.
+        let empty = stub_desk("")
+        turn(mut s, .AgentAsk { text: "slower" }, empty, player)
+        assert work(empty) == 1
+        turn(mut s, .Tick, empty, player)
+        assert !agent_busy(s) && s.agent.error == "Empty reply. Try again."
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+        let _ = std.sync.Mutex.into_inner(move empty)
+    }
+}
+
+test "settings change in memory, are saved when asked, and a key goes to the key store only" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let home = dir.path()
+        provide { stem.llm.KeyStore.None } {
+            let s = fresh()
+            let player = std.sync.Mutex.new(stem.engine.Player.new())
+            let desk = std.sync.Mutex.new(AgentDesk.new(.None))
+            agent_open(mut s, home)
+            assert s.agent.settings == stem.llm.Settings.new() && !s.agent.unsaved
+            send(mut s, .SetModel { provider: .Claude, model: " claude-haiku-5-5 " }, player)
+            send(mut s, .SetDefer { on: false }, player)
+            assert s.agent.unsaved && s.agent.settings.claude.model == "claude-haiku-5-5" && !s.agent.settings.defer_to_server
+            let cmds = ui.Cmds.new<Msg>()
+            let tick = std.sync.Atomic.new(0u64)
+            let clock = std.sync.Atomic.new(0u64)
+            update(mut s, .SaveSettings, mut cmds, player, tick, clock)
+            agent_out(mut s, desk, home)
+            assert !s.agent.unsaved && s.agent.settings_error.is_empty()
+            let loaded = try stem.llm.load(home)
+            assert loaded is .Ok(l) && l == s.agent.settings
+            // This store keeps nothing, so the key is refused, said so, and written nowhere.
+            update(mut s, .SetKey { provider: .Claude, secret: "sk-test-typed-in-settings" }, mut cmds, player, tick, clock)
+            agent_out(mut s, desk, home)
+            assert s.agent.settings_error == "Key not saved. Unlock the Keychain."
+            assert agent_key_source(s, .Claude) is .Nowhere && !agent_ready(s)
+            let file = try { std.sys.Fs.read_text("${home}/settings.json")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "sk-test: unreadable" }
+            assert file.contains("claude-haiku-5-5") && !file.contains("sk-test")
+            let _ = std.sync.Atomic.into_inner(move tick)
+            let _ = std.sync.Atomic.into_inner(move clock)
+            let _ = std.sync.Mutex.into_inner(move player)
+            let _ = std.sync.Mutex.into_inner(move desk)
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+/// A hub behind a real socket on this machine, for one client: enough of `stem-server`
+/// to carry a session, with the model call left to the test.
+priv struct Loopback { hub: stem.hub.Hub, conn: stem.net.Conn }
+
+priv fn loopback(mut s: State, model: Option<str>) -> Loopback needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.parse("127.0.0.1")?, 0), std.sys.ListenOptions {})?
+    // Held by raw descriptor, as the server holds its own, so a failure below leaks
+    // nothing the checker has to follow.
+    let raw = std.os.into_raw(move listener)
+    let l = std.os.from_raw(raw)
+    let port: u16 = try { std.sys.Net.local_port(l)? } catch { std.sys.IoError { .. } => 0 }
+    let _ = std.os.into_raw(move l)
+    s.session.connect("127.0.0.1", port)?
+    let l2 = std.os.from_raw(raw)
+    let got: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(l2)?) } catch { std.sys.IoError { .. } => .None }
+    let _ = std.os.into_raw(move l2)
+    stem.net.close_fd(raw)
+    let .Some(peer) = move got else { fail std.sys.io(std.sys.IoKind.Invalid, "accept") }
+    let hub = stem.hub.Hub.new()
+    let nobody: Vec<stem.hub.Out> = []
+    hub.offer_model(model.clone(), mut nobody)
+    Loopback { hub: move hub, conn: stem.net.Conn.new(std.os.into_raw(move peer)) }
+}
+
+/// Moves bytes both ways a few times: the app ticks, the hub answers.
+priv fn carry(mut s: State, mut l: Loopback, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net, std.sys.Clock } {
+    for _ in 0..6 {
+        send(mut s, .Tick, player)
+        std.time.sleep(std.time.millis(2))
+        let _ = l.conn.fill()
+        let out: Vec<stem.hub.Out> = []
+        loop {
+            let msg: Option<stem.wire.Up> = try { stem.wire.take<stem.wire.Up>(mut l.conn.inbox)? } catch { std.Malformed { .. } => .None }
+            let .Some(m) = move msg else { break }
+            let _ = l.hub.on_message(1, move m, mut out)
+        }
+        for o in out { l.conn.send(o.msg) }
+        let _ = l.conn.drain()
+        std.time.sleep(std.time.millis(2))
+    }
+}
+
+priv fn hub_answers(mut l: Loopback, move result: Result<stem.wire.ModelSaid, stem.wire.ModelFault>) -> u64 needs { std.sys.Net } {
+    let calls = l.hub.take_calls()
+    let out: Vec<stem.hub.Out> = []
+    for c in calls { l.hub.on_answer(c.client, c.id, result.clone(), mut out) }
+    for o in out { l.conn.send(o.msg) }
+    let _ = l.conn.drain()
+    calls.len()
+}
+
+test "with a server that offers a model, the request goes through the server and the line reaches it" {
+    provide { std.sys.Host } {
+        let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
+        s.seeded = true
+        assert !agent_ready(s)
+        let l = loopback(mut s, .Some("claude-sonnet-5-6"))?
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        carry(mut s, mut l, player)
+        assert s.session.is_online() && s.session.offer == .Some("claude-sonnet-5-6")
+        // No key on this machine, and still there is an agent: the server's.
+        assert agent_availability(s) == stem.llm.Availability.Ready { route: stem.llm.Route { source: .Server, model: "claude-sonnet-5-6" } }
+        assert agent_choices(s)[0].label() == "Server · claude-sonnet-5-6" && agent_choices(s)[0].chosen
+
+        send(mut s, .AgentAsk { text: "start a bass line" }, player)
+        assert agent_busy(s)
+        carry(mut s, mut l, player)
+        // The server was sent the prompt and the limit, and no key: there is none to send.
+        let reply = "```js\nconst b = song.addTrack(\"Bass\");\nsong.setNotes(b.number, 1, [{ note: \"A1\", step: 1, length: 2 }]);\n```"
+        assert hub_answers(mut l, .Ok(stem.wire.ModelSaid { text: reply, model: "claude-sonnet-5-6", input: 2100, output: 40 })) == 1
+        carry(mut s, mut l, player)
+        assert !agent_busy(s) && s.agent.error.is_empty() && s.agent.last_input == 2100
+        send(mut s, .LedgerOpen, player)
+        let rows = ledger_rows(s)
+        assert rows.len() == 1 && rows[0].line == "Added track · Bass" && rows[0].agent && rows[0].request == "start a bass line"
+        // The edits and the line are on the server too.
+        assert tracks(l.hub.project).len() == 1 && l.hub.project.ledger.len() == 1
+
+        // The server turning a request away is said in plain words.
+        send(mut s, .AgentAsk { text: "more" }, player)
+        carry(mut s, mut l, player)
+        assert hub_answers(mut l, .Err(.Failed { words: "Rate limit reached. Try again in a minute." })) == 1
+        carry(mut s, mut l, player)
+        assert !agent_busy(s) && s.agent.error == "Rate limit reached. Try again in a minute."
+
+        // Choosing not to defer leaves no agent on a machine with no key.
+        send(mut s, .SetDefer { on: false }, player)
+        assert !agent_ready(s)
+        send(mut s, .SetDefer { on: true }, player)
+
+        // The server going away while it is asked ends the request.
+        send(mut s, .AgentAsk { text: "again" }, player)
+        carry(mut s, mut l, player)
+        stem.net.close_fd(l.conn.fd)
+        for _ in 0..20 {
+            send(mut s, .Tick, player)
+            std.time.sleep(std.time.millis(2))
+        }
+        assert !agent_busy(s) && s.agent.error == "Connection lost. Ask again." && !agent_ready(s)
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "the words for a request the server turned away" {
+    assert w_model_fault(.NoModel) == "Server has no model. Choose one in Settings."
+    assert w_model_fault(.Busy) == "Agent busy. Try again."
+    assert w_model_fault(.TooLarge) == "Request too large. Shorten it."
+    assert w_model_fault(.Failed { words: "Claude is busy. Try again." }) == "Claude is busy. Try again."
+    assert w_agent_working(1234) == "Working · 1.2 s"
+    assert w_key_source(.Environment) == "From environment" && w_key_source(.Store) == "In Keychain" && w_key_source(.Nowhere) == "No key"
+}
