@@ -4,8 +4,8 @@ One Blood workspace. The root is the desktop app package (sources in `app/`); ev
 
 | Package | What it is |
 |---|---|
-| `model` | The project (tracks, clips, notes, tempo) and the merge rules. Every edit overwrites one slot and carries a Lamport stamp; the highest stamp wins, so replicas agree whatever order edits arrive in. Also the ledger (`model/ledger.blood`): see below. |
-| `engine` | Flattens a project into an arrangement and renders it: transport, loop, swing, drum kit, five synth patches, pan, reverb and delay sends, limiter, metronome. Allocation-free once warm. |
+| `model` | The project (tracks, clips, notes, tempo) and the merge rules. Every edit overwrites one slot and carries a Lamport stamp; the highest stamp wins, so replicas agree whatever order edits arrive in. A clip is a start, a step count and a step size, with a scale; its length is computed (`model/clip.blood`, `model/scales.blood`). The note tools (`model/tools.blood`: quantize, shift, double, halve, transpose) return edits and make none. `model/legacy.blood` reads edits saved before clips had steps. Also the ledger (`model/ledger.blood`): see below. `docs/SEQUENCER.md` lists the calls. |
+| `engine` | Flattens a project into an arrangement and renders it: transport, loop, swing, clips of any start and length (where two overlap on a track the later one plays), per-note chance and repeats, drum kit, five synth patches, pan, reverb and delay sends, limiter, metronome. Allocation-free once warm. |
 | `audiodev` | CoreAudio output. A C shim owns the device; its callback reads a lock-free ring that Blood fills. |
 | `mididev` | CoreMIDI input from every source, including ones plugged in later. A C shim owns the client; its receive callback pushes notes, controllers and pitch bend into a lock-free ring that Blood drains. Also the sustain-pedal logic. |
 | `mididev/probe` | `midi-probe`: prints incoming MIDI for a few seconds (`blood build stem.mididev.probe.main -o build/midi-probe`). |
@@ -15,7 +15,7 @@ One Blood workspace. The root is the desktop app package (sources in `app/`); ev
 | `server` | The hub behind a `kqueue` loop, saving to one file. `server/model.blood` makes the model calls the hub accepted, on worker threads, with the server's own key. |
 | `client` | `Session`: one person's replica plus its connection, the model the server offers, and asking it. |
 | `cli` | `stem-cli`, a scripting and test client. `ask`, `ledger`, `undo` and `redo` run the agent and the ledger without the window. |
-| `.` (`app/`) | `stem`, the desktop app (`ui` package): timeline, step editor, transport, connect; the ledger column and ask box (`side.blood`), the settings page (`settings.blood`). `show.blood` is `STEM_SHOW`, which drives the app for screenshots. |
+| `.` (`app/`) | `stem`, the desktop app (`ui` package). `state.blood` holds `State`, `Msg` and `update`; `view.blood` the face, the page frame and the pieces every pane shares. The timeline is `timeline.blood` (drawing) and `timeline_update.blood` (what its messages do); the step editor is `editor.blood` and `editor_update.blood`; the selected track's strip is `strip.blood`. Also the ledger column and ask box (`side.blood`) and the settings page (`settings.blood`). `show.blood` is `STEM_SHOW`, which drives the app for screenshots. |
 | `llm` | The optional agent's model: provider settings (`settings.json`, owner-only, never a key), where keys come from (the environment, then a `KeyStore`), whether an agent is available and through what (this machine or the connected server), and the Claude client. Building a request and reading a response are plain functions with no network; `client.blood` sends them over Blood's `http` and `tls`. No FFI. Every string it can show is in `llm/words.blood`. |
 | `keychain` | The macOS Keychain behind `llm`'s `KeyStore`. A C shim calls Security.framework's `SecItem` functions, which iOS also has. |
 | `llm/ask` | `stem-ask`: one prompt to the configured model, for trying it by hand. |
@@ -71,7 +71,8 @@ the older one. The prompt tells the model to read in the script what the request
 
 A server tells each client which model it offers in `Down.Offer`, after `Welcome` and
 whenever it changes; `Session.offer` holds it. `stem.wire.VERSION` is sent in `Hello`, and
-a server hangs up on a build that speaks another: rebuild every machine together.
+a server hangs up on a build that speaks another: rebuild every machine together. It is 3
+since clips were given steps.
 
 `STEM_AGENT_STUB` (`llm/stub.blood`) replaces a machine's own model call with canned
 replies, for development; `AGENTS.md` says how it is kept from passing for a provider.
@@ -97,4 +98,5 @@ Everything anyone does is one line that everyone sees and anyone can undo or bri
   (`record` in `app/state.blood`). `record_agent_run` does the same for the agent.
   `ledger_rows` is what a view draws. `History` in `app/undo.blood` only remembers which
   lines were made here, for Cmd-Z. All the text is in `app/words_ledger.blood`.
-- The server's file is version 3. A version 2 file (no ledger) still loads.
+- The server's file is version 4 (clips with steps). Version 3 (the ledger) and version 2
+  (no ledger) files still load, through `model/legacy.blood`, and are saved as 4.

@@ -1,0 +1,37 @@
+namespace stem.model
+
+// The names of things the model defines, as people read them. They are here, not in the
+// app's words files, because the app, the script API and the CLI all show them. The rules
+// are in docs/DESIGN.md under Words.
+
+/// `1/16`, `1/8T`.
+pub fn StepSize.name(z: StepSize) -> str {
+    match z {
+        .Eighth => "1/8",
+        .Sixteenth => "1/16",
+        .ThirtySecond => "1/32",
+        .EighthTriplet => "1/8T",
+        .SixteenthTriplet => "1/16T",
+    }
+}
+
+/// `Minor pentatonic`.
+pub fn Scale.name(s: Scale) -> str {
+    match s {
+        .Chromatic => "Chromatic",
+        .MinorPentatonic => "Minor pentatonic",
+        .Minor => "Minor",
+        .Major => "Major",
+        .Dorian => "Dorian",
+        .Mixolydian => "Mixolydian",
+    }
+}
+
+/// The twelve roots, from C.
+pub const ROOT_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+/// `A`, `F#`. Only `root % 12` counts.
+pub fn root_name(root: u8) -> str { ROOT_NAMES[(root % 12).to_u64()] }
+
+/// A clip's key: `A minor pentatonic`, `D major`, `C chromatic`.
+pub fn key_name(scale: Scale, root: u8) -> str { "${root_name(root)} ${std.text.lower(scale.name())}" }

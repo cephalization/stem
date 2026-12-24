@@ -310,7 +310,8 @@ hover and pressed fills, text in registered faces.
 ## Words
 
 Tony reads every string. Keep all user-facing text in `app/words*.blood`, never inline in
-`view.blood` or `state.blood`, so it can be reviewed in one place.
+`view.blood` or `state.blood`, so it can be reviewed in one place. Names the model defines and
+every package shows (step sizes, scales, keys) are in `model/words.blood`.
 
 - A label names the thing or the action in one to three words: `Play`, `Keep 4 bars`, `Undo`.
 - Never explain the interface in a sentence. `words are a request, a leading : is a key

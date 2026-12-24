@@ -161,25 +161,6 @@ pub struct KnobDrag { pub track: stem.model.Id, pub before: stem.model.MixRec, p
 @derive(Copy)
 pub struct SwingDrag { pub before: u32, pub now: u32, pub sent_at: u64, pub unsent: bool }
 
-/// What a press on a note is doing to it. It is not known until the pointer moves.
-@derive(Copy, Eq)
-pub enum Grip { Undecided, Length, Velocity }
-
-/// A note in the middle of a press or drag in the editor: the cell pressed, the note as it
-/// was (`deleted` if this press made it) and as the drag has it now.
-@derive(Copy)
-pub struct NoteDrag {
-    pub clip: stem.model.Id
-    pub pitch: u8
-    pub step: u64
-    pub id: stem.model.Id
-    pub before: stem.model.NoteRec
-    pub now: stem.model.NoteRec
-    pub grip: Grip
-    pub sent_at: u64
-    pub unsent: bool
-}
-
 /// A track name being typed, not yet written to the project.
 pub struct Rename { pub track: stem.model.Id, pub text: str, pub at: u64 }
 
@@ -279,10 +260,6 @@ priv const GLOWS_MOST: u64 = 96
 /// A dragged fader writes to the project (and so to the network) at most once in this many
 /// frames: about ten times a second.
 pub const KNOB_EVERY: u64 = 3
-/// Points a note is dragged up to take its velocity from nothing to full.
-pub const VEL_DRAG: i32 = 120
-/// Points the pointer moves before a press on a note becomes a velocity drag.
-pub const DRAG_SLOP: i32 = 5
 /// Frames after the last keystroke before a typed track name is written.
 pub const NAME_AFTER: u64 = 45
 /// How far, in ticks, our playhead may sit from the one we follow before we jump to it.
@@ -311,51 +288,6 @@ pub fn tracks(p: stem.model.Project) -> Vec<TrackRow> {
     }
     rows.sort_by { a, b => if a.order == b.order { a.id.cmp(b.id) } else { a.order.cmp(b.order) } }
     rows
-}
-
-/// The live clip that starts at `bar` on `track`. If several people made one there at the
-/// same moment, everyone picks the same one.
-pub fn clip_at(p: stem.model.Project, track: stem.model.Id, bar: u64) -> Option<stem.model.Id> {
-    let found: Option<stem.model.Id> = .None
-    for id in p.clips.keys_view() {
-        if p.clips.get_view(id) is .Some(s) {
-            if !s.rec.deleted && s.rec.track == track && s.rec.start == bar * BAR {
-                found = match found {
-                    .Some(f) => if id < f { .Some(id) } else { .Some(f) },
-                    .None => .Some(id),
-                }
-            }
-        }
-    }
-    found
-}
-
-/// The live note at `pitch` and `step` in `clip`.
-pub fn note_at(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u64) -> Option<stem.model.Id> {
-    for id in p.notes.keys_view() {
-        if p.notes.get_view(id) is .Some(s) {
-            if !s.rec.deleted && s.rec.clip == clip && s.rec.pitch == pitch && s.rec.start == step * STEP { return .Some(id) }
-        }
-    }
-    .None
-}
-
-/// Bars the loop should cover: up to the end of the last clip, and at least one.
-priv fn loop_bars(p: stem.model.Project) -> u64 {
-    let end: u64 = BAR
-    for c in p.clips.values_view() {
-        if c.rec.deleted { continue }
-        if p.tracks.get_view(c.rec.track) is .Some(t) {
-            if !t.rec.deleted && c.rec.start + c.rec.len > end { end = c.rec.start + c.rec.len }
-        }
-    }
-    (end + BAR - 1) / BAR
-}
-
-/// Bars the timeline shows: eight, and four more each time the last bar shown is taken.
-pub fn shown_bars(p: stem.model.Project) -> u64 {
-    let used = loop_bars(p)
-    if used < 8 { 8 } else { std.num.min(BARS, (used / 4 + 1) * 4) }
 }
 
 /// Whether a solo somewhere else is keeping this track quiet.
@@ -396,38 +328,6 @@ pub fn notes_in(p: stem.model.Project, clip: stem.model.Id) -> u64 {
     let n: u64 = 0
     for s in p.notes.values_view() { if !s.rec.deleted && s.rec.clip == clip { n += 1 } }
     n
-}
-
-/// Which sixteenths of `clip` start a note, whatever its pitch: the clip's picture on the timeline.
-pub fn clip_steps(p: stem.model.Project, clip: stem.model.Id) -> [bool; 16] {
-    let steps: [bool; 16] = [false; 16]
-    for s in p.notes.values_view() {
-        if !s.rec.deleted && s.rec.clip == clip && s.rec.start / STEP < 16 { steps[s.rec.start / STEP] = true }
-    }
-    steps
-}
-
-/// The number of bars from the first to the end of the last clip: the slots past it are empty road.
-pub fn used_bars(p: stem.model.Project) -> u64 { loop_bars(p) }
-
-/// The first bar of `track` with nothing in it: no clip, or a clip with no notes.
-pub fn first_free_bar(p: stem.model.Project, track: stem.model.Id) -> Option<u64> {
-    for bar in 0..BARS {
-        match clip_at(p, track, bar) {
-            .Some(c) => if notes_in(p, c) == 0 { return .Some(bar) },
-            .None => return .Some(bar),
-        }
-    }
-    .None
-}
-
-/// The track and bar of a live clip on a live track.
-pub fn clip_place(p: stem.model.Project, clip: stem.model.Id) -> Option<(stem.model.Id, u64)> {
-    let .Some(c) = p.clips.get_view(clip) else { return .None }
-    if c.rec.deleted { return .None }
-    let .Some(t) = p.tracks.get_view(c.rec.track) else { return .None }
-    if t.rec.deleted { return .None }
-    .Some((c.rec.track, c.rec.start / BAR))
 }
 
 /// The track the keys play, if there is one and it is still there.
@@ -704,183 +604,6 @@ priv fn key_up(mut s: State, ch: u32, player: std.sync.Mutex<stem.engine.Player>
     release(mut s, h, lin, player)
 }
 
-priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>, clock: std.sync.Atomic<u64>) {
-    let .Some((track, kind)) = armed_track(s) else {
-        s.status = W_KEEP_NO_TRACK
-        return
-    }
-    let name = track_name(s.session.replica.project, track)
-    let now = now_lin(mut s, clock)
-    let kept = s.capture.keep(track, std.num.max(bars, 1), now, loop_bars(s.session.replica.project) * BAR)
-    if kept.hits.len() == 0 {
-        s.status = w_nothing_played(name)
-        return
-    }
-    // Played against the transport, it lands where it was heard. Played with the transport
-    // stopped, it starts at the open clip, or the first bar with nothing in it.
-    let base: u64 = if kept.heard { 0 } else {
-        let open: Option<u64> = match s.selected {
-            .Some(clip) => match clip_place(s.session.replica.project, clip) {
-                .Some((t, bar)) => if t == track { .Some(bar) } else { .None },
-                .None => .None,
-            },
-            .None => .None,
-        }
-        let free: Option<u64> = match open {
-            .Some(bar) => .Some(bar),
-            .None => first_free_bar(s.session.replica.project, track),
-        }
-        match free {
-            .Some(bar) => bar,
-            .None => {
-                s.status = w_no_empty_bar(name)
-                return
-            }
-        }
-    }
-    let bodies: Vec<stem.model.Body> = []
-    let clips: Vec<(u64, stem.model.Id)> = []
-    let taken: Vec<(stem.model.Id, u8, u64)> = []
-    let first: Option<(u64, stem.model.Id)> = .None
-    for hit in kept.hits {
-        // A pitch the editor has no row for (a MIDI keyboard plays them all) is kept on
-        // the nearest row, so everything kept can be seen and edited.
-        let h = Hit { pitch: editor_pitch(kind, hit.pitch), ..hit }
-        let bar = base + h.bar
-        if bar >= BARS { continue }
-        let known = clips.find_index { c => c.0 == bar }
-        let clip = match known {
-            .Some(i) => clips[i].1,
-            .None => {
-                let id = match clip_at(s.session.replica.project, track, bar) {
-                    .Some(id) => id,
-                    .None => {
-                        let id = s.session.replica.fresh_id()
-                        bodies.push(.Clip { id, rec: stem.model.ClipRec { track, start: bar * BAR, len: BAR } })
-                        id
-                    }
-                }
-                clips.push((bar, id))
-                id
-            }
-        }
-        // One note per cell: playing the same step twice, or over what is there, adds nothing.
-        if note_at(s.session.replica.project, clip, h.pitch, h.step) is .Some(_) { continue }
-        if (taken.find_index { t => t.0 == clip && t.1 == h.pitch && t.2 == h.step }) is .Some(_) { continue }
-        taken.push((clip, h.pitch, h.step))
-        let id = s.session.replica.fresh_id()
-        bodies.push(.Note { id, rec: stem.model.NoteRec { clip, pitch: h.pitch, vel: h.vel, start: h.step * STEP, len: h.len } })
-        let earlier = match first {
-            .Some(f) => bar < f.0,
-            .None => true,
-        }
-        if earlier { first = .Some((bar, clip)) }
-    }
-    s.capture.forget(track)
-    let .Some(start) = first else {
-        s.status = w_already_kept(name)
-        return
-    }
-    let count = taken.len()
-    edit_many(mut s, move bodies)
-    s.pending_line = words_kept(count, name, start.0 + 1)
-    select(mut s, .Some(start.1))
-    s.status = w_kept(count, name, start.0 + 1)
-    resync(s, player)
-}
-
-priv fn duplicate(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
-    let .Some(clip) = s.selected else { return }
-    let .Some((track, bar)) = clip_place(s.session.replica.project, clip) else { return }
-    let .Some(src) = s.session.replica.project.clips.get_view(clip) else { return }
-    let rec = src.rec
-    let to: Option<u64> = .None
-    for b in bar + 1..BARS {
-        if clip_at(s.session.replica.project, track, b) is .None {
-            to = .Some(b)
-            break
-        }
-    }
-    let .Some(dest) = to else {
-        s.status = W_NO_BAR_AFTER
-        return
-    }
-    let notes: Vec<stem.model.NoteRec> = []
-    for n in s.session.replica.project.notes.values_view() {
-        if !n.rec.deleted && n.rec.clip == clip { notes.push(n.rec) }
-    }
-    let copy = s.session.replica.fresh_id()
-    let bodies: Vec<stem.model.Body> = [.Clip { id: copy, rec: stem.model.ClipRec { start: dest * BAR, ..rec } }]
-    for n in notes {
-        let id = s.session.replica.fresh_id()
-        bodies.push(.Note { id, rec: stem.model.NoteRec { clip: copy, ..n } })
-    }
-    edit_many(mut s, move bodies)
-    s.pending_line = words_duplicated(track_name(s.session.replica.project, track), dest + 1)
-    select(mut s, .Some(copy))
-    resync(s, player)
-}
-
-/// The clip on `track` nearest to `bar`.
-priv fn nearest_clip(p: stem.model.Project, track: stem.model.Id, bar: u64) -> Option<stem.model.Id> {
-    for d in 0..BARS {
-        if bar >= d { if clip_at(p, track, bar - d) is .Some(c) { return .Some(c) } }
-        if bar + d < BARS { if clip_at(p, track, bar + d) is .Some(c) { return .Some(c) } }
-    }
-    .None
-}
-
-priv fn arrow(mut s: State, dir: Dir) {
-    let rows = tracks(s.session.replica.project)
-    if rows.len() == 0 { return }
-    let here: Option<(stem.model.Id, u64)> = match s.selected {
-        .Some(clip) => clip_place(s.session.replica.project, clip),
-        .None => .None,
-    }
-    let (track, bar, on_clip) = match here {
-        .Some((t, b)) => (t, b, true),
-        .None => match armed_track(s) {
-            .Some((t, _)) => (t, 0u64, false),
-            .None => {
-                // Nothing selected: any arrow starts at the top.
-                s.armed = .Some(rows[0].id)
-                select(mut s, nearest_clip(s.session.replica.project, rows[0].id, 0))
-                return
-            }
-        },
-    }
-    match dir {
-        .Left | .Right => {
-            if !on_clip {
-                select(mut s, nearest_clip(s.session.replica.project, track, 0))
-                return
-            }
-            let b = bar
-            loop {
-                if dir is .Left {
-                    if b == 0 { break }
-                    b -= 1
-                } else {
-                    b += 1
-                    if b >= BARS { break }
-                }
-                if clip_at(s.session.replica.project, track, b) is .Some(c) {
-                    select(mut s, .Some(c))
-                    break
-                }
-            }
-        }
-        .Up | .Down => {
-            let .Some(row) = rows.find_index { r => r.id == track } else { return }
-            if dir is .Up && row == 0 { return }
-            if dir is .Down && row + 1 >= rows.len() { return }
-            let next = rows[if dir is .Up { row - 1 } else { row + 1 }].id
-            s.armed = .Some(next)
-            s.selected = nearest_clip(s.session.replica.project, next, bar)
-        }
-    }
-}
-
 priv fn clamp_i32(v: i32, low: i32, high: i32) -> i32 { if v < low { low } else if v > high { high } else { v } }
 
 /// What a fader reads, in the mix record's own units.
@@ -984,182 +707,6 @@ pub fn swing_shown(s: State) -> u32 {
     }
 }
 
-/// The live note that sounds over cell `step` of `pitch` in `clip`: one that starts there,
-/// or a longer one that began earlier and is still held. The latest to start, if several.
-pub fn note_over(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u64) -> Option<stem.model.Id> {
-    let found: Option<(u64, stem.model.Id)> = .None
-    let at = step * STEP
-    for id in p.notes.keys_view() {
-        if p.notes.get_view(id) is .Some(s) {
-            let r = s.rec
-            if r.deleted || r.clip != clip || r.pitch != pitch { continue }
-            if r.start / STEP == step || (r.start <= at && at < r.start + r.len) {
-                let later = match found {
-                    .Some(f) => r.start > f.0 || (r.start == f.0 && id < f.1),
-                    .None => true,
-                }
-                if later { found = .Some((r.start, id)) }
-            }
-        }
-    }
-    match found {
-        .Some(f) => .Some(f.1),
-        .None => .None,
-    }
-}
-
-/// The note a press on an empty cell makes: a 16th on a synth, a hit on drums.
-priv fn new_note(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u64) -> stem.model.NoteRec {
-    let drums = match p.clips.get_view(clip) {
-        .Some(c) => kind_of(p, c.rec.track) is .Drums,
-        .None => false,
-    }
-    stem.model.NoteRec { clip, pitch, vel: KEY_VEL, start: step * STEP, len: if drums { STEP / 2 } else { STEP } }
-}
-
-/// Sounds a note for a moment, to hear what was just placed or changed.
-priv fn audition(track: stem.model.Id, kind: stem.model.TrackKind, pitch: u8, vel: u8, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>) {
-    player.with { mut p => p.note_on(track, kind, pitch, vel) }
-    if kind is .Synth { cmds.after(std.time.millis(180), Msg.NoteOff { track, pitch }) }
-}
-
-/// Writes where a dragged note has got to. Not an undo step: the whole gesture is one.
-priv fn send_note(mut s: State, d: NoteDrag, player: std.sync.Mutex<stem.engine.Player>) -> NoteDrag {
-    s.session.edit(.Note { id: d.id, rec: d.now })
-    touch(mut s)
-    resync(s, player)
-    NoteDrag { sent_at: s.frames, unsent: false, ..d }
-}
-
-/// Ends a press or drag on a note. With `cancel`, the note goes back to how it was and
-/// nothing is left to undo; otherwise everything the gesture did is one undo step.
-priv fn end_note_drag(mut s: State, cancel: bool, player: std.sync.Mutex<stem.engine.Player>) {
-    let .Some(held) = s.note_drag else { return }
-    s.note_drag = .None
-    if cancel {
-        // What the project holds is whatever the drag last wrote: write over it.
-        let wrote = match s.session.replica.project.notes.get_view(held.id) {
-            .Some(n) => n.rec != held.before,
-            .None => false,
-        }
-        if wrote { let _ = send_note(mut s, NoteDrag { now: held.before, ..held }, player) }
-        return
-    }
-    let d = if held.unsent { send_note(mut s, held, player) } else { held }
-    if d.now != d.before {
-        s.pending.push(stem.model.Change { before: .Note { id: d.id, rec: d.before }, after: .Note { id: d.id, rec: d.now } })
-    }
-}
-
-priv fn step_drag(mut s: State, clip: stem.model.Id, pitch: u8, step: u64, to: u64, up: i32, done: bool, cancel: bool, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>) {
-    let going = match s.note_drag {
-        .Some(d) => d.clip == clip && d.pitch == pitch && d.step == step,
-        .None => false,
-    }
-    if !going {
-        // A press: any gesture whose end was never heard is over.
-        end_note_drag(mut s, false, player)
-        if cancel || step >= 16 { return }
-        let .Some(c) = s.session.replica.project.clips.get_view(clip) else { return }
-        if c.rec.deleted { return }
-        let track = c.rec.track
-        let start: Option<NoteDrag> = match note_over(s.session.replica.project, clip, pitch, step) {
-            .Some(id) => match s.session.replica.project.notes.get_view(id) {
-                .Some(n) => .Some(NoteDrag { clip, pitch, step, id, before: n.rec, now: n.rec, grip: .Undecided, sent_at: s.frames, unsent: false }),
-                .None => .None,
-            },
-            .None => {
-                // An empty cell: the note is made at once, so it is seen and heard under the finger.
-                let id = s.session.replica.fresh_id()
-                let rec = new_note(s.session.replica.project, clip, pitch, step)
-                audition(track, kind_of(s.session.replica.project, track), pitch, rec.vel, mut cmds, player)
-                let made = NoteDrag { clip, pitch, step, id, before: stem.model.NoteRec { deleted: true, ..rec }, now: rec, grip: .Undecided, sent_at: 0, unsent: true }
-                .Some(send_note(mut s, made, player))
-            }
-        }
-        s.note_drag = start
-    }
-    let .Some(was) = s.note_drag else { return }
-    if cancel {
-        end_note_drag(mut s, true, player)
-        return
-    }
-    let .Some(home) = s.session.replica.project.clips.get_view(clip) else { return }
-    let track = home.rec.track
-    let synth = kind_of(s.session.replica.project, track) is .Synth
-    let made = was.before.deleted
-    // Which way the pointer first goes says what the drag is for. A drum hit has no length.
-    let grip = match was.grip {
-        .Undecided => if synth && to != step { Grip.Length } else if up >= DRAG_SLOP || up <= 0 - DRAG_SLOP { Grip.Velocity } else { Grip.Undecided },
-        .Length => Grip.Length,
-        .Velocity => Grip.Velocity,
-    }
-    let next = match grip {
-        .Length => if synth {
-            let first = was.now.start / STEP
-            let last = std.num.min(std.num.max(to, first), 15)
-            stem.model.NoteRec { len: (last + 1 - first) * STEP, ..was.now }
-        } else { was.now },
-        .Velocity => {
-            let vel = clamp_i32(was.before.vel.to_i32() + up * 127 / VEL_DRAG, 1, 127)
-            stem.model.NoteRec { vel: vel.to_u8(), ..was.now }
-        }
-        // A press and release on a note that was there takes it away.
-        .Undecided => if done && !made { stem.model.NoteRec { deleted: true, ..was.now } } else { was.now },
-    }
-    let d = if next != was.now { NoteDrag { now: next, grip, unsent: true, ..was } } else { NoteDrag { grip, ..was } }
-    let due = done || s.frames >= d.sent_at + KNOB_EVERY
-    s.note_drag = .Some(if d.unsent && due { send_note(mut s, d, player) } else { d })
-    if done {
-        // Hear how hard it now plays.
-        if grip is .Velocity { audition(track, kind_of(s.session.replica.project, track), pitch, d.now.vel, mut cmds, player) }
-        end_note_drag(mut s, false, player)
-    }
-}
-
-/// One cell of an editor row, for drawing: whether a note sounds there, how hard, and
-/// whether the note starts or ends in this cell (a long note is drawn as one bar).
-@derive(Copy, Eq)
-pub struct Cell { pub on: bool = false, pub vel: u8 = 0, pub first: bool = false, pub last: bool = false }
-
-/// The sixteen cells of `pitch` in `clip`. A note being dragged shows where the hand has it.
-pub fn row_cells(s: State, clip: stem.model.Id, pitch: u8) -> [Cell; 16] {
-    let cells: [Cell; 16] = [Cell {}; 16]
-    let p = s.session.replica.project
-    for id in p.notes.keys_view() {
-        if p.notes.get_view(id) is .Some(n) {
-            let r = match s.note_drag {
-                .Some(d) => if d.id == id { d.now } else { n.rec },
-                .None => n.rec,
-            }
-            if r.deleted || r.clip != clip || r.pitch != pitch { continue }
-            let first = r.start / STEP
-            if first >= 16 { continue }
-            let last = std.num.min((r.start + std.num.max(r.len, 1) - 1) / STEP, 15)
-            for c in first..last + 1 { cells[c] = Cell { on: true, vel: r.vel, first: c == first, last: c == last } }
-        }
-    }
-    cells
-}
-
-/// What the capture strip shows of what would be kept: which 16ths of the last bar played
-/// hold a note, and how many of the last four bars hold any.
-pub struct Heard { pub steps: [bool; 16] = [false; 16], pub bars: u64 = 0 }
-
-pub fn capture_preview(s: State) -> Heard {
-    let out = Heard {}
-    let .Some((track, _)) = armed_track(s) else { return out }
-    if s.capture.count(track) == 0 { return out }
-    let now = s.lin_micro / 1_000_000
-    let span = loop_bars(s.session.replica.project) * BAR
-    let kept = s.capture.keep(track, 4, now, span)
-    let bars: [bool; 16] = [false; 16]
-    for h in kept.hits { if h.bar < 16 { bars[h.bar] = true } }
-    for b in bars { if b { out.bars += 1 } }
-    for h in s.capture.keep(track, 1, now, span).hits { if h.step < 16 { out.steps[h.step] = true } }
-    out
-}
-
 /// Writes a typed track name to the project, if it is a name and is new.
 priv fn end_rename(mut s: State) {
     let .Some(r) = std.mem.take(mut s.rename) else { return }
@@ -1236,15 +783,6 @@ priv fn follow_now(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
     }
 }
 
-/// Selects the `n`th track (or the last, if there are fewer) and opens its first clip.
-pub fn open_track(mut s: State, n: u64) {
-    let rows = tracks(s.session.replica.project)
-    if rows.len() == 0 { return }
-    let row = rows[std.num.min(n, rows.len() - 1)].id
-    s.armed = .Some(row)
-    s.selected = nearest_clip(s.session.replica.project, row, 0)
-}
-
 /// Takes in one thing the session noticed. Returns whether the project changed.
 pub fn on_event(mut s: State, e: stem.client.Event, player: std.sync.Mutex<stem.engine.Player>) -> bool needs { std.sys.Clock } {
     match e {
@@ -1319,16 +857,6 @@ pub fn on_event(mut s: State, e: stem.client.Event, player: std.sync.Mutex<stem.
             false
         }
     }
-}
-
-/// The outline a cell is wearing: who changed it, and how much of the glow is left (1 to 0).
-pub fn glow_at(s: State, clip: stem.model.Id, pitch: u8, step: u64) -> Option<(u32, f32)> {
-    for g in s.glows {
-        if g.clip == clip && g.pitch == pitch && g.step == step && g.until > s.frames {
-            return .Some((g.client, (g.until - s.frames).to_f32() / GLOW_FRAMES.to_f32()))
-        }
-    }
-    .None
 }
 
 /// Whether handling `msg` should hand the keyboard back to the instrument keys. Pressing a
@@ -1455,7 +983,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             let clip = s.session.replica.fresh_id()
             edit_many(mut s, [
                 .Track { id, rec: stem.model.TrackRec { name, kind, order, patch } },
-                .Clip { id: clip, rec: stem.model.ClipRec { track: id, start: 0, len: BAR } },
+                .Clip { id: clip, rec: stem.model.ClipRec { track: id, start: 0 } },
             ])
             select(mut s, .Some(clip))
             resync(s, player)
@@ -1503,48 +1031,11 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             if !stays { s.selected = nearest_clip(s.session.replica.project, id, 0) }
             settle(mut s)
         }
-        Msg.Bar { track, bar } => {
-            match clip_at(s.session.replica.project, track, bar) {
-                .Some(id) => select(mut s, .Some(id)),
-                .None => {
-                    let id = s.session.replica.fresh_id()
-                    edit(mut s, .Clip { id, rec: stem.model.ClipRec { track, start: bar * BAR, len: BAR } })
-                    select(mut s, .Some(id))
-                    resync(s, player)
-                }
-            }
-        }
-        Msg.DeleteClip { id } => {
-            let gone: Option<stem.model.ClipRec> = match s.session.replica.project.clips.get_view(id) {
-                .Some(c) => .Some(stem.model.ClipRec { deleted: true, ..c.rec }),
-                .None => .None,
-            }
-            if gone is .Some(rec) { edit(mut s, .Clip { id, rec }) }
-            s.selected = .None
-            resync(s, player)
-        }
+        Msg.Bar { track, bar } => press_bar(mut s, track, bar, player),
+        Msg.DeleteClip { id } => delete_clip(mut s, id, player),
         Msg.Duplicate => duplicate(mut s, player),
         Msg.Arrow { dir } => arrow(mut s, dir),
-        Msg.ToggleStep { clip, pitch, step } => {
-            let .Some(c) = s.session.replica.project.clips.get_view(clip) else { return }
-            let track = c.rec.track
-            match note_over(s.session.replica.project, clip, pitch, step) {
-                .Some(id) => {
-                    let gone: Option<stem.model.NoteRec> = match s.session.replica.project.notes.get_view(id) {
-                        .Some(n) => .Some(stem.model.NoteRec { deleted: true, ..n.rec }),
-                        .None => .None,
-                    }
-                    if gone is .Some(rec) { edit(mut s, .Note { id, rec }) }
-                }
-                .None => {
-                    let id = s.session.replica.fresh_id()
-                    let rec = new_note(s.session.replica.project, clip, pitch, step)
-                    edit(mut s, .Note { id, rec })
-                    audition(track, kind_of(s.session.replica.project, track), pitch, rec.vel, mut cmds, player)
-                }
-            }
-            resync(s, player)
-        }
+        Msg.ToggleStep { clip, pitch, step } => toggle_step(mut s, clip, pitch, step, mut cmds, player),
         Msg.NoteOff { track, pitch } => {
             // Not if a key is holding that note.
             if (s.held.find_index { h => h.track == track && h.pitch == pitch }) is .None {

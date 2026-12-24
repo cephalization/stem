@@ -1,0 +1,144 @@
+namespace stem.model
+
+/// Ticks in one step of this size.
+pub fn StepSize.ticks(z: StepSize) -> u64 {
+    match z {
+        .Eighth => PPQ / 2,
+        .Sixteenth => PPQ / 4,
+        .ThirtySecond => PPQ / 8,
+        .EighthTriplet => PPQ / 3,
+        .SixteenthTriplet => PPQ / 6,
+    }
+}
+
+/// Whether three of these steps fill the time of two plain ones.
+pub fn StepSize.is_triplet(z: StepSize) -> bool { z is .EighthTriplet | .SixteenthTriplet }
+
+/// The size twice as fast, if there is one: 1/8 to 1/16 to 1/32, 1/8T to 1/16T.
+pub fn StepSize.finer(z: StepSize) -> Option<StepSize> {
+    match z {
+        .Eighth => .Some(.Sixteenth),
+        .Sixteenth => .Some(.ThirtySecond),
+        .EighthTriplet => .Some(.SixteenthTriplet),
+        .ThirtySecond | .SixteenthTriplet => .None,
+    }
+}
+
+/// The size half as fast, if there is one.
+pub fn StepSize.coarser(z: StepSize) -> Option<StepSize> {
+    match z {
+        .ThirtySecond => .Some(.Sixteenth),
+        .Sixteenth => .Some(.Eighth),
+        .SixteenthTriplet => .Some(.EighthTriplet),
+        .Eighth | .EighthTriplet => .None,
+    }
+}
+
+/// How many steps the clip has: `steps`, kept within `STEPS_LEAST` to `STEPS_MOST`.
+pub fn ClipRec.count(c: ClipRec) -> u64 { std.num.clamp(c.steps.to_u64(), STEPS_LEAST, STEPS_MOST) }
+
+/// Ticks in one step of the clip.
+pub fn ClipRec.step(c: ClipRec) -> u64 { c.size.ticks() }
+
+/// The clip's length in ticks: its steps times its step size. The one source of its length.
+pub fn ClipRec.len(c: ClipRec) -> u64 { c.count() * c.size.ticks() }
+
+/// The tick on the timeline at which the clip ends.
+pub fn ClipRec.end(c: ClipRec) -> u64 { c.start + c.len() }
+
+/// A clip as every clip was before clips had steps: sixteen sixteenths.
+pub fn ClipRec.is_plain(c: ClipRec) -> bool { c.count() == 16 && c.size is .Sixteenth }
+
+/// The clip's root as a pitch class, 0 (C) to 11.
+pub fn ClipRec.key(c: ClipRec) -> u8 { c.root % 12 }
+
+/// The percent of the times the note comes round that it plays, 1 to 100.
+pub fn NoteRec.odds(n: NoteRec) -> u8 { std.num.clamp(n.chance, 1u8, CHANCE_MOST) }
+
+/// How many times the note is struck across its length, 1 to 4.
+pub fn NoteRec.strikes(n: NoteRec) -> u8 { std.num.clamp(n.repeats, 1u8, REPEATS_MOST) }
+
+/// The live notes of `clip`, with their ids, in a fixed order: by start, then pitch, then id.
+pub fn Project.clip_notes(p: Project, clip: Id) -> Vec<(Id, NoteRec)> {
+    let out: Vec<(Id, NoteRec)> = []
+    for id in p.notes.keys_view() {
+        if p.notes.get_view(id) is .Some(s) {
+            if !s.rec.deleted && s.rec.clip == clip { out.push((id, s.rec)) }
+        }
+    }
+    out.sort_by { a, b =>
+        if a.1.start != b.1.start { a.1.start.cmp(b.1.start) }
+        else if a.1.pitch != b.1.pitch { a.1.pitch.cmp(b.1.pitch) }
+        else { a.0.cmp(b.0) }
+    }
+    out
+}
+
+/// A clip that is not deleted, on a track that is not deleted.
+pub fn Project.live_clip(p: Project, clip: Id) -> Option<ClipRec> {
+    let .Some(c) = p.clips.get_view(clip) else { return .None }
+    if c.rec.deleted { return .None }
+    let .Some(t) = p.tracks.get_view(c.rec.track) else { return .None }
+    if t.rec.deleted { .None } else { .Some(c.rec) }
+}
+
+/// Where the last live clip on a live track ends, in ticks; 0 with no clips.
+pub fn Project.song_end(p: Project) -> u64 {
+    let end: u64 = 0
+    for id in p.clips.keys_view() {
+        if p.live_clip(id) is .Some(c) { if c.end() > end { end = c.end() } }
+    }
+    end
+}
+
+@derive(Copy)
+priv struct Span { track: Id, start: u64, id: Id, end: u64 }
+
+/// Where each live clip stops being heard, as a tick on the timeline. Two clips on one
+/// track never sound over each other: a clip is heard from its start to its own end or to
+/// the start of the next clip on its track, whichever comes first. So where two overlap,
+/// the one that starts later plays from its start, and the earlier one does not come back
+/// after it. Of clips that start on the same tick, the one with the lowest id is heard and
+/// the others are silent (their end here is their start). The model allows overlap
+/// because two people can make it at the same moment; this is what everyone then hears.
+pub fn Project.heard_ends(p: Project) -> Map<Id, u64> {
+    let spans: Vec<Span> = []
+    for id in p.clips.keys_view() {
+        if p.clips.get_view(id) is .Some(s) {
+            if !s.rec.deleted { spans.push(Span { track: s.rec.track, start: s.rec.start, id, end: s.rec.end() }) }
+        }
+    }
+    spans.sort_by { a, b =>
+        if a.track != b.track { a.track.cmp(b.track) }
+        else if a.start != b.start { a.start.cmp(b.start) }
+        else { a.id.cmp(b.id) }
+    }
+    let out = Map.new<Id, u64>()
+    for i in 0..spans.len() {
+        let s = spans[i]
+        let end = s.end
+        if i > 0 && spans[i - 1].track == s.track && spans[i - 1].start == s.start {
+            end = s.start
+        } else {
+            // The next clip on this track that starts later.
+            let j = i + 1
+            while j < spans.len() && spans[j].track == s.track && spans[j].start == s.start { j += 1 }
+            if j < spans.len() && spans[j].track == s.track && spans[j].start < end { end = spans[j].start }
+        }
+        out.insert(s.id, end)
+    }
+    out
+}
+
+/// Whether `clip` would lie over another live clip on its track if it were `as_if`: for a
+/// timeline to refuse a move, a resize or a new clip. Touching end to start is not overlap.
+pub fn Project.overlaps(p: Project, clip: Id, as_if: ClipRec) -> bool {
+    for id in p.clips.keys_view() {
+        if id == clip { continue }
+        if p.clips.get_view(id) is .Some(s) {
+            if s.rec.deleted || s.rec.track != as_if.track { continue }
+            if s.rec.start < as_if.end() && as_if.start < s.rec.end() { return true }
+        }
+    }
+    false
+}

@@ -479,6 +479,27 @@ test "a damaged or old save is set aside and never crashes loading" {
     }
 }
 
+test "a project saved before clips had steps opens with plain clips" {
+    // The autosave of the build before this one (2026-12-23), by client 3: a tempo, a
+    // track and its mix, a one-bar clip at bar 2 with one note, and the note's ledger line.
+    let old = try { std.enc.hex_decode_vec("53544d52010306010300e8f50502030103010442617373010100020303020301bc0500f303780004030303020301801e801e00050304030303022d65d005e003000603050304010304746f6e79001a41646465642031206e6f746520c2b720426173732062617220320000000104030303022d65d005e0030104030303022d65d005e003000000")? } catch { std.Malformed { .. } => { assert false; return } }
+    let back = try { decode_replica(old)? } catch { std.Malformed { .. } => { assert false; return } }
+    let track = stem.model.Id { client: 3, seq: 1 }
+    let clip = stem.model.Id { client: 3, seq: 2 }
+    let note = stem.model.Id { client: 3, seq: 3 }
+    assert back.client == 3 && back.project.tempo.rec == 97_000
+    assert back.project.clips.get_view(clip) is .Some(c) && c.rec == stem.model.ClipRec { track, start: BAR } && c.rec.is_plain()
+    assert back.project.notes.get_view(note) is .Some(n) && n.rec.chance == 100 && n.rec.repeats == 1 && n.rec.start == 720
+    assert back.project.ledger.len() == 1
+    // Ids and stamps carry on after the old ones.
+    assert back.next_seq == 5 && back.clock == 6
+    // Written again it is today's file, and reads back the same.
+    let now = encode_replica(back)
+    assert now[4] == 2
+    let again = try { decode_replica(now)? } catch { std.Malformed { .. } => { assert false; return } }
+    assert again.project.snapshot() == back.project.snapshot()
+}
+
 priv fn host(kind: u32, mods: u32, a: i32, b: i32) -> ui.engine.HostEvent {
     ui.engine.HostEvent { kind, mods, a, b, t_ns: 1000 }
 }
@@ -1760,7 +1781,7 @@ test "an agent run is one line with its request, script and time, and undoes lik
         let player = std.sync.Mutex.new(stem.engine.Player.new())
         let low = bass(s)
         let clip = s.session.replica.fresh_id()
-        let edits: Vec<stem.model.Body> = [.Clip { id: clip, rec: stem.model.ClipRec { track: low, start: 6 * BAR, len: BAR } }]
+        let edits: Vec<stem.model.Body> = [.Clip { id: clip, rec: stem.model.ClipRec { track: low, start: 6 * BAR } }]
         for i in 0..6 {
             let id = s.session.replica.fresh_id()
             edits.push(.Note { id, rec: stem.model.NoteRec { clip, pitch: 45, vel: 100, start: i * 2 * STEP, len: STEP } })
@@ -1880,4 +1901,75 @@ test "words: counts carry their unit, and a kept phrase reads as a ledger line" 
     assert w_midi(1) == "1 MIDI input" && w_midi(2) == "2 MIDI inputs"
     assert w_kept(6, "Bass", 3) == "Kept 6 notes · Bass bar 3"
     assert w_clip_title("Bass", 7) == "Bass · bar 7" && w_note(57) == "A3" && w_pan(-500) == "L50"
+}
+
+test "a clip that is not sixteen sixteenths is found, drawn and left unchanged by this editor" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        // Twelve eighth-note triplets in D dorian, starting a beat into bar 3.
+        let clip = s.session.replica.fresh_id()
+        let rec = stem.model.ClipRec { track: low, start: 2 * BAR + stem.model.PPQ, steps: 12, size: .EighthTriplet, scale: .Dorian, root: 2 }
+        s.session.edit(.Clip { id: clip, rec })
+        let note = s.session.replica.fresh_id()
+        s.session.edit(.Note { id: note, rec: stem.model.NoteRec { clip, pitch: 45, vel: 100, start: 320, len: 320, chance: 40, repeats: 2 } })
+        // It sits in the lane of the bar it starts in, and can be selected there.
+        assert clip_at(s.session.replica.project, low, 2) == .Some(clip)
+        assert clip_place(s.session.replica.project, clip) == .Some((low, 2u64))
+        send(mut s, .Bar { track: low, bar: 2 }, player)
+        assert s.selected == .Some(clip)
+        // The loop runs to the end of the bar it ends in: 2 bars and a beat, plus 12 * 320 ticks.
+        assert used_bars(s.session.replica.project) == 4
+        // It draws, with its note on the row and cells of the sixteenth grid it overlaps.
+        let scene = laid_out(s, WINDOW_W, WINDOW_H)
+        assert scene.rect_of(main_node().child("editor-wrap").child("editor").child("grid").child("rows").index(14)) is .Some(_)
+        let cells = row_cells(s, clip, 45)
+        assert cells[1].on && cells[2].on && !cells[0].on && !cells[3].on
+        // Presses in the grid change nothing: no note made, none removed, no ledger line.
+        let lines = s.session.replica.project.ledger.len()
+        send(mut s, .ToggleStep { clip, pitch: 48, step: 0 }, player)
+        send(mut s, .ToggleStep { clip, pitch: 45, step: 1 }, player)
+        send(mut s, drag(clip, 50, 4, 6, 0, true), player)
+        assert s.session.replica.project.clip_notes(clip).len() == 1
+        assert s.session.replica.project.notes.get_view(note) is .Some(n) && n.rec.chance == 40 && n.rec.repeats == 2 && n.rec.start == 320
+        assert s.session.replica.project.ledger.len() == lines
+        // Duplicating it carries its steps, size, scale, and its note's chance and repeats.
+        send(mut s, .Duplicate, player)
+        let .Some(copy) = s.selected else { assert false; return }
+        assert copy != clip
+        assert s.session.replica.project.clips.get_view(copy) is .Some(c) && c.rec.steps == 12 && c.rec.size is .EighthTriplet && c.rec.scale is .Dorian && c.rec.root == 2
+        let copied = s.session.replica.project.clip_notes(copy)
+        assert copied.len() == 1 && copied[0].1.chance == 40 && copied[0].1.repeats == 2
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "ledger words for the note tools, and for a clip whose steps or key changed" {
+    assert words_quantized(6, "Bass") == "Quantized 6 notes · Bass" && words_quantized(1, "Bass") == "Quantized 1 note · Bass"
+    assert words_shifted(true, "Bass") == "Shifted left · Bass" && words_shifted(false, "Bass") == "Shifted right · Bass"
+    assert words_doubled_speed("Bass") == "Doubled speed · Bass" && words_halved_speed("Bass") == "Halved speed · Bass"
+    assert words_doubled_clip("Bass") == "Doubled clip · Bass"
+    assert words_transposed(2, "Bass") == "Transposed up 2 semitones · Bass" && words_transposed(-1, "Bass") == "Transposed down 1 semitone · Bass"
+    assert words_transposed_scale(1, "Bass") == "Transposed up 1 scale step · Bass" && words_transposed_scale(-3, "Bass") == "Transposed down 3 scale steps · Bass"
+    assert words_transposed_scale(0, "Bass") == "Moved into scale · Bass"
+    assert words_set_steps(32, "Bass") == "Set 32 steps · Bass" && words_set_steps(1, "Bass") == "Set 1 step · Bass"
+    assert words_set_step_size(.EighthTriplet, "Bass") == "Set step size 1/8T · Bass"
+    assert words_set_key(.Major, 2, "Bass") == "Set key D major · Bass"
+    assert words_set_chance(50, "Bass") == "Set chance 50% · Bass" && words_set_repeats(3, "Bass") == "Set repeats 3 · Bass"
+
+    // Left to itself, the ledger tells a clip's new length as a resize and anything else
+    // about it as a change.
+    let s = fresh()
+    let p = s.session.replica.project
+    let low = tracks(p)[1].id
+    let .Some(clip) = clip_at(p, low, 0) else { assert false; return }
+    let .Some(c) = p.clips.get_view(clip) else { assert false; return }
+    let was: stem.model.Body = .Clip { id: clip, rec: c.rec }
+    let shorter = stem.model.Change { before: was.clone(), after: .Clip { id: clip, rec: stem.model.ClipRec { steps: 8, ..c.rec } } }
+    assert ledger_line(p, [shorter.clone()]) == "Resized clip · Bass bar 1"
+    assert change_lines(p, [shorter]) == ["Bass bar 1 · clip resized"]
+    let key = stem.model.Change { before: was.clone(), after: .Clip { id: clip, rec: stem.model.ClipRec { scale: .Major, root: 0, ..c.rec } } }
+    assert ledger_line(p, [key.clone()]) == "Changed clip · Bass bar 1"
+    assert change_lines(p, [key]) == ["Bass bar 1 · clip changed"]
 }

@@ -81,6 +81,7 @@ pub fn words_line(f: Fact) -> str {
             .Removed => "Removed clip · ${words_bar(track, bar)}",
             .Moved => "Moved clip · ${words_bar(track, bar)}",
             .Resized => "Resized clip · ${words_bar(track, bar)}",
+            .Changed => "Changed clip · ${words_bar(track, bar)}",
         },
         Fact.Notes { did, count, track, bar, .. } => words_notes_line(did, count, words_bar(track, bar)),
     }
@@ -101,6 +102,56 @@ pub fn words_duplicated(track: str, bar: u64) -> str { "Duplicated clip · ${wor
 /// The line for a played phrase that was kept: `Kept 4 notes · Bass bar 2`. `bar` is the
 /// first bar it landed in.
 pub fn words_kept(count: u64, track: str, bar: u64) -> str { "Kept ${words_notes(count)} · ${words_bar(track, bar)}" }
+
+// The lines of the note tools (`stem.model` `*_edits`). `track` is the clip's track. A
+// tool is one line however many notes it touched; whoever runs one sets the line.
+
+/// `Quantized 6 notes · Bass`. `count` is how many notes moved.
+pub fn words_quantized(count: u64, track: str) -> str { "Quantized ${words_notes(count)} · $track" }
+
+/// `Shifted left · Bass`, `Shifted right · Bass`.
+pub fn words_shifted(left: bool, track: str) -> str { if left { "Shifted left · $track" } else { "Shifted right · $track" } }
+
+/// The pattern made twice as fast, or half as fast.
+pub fn words_doubled_speed(track: str) -> str { "Doubled speed · $track" }
+pub fn words_halved_speed(track: str) -> str { "Halved speed · $track" }
+
+/// The clip made twice as long, its pattern repeated.
+pub fn words_doubled_clip(track: str) -> str { "Doubled clip · $track" }
+
+/// `2 semitones`, `1 semitone`.
+pub fn words_semitones(count: u64) -> str { if count == 1 { "1 semitone" } else { "$count semitones" } }
+
+/// `2 scale steps`, `1 scale step`.
+pub fn words_scale_steps(count: u64) -> str { if count == 1 { "1 scale step" } else { "$count scale steps" } }
+
+/// `Transposed up 2 semitones · Bass`, `Transposed down 1 semitone · Bass`.
+pub fn words_transposed(semitones: i64, track: str) -> str {
+    if semitones < 0 { "Transposed down ${words_semitones((0 - semitones).to_u64())} · $track" } else { "Transposed up ${words_semitones(semitones.to_u64())} · $track" }
+}
+
+/// `Transposed up 2 scale steps · Bass`. With no steps, the notes were only put in the
+/// scale: `Moved into scale · Bass`.
+pub fn words_transposed_scale(degrees: i64, track: str) -> str {
+    if degrees == 0 { "Moved into scale · $track" }
+    else if degrees < 0 { "Transposed down ${words_scale_steps((0 - degrees).to_u64())} · $track" }
+    else { "Transposed up ${words_scale_steps(degrees.to_u64())} · $track" }
+}
+
+/// `Set 32 steps · Bass`, `Set 1 step · Bass`.
+pub fn words_set_steps(steps: u64, track: str) -> str { if steps == 1 { "Set 1 step · $track" } else { "Set $steps steps · $track" } }
+
+/// `Set step size 1/8T · Bass`.
+pub fn words_set_step_size(size: stem.model.StepSize, track: str) -> str { "Set step size ${size.name()} · $track" }
+
+/// `Set key D major · Bass`.
+pub fn words_set_key(scale: stem.model.Scale, root: u8, track: str) -> str { "Set key ${stem.model.key_name(scale, root)} · $track" }
+
+/// `Set chance 50% · Bass`.
+pub fn words_set_chance(percent: u64, track: str) -> str { "Set chance $percent% · $track" }
+
+/// `Set repeats 3 · Bass`.
+pub fn words_set_repeats(repeats: u64, track: str) -> str { "Set repeats $repeats · $track" }
 
 /// The line for an action that did several unlike things: `Made 4 changes`.
 pub fn words_several(count: u64) -> str { "Made $count changes" }
@@ -125,6 +176,7 @@ pub fn words_change(f: Fact) -> str {
             .Removed => "${words_bar(track, bar)} · clip removed",
             .Moved => "${words_bar(track, bar)} · clip moved",
             .Resized => "${words_bar(track, bar)} · clip resized",
+            .Changed => "${words_bar(track, bar)} · clip changed",
         },
         Fact.Notes { did, count, track, bar, .. } => match did {
             .Added => "${words_bar(track, bar)} · ${words_notes(count)} added",

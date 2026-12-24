@@ -40,7 +40,7 @@ test "the demo is four tracks of eight one-bar clips, on the rows and steps the 
         for c in p.clips.values_view() {
             if c.rec.track == lane.track {
                 clips += 1
-                assert c.rec.len == BAR && c.rec.start % BAR == 0
+                assert c.rec.len() == BAR && c.rec.is_plain() && c.rec.start % BAR == 0
             }
         }
         assert clips == 8

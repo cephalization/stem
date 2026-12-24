@@ -68,7 +68,7 @@ test "a snapshot rebuilds the project and survives the wire format" {
     r.commit(.Track { id: t, rec: TrackRec { name: "Bass", kind: .Synth, order: 1, patch: PATCH_LEAD } })
     r.commit(.Mix { id: t, rec: MixRec { gain_milli: 500, mute: true, pan_milli: -250, reverb_milli: 300, delay_milli: 450 } })
     let c = r.fresh_id()
-    r.commit(.Clip { id: c, rec: ClipRec { track: t, start: 0, len: 4 * PPQ } })
+    r.commit(.Clip { id: c, rec: ClipRec { track: t, start: 0 } })
     let n = r.fresh_id()
     r.commit(.Note { id: n, rec: note(c, 36, 480) })
     r.commit(.Tempo { milli_bpm: 128_000 })
@@ -98,7 +98,7 @@ priv fn draw_op(mut t: std.Tape) -> Op {
         0 => Body.Tempo { milli_bpm: 60_000 + x.to_u32() * 500 },
         1 => Body.Track { id, rec: TrackRec { name: "t$x", kind: if x % 2 == 0 { .Drums } else { .Synth }, order: x.to_u32(), deleted: gone, patch: x.to_u8() % 5 } },
         2 => Body.Mix { id, rec: MixRec { gain_milli: x.to_u32() * 5, mute: gone, pan_milli: x.to_i32() * 10 - 1000, reverb_milli: x.to_u32(), delay_milli: x.to_u32() * 3 } },
-        3 => Body.Clip { id, rec: ClipRec { track: other, start: x * 10, len: 960, deleted: gone } },
+        3 => Body.Clip { id, rec: ClipRec { track: other, start: x * 10, steps: 4, deleted: gone } },
         4 => Body.Note { id, rec: NoteRec { clip: other, pitch: x.to_u8() % 128, vel: 90, start: x, len: 120, deleted: gone } },
         // A line keeps the number it was made with, whoever rewrites it: here it follows from the id.
         _ => Body.Entry { id, rec: EntryRec {
@@ -241,7 +241,7 @@ test "anyone can undo anyone's line and bring it back, and everyone sees it undo
     let n = a.fresh_id()
     let made = act(mut a, "tony", "Added track · Bass", [
         .Track { id: t, rec: TrackRec { name: "Bass", kind: .Synth, order: 0 } },
-        .Clip { id: c, rec: ClipRec { track: t, start: 0, len: 4 * PPQ } },
+        .Clip { id: c, rec: ClipRec { track: t, start: 0 } },
         .Note { id: n, rec: note(c, 45, 0) },
     ], mut sent)
     deliver(mut b, sent)

@@ -1,0 +1,74 @@
+namespace stem.model
+
+// Projects saved before clips had steps (2026-12-23). A clip then stored its length and
+// a note had no chance or repeats. The old records are kept here only so that an old
+// file still opens; nothing writes them. The wire speaks only the new records.
+
+@derive(Copy, Eq, bind.Pack)
+priv struct OldClipRec { track: Id, start: u64, len: u64, deleted: bool }
+
+@derive(Copy, Eq, bind.Pack)
+priv struct OldNoteRec { clip: Id, pitch: u8, vel: u8, start: u64, len: u64, deleted: bool }
+
+@derive(Eq, bind.Pack)
+priv enum OldBody {
+    Tempo { milli_bpm: u32 },
+    Track { id: Id, rec: TrackRec },
+    Mix { id: Id, rec: MixRec },
+    Clip { id: Id, rec: OldClipRec },
+    Note { id: Id, rec: OldNoteRec },
+    Entry { id: Id, rec: OldEntryRec },
+}
+
+@derive(Eq, bind.Pack)
+priv struct OldChange { before: OldBody, after: OldBody }
+
+@derive(Eq, bind.Pack)
+priv struct OldEntryRec {
+    number: u32
+    by: u32
+    name: str
+    agent: bool
+    line: str
+    request: str
+    script: str
+    ms: u32
+    changes: Vec<OldChange>
+    undone: bool
+    undone_by: str
+}
+
+/// An edit as files held it before clips had steps. Unpack a file's edits as these and
+/// call `now` on each.
+@derive(Eq, bind.Pack)
+pub struct OldOp { priv stamp: Stamp, priv body: OldBody }
+
+/// An old clip as a new one: sixteenths, as many as its length held (one bar was 16), in
+/// A minor pentatonic, which is all the editor then showed.
+priv fn OldClipRec.now(c: OldClipRec) -> ClipRec {
+    let step = StepSize.Sixteenth.ticks()
+    let steps = std.num.clamp((c.len + step - 1) / step, STEPS_LEAST, STEPS_MOST).to_u8()
+    ClipRec { track: c.track, start: c.start, steps, deleted: c.deleted }
+}
+
+priv fn OldBody.now(b: OldBody) -> Body {
+    match b {
+        OldBody.Tempo { milli_bpm } => .Tempo { milli_bpm },
+        OldBody.Track { id, rec } => .Track { id, rec: rec.clone() },
+        OldBody.Mix { id, rec } => .Mix { id, rec },
+        OldBody.Clip { id, rec } => .Clip { id, rec: rec.now() },
+        OldBody.Note { id, rec } => .Note { id, rec: NoteRec { clip: rec.clip, pitch: rec.pitch, vel: rec.vel, start: rec.start, len: rec.len, deleted: rec.deleted } },
+        OldBody.Entry { id, rec } => {
+            let changes: Vec<Change> = []
+            for c in rec.changes { changes.push(Change { before: c.before.now(), after: c.after.now() }) }
+            .Entry { id, rec: EntryRec {
+                number: rec.number, by: rec.by, name: rec.name.clone(), agent: rec.agent, line: rec.line.clone(),
+                request: rec.request.clone(), script: rec.script.clone(), ms: rec.ms, changes: move changes,
+                undone: rec.undone, undone_by: rec.undone_by.clone(),
+            } }
+        }
+    }
+}
+
+/// The same edit in today's records, with the same stamp.
+pub fn OldOp.now(o: OldOp) -> Op { Op { stamp: o.stamp, body: o.body.now() } }

@@ -1,0 +1,98 @@
+namespace stem
+
+// The selected track's strip, drawn at the top of the lower pane: its name, its sound and
+// its faders. `fader_face` is in `view.blood`, where the swing fader shares it.
+
+/// What a fader shows beside its name.
+pub fn knob_text(knob: Knob, value: i32) -> str {
+    match knob {
+        .Pan => w_pan(value),
+        _ => "${value / 10}",
+    }
+}
+
+/// Where a fader lands for a pointer at `ratio` (0 to 1) along it: whole percents, and a
+/// pan that settles in the centre when it is near it.
+pub fn knob_at(knob: Knob, ratio: f32) -> i32 {
+    let (low, high) = knob_range(knob)
+    let raw = low + std.f32.round(std.f32.clamp(ratio, 0.0, 1.0) * (high - low).to_f32() / 10.0).to_i32() * 10
+    if knob is .Pan && raw > -80 && raw < 80 { 0 } else { raw }
+}
+
+/// A fader: press or drag anywhere along it. The level fills from the left, or from the
+/// centre for pan.
+priv fn fader(mut v: ui.View<Msg>, key: str, name: str, track: stem.model.Id, knob: Knob, mix: stem.model.MixRec) {
+    let value = knob_value(mix, knob)
+    let (low, high) = knob_range(knob)
+    let ratio = (value - low).to_f32() / (high - low).to_f32()
+    v.stack(key, ui.Box { w: .Fixed(FADER_W), h: .Fixed(TOUCH), style: fader_style(mut v) }) { mut v =>
+        v.on_drag { ev =>
+            let done = ev.kind is .End || ev.kind is .Cancel
+            let to = if ev.kind is .Cancel { value } else { knob_at(knob, ev.ratio_x()) }
+            if to == value && !done { .None } else { .Some(Msg.Knob { track, knob, value: to, done }) }
+        }
+        fader_face(mut v, .Some(name.clone()), knob_text(knob, value), ratio, knob is .Pan, FADER_W)
+    }
+}
+
+/// The selected track's controls: its name, its sound, its faders. Each is one edit to the
+/// project, so everyone hears it and it can be undone.
+priv fn strip(s: State, mut v: ui.View<Msg>, w: f32) {
+    let p = s.session.replica.project
+    let .Some((track, kind)) = armed_track(s) else { return }
+    let .Some(t) = p.tracks.get_view(track) else { return }
+    // A fader shows where the hand has it, which may be a moment ahead of the project.
+    let mix = match s.drag {
+        .Some(d) => if d.track == track { d.now } else { p.mix(track) },
+        .None => p.mix(track),
+    }
+    let name = match s.rename {
+        .Some(r) => if r.track == track { r.text.clone() } else { t.rec.name.clone() },
+        .None => t.rec.name.clone(),
+    }
+    // A strip is wider than a narrow pane: its faders then take a row of their own.
+    let two_rows = w < (if kind is .Synth { STRIP_W } else { DRUM_STRIP_W })
+    // And narrower still, the sounds take one too.
+    let three_rows = kind is .Synth && w < PATCH_W
+    v.row("strip", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: INSET, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.rect("swatch", ui.Box { w: .Fixed(STRIPE), h: .Fixed(SWATCH_H), style: fill_style(mut v, track_hue(track)) })
+        // One field per track, so the caret and its history never carry from one to another.
+        let key = "name-${track.client}-${track.seq}"
+        let field = v.scope_id().child(key)
+        v.field(key, W_NAME_HINT, name, ui.FieldSpec { w: .Fixed(NAME_W), h: .Fixed(TOUCH), style: field_style(mut v, field) }) { move text => Msg.NameText { track, text: move text } }
+        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.NameDone)
+        // The arrows that move from track to track.
+        v.row("keys", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
+            cap(mut v, "up", W_KEY_UP)
+            cap(mut v, "down", W_KEY_DOWN)
+        }
+        if kind is .Synth && !three_rows { patches(mut v, track, t.rec.patch) }
+        if !two_rows { faders(mut v, track, mix) }
+        v.space()
+        // Deleting is rare and cannot be missed by accident: quiet, and at the far edge.
+        pill(mut v, "del-track", W_DELETE_TRACK, .None, .Danger, Msg.DeleteTrack { id: track })
+    }
+    if three_rows {
+        v.row("strip1", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: INSET + STRIPE + SP8, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v => patches(mut v, track, t.rec.patch) }
+    }
+    if two_rows {
+        v.row("strip2", ui.Box { gap: SP8, align: .Center, pad: ui.Insets { left: INSET + STRIPE + SP8, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v => faders(mut v, track, mix) }
+    }
+}
+
+/// The sounds a synth track can have; the one it has is lit.
+priv fn patches(mut v: ui.View<Msg>, track: stem.model.Id, patch: u8) {
+    let now = stem.engine.patch_index(patch)
+    v.row("patch", ui.Box { w: .Hug, gap: SP4 }) { mut v =>
+        for i in 0..stem.model.PATCH_NAMES.len() {
+            pill(mut v, "p$i", stem.model.PATCH_NAMES[i], .None, if now.to_u64() == i { Press.Lit } else { Press.Plain }, Msg.SetPatch { track, patch: i.to_u8() })
+        }
+    }
+}
+
+priv fn faders(mut v: ui.View<Msg>, track: stem.model.Id, mix: stem.model.MixRec) {
+    fader(mut v, "gain", W_GAIN, track, .Gain, mix)
+    fader(mut v, "pan", W_PAN, track, .Pan, mix)
+    fader(mut v, "reverb", W_REVERB, track, .Reverb, mix)
+    fader(mut v, "delay", W_DELAY, track, .Delay, mix)
+}
