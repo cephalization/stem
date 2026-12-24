@@ -43,21 +43,22 @@ priv struct Desk {
     clock: u64
     max_edits: u64
     edits: Vec<stem.model.Body>
-    lines: Vec<str>
+    /// One for each call that changed something: `Desk.say`.
+    told: Vec<Told>
     /// Set once the edit limit is hit. It stays set even if the script catches the error,
     /// so a run that went over never comes back as done.
     over: bool = false
 }
 
 priv fn desk_empty() -> Desk {
-    Desk { project: stem.model.Project.new(), client: 0, next_seq: 1, clock: 0, max_edits: 0, edits: [], lines: [] }
+    Desk { project: stem.model.Project.new(), client: 0, next_seq: 1, clock: 0, max_edits: 0, edits: [], told: [] }
 }
 
 priv fn desk_open(ops: Vec<stem.model.Op>, ctx: Context, limits: Limits) -> Desk {
     let copy = stem.model.Project.new()
     for op in ops { copy.apply(op) }
     let clock = copy.latest()
-    Desk { project: move copy, client: ctx.client, next_seq: ctx.next_seq, clock, max_edits: limits.max_edits, edits: [], lines: [] }
+    Desk { project: move copy, client: ctx.client, next_seq: ctx.next_seq, clock, max_edits: limits.max_edits, edits: [], told: [] }
 }
 
 priv fn Desk.fresh_id(mut d: Desk) -> stem.model.Id {
@@ -213,6 +214,9 @@ priv fn Desk.blocker(d: Desk, track: stem.model.Id, start: u64, end: u64, skip: 
 
 /// Refuses a clip that would lie over another, naming the one in the way.
 priv fn Desk.fits(d: Desk, row: Row, rec: stem.model.ClipRec, skip: Vec<stem.model.Id>) fails { Wrong } {
+    if rec.end() > BARS * BAR {
+        fail bad("A clip from ${clip_name(row.name, rec.start)} to ${spot_name(rec.end())} would pass the end of the song. The last bar is ${BARS}.")
+    }
     if d.blocker(row.id, rec.start, rec.end(), skip) is .Some(b) {
         fail bad("A clip from ${clip_name(row.name, rec.start)} to ${spot_name(rec.end())} would overlap the clip at ${spot_name(b.rec.start)}. ${d.have(row)}")
     }
@@ -720,10 +724,19 @@ pub const FUNCTIONS: [str; 36] = [
     "doubleSpeed", "halveSpeed", "doubleLength",
 ]
 
+/// Notes a change the song as a whole had, or a track's mix: one line.
+priv fn Desk.say(mut d: Desk, text: str, track: str) { d.told.push(Told { text: text.clone(), track: track.clone() }) }
+
+/// Notes a change to the clip of `track` that starts at `start`: `notes` of them, for a
+/// deed that counts notes.
+priv fn Desk.say_clip(mut d: Desk, text: str, deed: Deed, notes: u64, track: str, start: u64) {
+    d.told.push(Told { text: text.clone(), deed, notes, track: track.clone(), start: .Some(start) })
+}
+
 priv fn Desk.set_mix(mut d: Desk, row: Row, rec: stem.model.MixRec, line: str) fails { Wrong } {
     if rec == row.mix { return }
     d.write(.Mix { id: row.id, rec })?
-    d.lines.push(line.clone())
+    d.say(line, row.name)
 }
 
 priv fn milli(x: f64) -> i64 { std.f64.round(x * 10.0).to_i64() }
@@ -831,7 +844,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         let milli_bpm = std.f64.round(bpm * 1000.0).to_u32()
         if milli_bpm != d.project.tempo.rec {
             d.write(.Tempo { milli_bpm })?
-            d.lines.push(line_tempo(milli_bpm.to_f64() / 1000.0))
+            d.say(line_tempo(milli_bpm.to_f64() / 1000.0), "")
         }
         return ps.Value.Undefined
     }
@@ -840,7 +853,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         let m = milli(swing).to_u32()
         if m != d.project.swing() {
             d.write(stem.model.swing_edit(m))?
-            d.lines.push(line_swing(m.to_f64() / 10.0))
+            d.say(line_swing(m.to_f64() / 10.0), "")
         }
         return ps.Value.Undefined
     }
@@ -858,7 +871,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         let id = d.fresh_id()
         let order = d.next_order()
         d.write(.Track { id, rec: stem.model.TrackRec { name: track_name.clone(), kind, order, patch } })?
-        d.lines.push(line_track_added(track_name))
+        d.told.push(Told { text: line_track_added(track_name), deed: .TrackAdded, track: track_name.clone() })
         for row in d.rows() { if row.id == id { return d.track_value(row) } }
         return ps.Value.Undefined
     }
@@ -872,14 +885,14 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         if to != row.name {
             let rec = d.track_rec(row.id)?
             d.write(.Track { id: row.id, rec: stem.model.TrackRec { name: to.clone(), ..rec } })?
-            d.lines.push(line_track_renamed(row.name, to))
+            d.say(line_track_renamed(row.name, to), to)
         }
         return ps.Value.Undefined
     }
     if name == "removeTrack" {
         let rec = d.track_rec(row.id)?
         d.write(.Track { id: row.id, rec: stem.model.TrackRec { deleted: true, ..rec } })?
-        d.lines.push(line_track_removed(row.name))
+        d.told.push(Told { text: line_track_removed(row.name), deed: .TrackRemoved, track: row.name.clone() })
         return ps.Value.Undefined
     }
     if name == "setSound" {
@@ -891,7 +904,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         if patch != row.patch {
             let rec = d.track_rec(row.id)?
             d.write(.Track { id: row.id, rec: stem.model.TrackRec { patch, ..rec } })?
-            d.lines.push(line_sound(row.name, patch_name(patch)))
+            d.say(line_sound(row.name, patch_name(patch)), row.name)
         }
         return ps.Value.Undefined
     }
@@ -928,11 +941,12 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         if d.pick(row, Place { tick: place.tick, exact: true })? is .Some(_) {
             fail bad("${clip_name(row.name, place.tick)} already has a clip. Change it with song.setClip, or write its notes with song.setNotes.")
         }
-        let rec = clip_of(arg(args, 2), stem.model.ClipRec { track: row.id, start: place.tick })?
+        // With no key given it takes the key a person's new clip would: `Project.in_key`.
+        let rec = clip_of(arg(args, 2), d.project.in_key(stem.model.ClipRec { track: row.id, start: place.tick }))?
         d.fits(row, rec, [])?
         let id = d.fresh_id()
         d.write(.Clip { id, rec })?
-        d.lines.push(line_clip_added(clip_name(row.name, rec.start)))
+        d.say_clip(line_clip_added(clip_name(row.name, rec.start)), .ClipAdded, 0, row.name, rec.start)
         return d.clip_now(row, id)
     }
     if name == "setNotes" || name == "addNotes" || name == "hits" {
@@ -943,7 +957,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         let rec = match found {
             .Some(s) => s.rec,
             .None => {
-                let fresh = stem.model.ClipRec { track: row.id, start: place.tick }
+                let fresh = d.project.in_key(stem.model.ClipRec { track: row.id, start: place.tick })
                 if d.blocker(row.id, fresh.start, fresh.end(), []) is .Some(_) { fail d.no_clip(row, place) }
                 fresh
             }
@@ -961,16 +975,23 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         let recs: Vec<stem.model.NoteRec> = []
         for r in drafts { recs.push(stem.model.NoteRec { clip, ..r }) }
         let have = d.notes(clip, true)
+        let held = have.len()
         if name == "setNotes" {
             let n = d.replace_notes(recs, move have)?
             let total = d.notes(clip, true).len()
-            if n > 0 || found is .None { d.lines.push(line_notes_set(total, at)) }
+            // Notes put in a clip that held none were added, as a person's would be.
+            if n > 0 || found is .None {
+                if held == 0 && total > 0 { d.say_clip(line_notes_added(total, at), .Added, total, row.name, rec.start) }
+                else if held == 0 { d.say_clip(line_clip_added(at), .ClipAdded, 0, row.name, rec.start) }
+                else if total == 0 { d.say_clip(line_notes_removed(held, at), .Removed, held, row.name, rec.start) }
+                else { d.say_clip(line_notes_set(total, at), .Wrote, total, row.name, rec.start) }
+            }
             return ps.num(total.to_f64())
         }
         let (added, changed) = d.put_notes(recs, move have)?
-        if added > 0 { d.lines.push(line_notes_added(added, at)) }
-        if changed > 0 { d.lines.push(line_notes_changed(changed, at)) }
-        if added + changed == 0 && found is .None { d.lines.push(line_clip_added(at)) }
+        if added > 0 { d.say_clip(line_notes_added(added, at), .Added, added, row.name, rec.start) }
+        if changed > 0 { d.say_clip(line_notes_changed(changed, at), .Changed, changed, row.name, rec.start) }
+        if added + changed == 0 && found is .None { d.say_clip(line_clip_added(at), .ClipAdded, 0, row.name, rec.start) }
         return ps.num((added + changed).to_f64())
     }
 
@@ -987,7 +1008,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
     }
     if name == "removeClip" {
         d.delete_clip(spot)?
-        d.lines.push(line_clip_removed(at))
+        d.say_clip(line_clip_removed(at), .Other, 0, row.name, c.start)
         return ps.Value.Undefined
     }
     if name == "setClip" {
@@ -995,9 +1016,9 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         if rec == c { return d.clip_now(row, clip) }
         if rec.end() > c.end() { d.fits(row, rec, [clip])? }
         d.write(.Clip { id: clip, rec })?
-        if rec.steps != c.steps { d.lines.push(line_steps(rec.count(), at)) }
-        if rec.size != c.size { d.lines.push(line_step_size(rec.size, at)) }
-        if rec.scale != c.scale || rec.root != c.root { d.lines.push(line_key(rec.scale, rec.root, at)) }
+        if rec.steps != c.steps { d.say_clip(line_steps(rec.count(), at), .Other, 0, row.name, c.start) }
+        if rec.size != c.size { d.say_clip(line_step_size(rec.size, at), .Other, 0, row.name, c.start) }
+        if rec.scale != c.scale || rec.root != c.root { d.say_clip(line_key(rec.scale, rec.root, at), .Other, 0, row.name, c.start) }
         return d.clip_now(row, clip)
     }
     if name == "copyClip" || name == "moveClip" {
@@ -1015,7 +1036,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         if name == "moveClip" {
             if old is .Some(o) { d.delete_clip(o)? }
             d.write(.Clip { id: clip, rec })?
-            d.lines.push(line_clip_moved(row.name, c.start, to_row.name, to.tick))
+            d.say_clip(line_clip_moved(row.name, c.start, to_row.name, to.tick), .Other, 0, to_row.name, to.tick)
             return d.clip_now(to_row, clip)
         }
         let before = d.edits.len()
@@ -1034,7 +1055,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         for n in d.notes(clip, false) { recs.push(stem.model.NoteRec { clip: made, ..n.rec }) }
         let have = d.notes(made, false)
         let _ = d.replace_notes(recs, move have)?
-        if d.edits.len() > before { d.lines.push(line_clip_copied(row.name, c.start, to_row.name, to.tick)) }
+        if d.edits.len() > before { d.say_clip(line_clip_copied(row.name, c.start, to_row.name, to.tick), .Other, 0, to_row.name, to.tick) }
         return d.clip_now(to_row, made)
     }
     if name == "removeNotes" || name == "changeNotes" {
@@ -1046,7 +1067,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
                 d.write(.Note { id: note.id, rec: stem.model.NoteRec { deleted: true, ..note.rec } })?
                 n += 1
             }
-            if n > 0 { d.lines.push(line_notes_removed(n, at)) }
+            if n > 0 { d.say_clip(line_notes_removed(n, at), .Removed, n, row.name, c.start) }
             return ps.num(n.to_f64())
         }
         let tweak = tweak_of(arg(args, 3))?
@@ -1061,7 +1082,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
             d.write(.Note { id: note.id, rec })?
             n += 1
         }
-        if n > 0 { d.lines.push(tweak_line(tweak, n, at)) }
+        if n > 0 { d.say_clip(tweak_line(tweak, n, at), .Changed, n, row.name, c.start) }
         return ps.num(n.to_f64())
     }
 
@@ -1070,14 +1091,14 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         let strength = if given(args, 2) { whole(arg(args, 2), "Strength", 1, 100)? } else { 100 }
         let edits = d.project.quantize_edits(clip, strength.to_u32())
         d.write_all(edits)?
-        if !edits.is_empty() { d.lines.push(line_quantized(edits.len(), at)) }
+        if !edits.is_empty() { d.say_clip(line_quantized(edits.len(), at), .Quantized, edits.len(), row.name, c.start) }
         return ps.num(edits.len().to_f64())
     }
     if name == "shift" {
         let by = whole(arg(args, 2), "Steps", 0 - stem.model.STEPS_MOST.to_i64(), stem.model.STEPS_MOST.to_i64())?
         let edits = d.project.shift_edits(clip, by)
         d.write_all(edits)?
-        if !edits.is_empty() { d.lines.push(line_shifted(by, at)) }
+        if !edits.is_empty() { d.say_clip(line_shifted(by, at), .Other, 0, row.name, c.start) }
         return ps.num(edits.len().to_f64())
     }
     if name == "transpose" || name == "transposeScale" {
@@ -1098,13 +1119,13 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         }
         let edits = if name == "transpose" { d.project.transpose_edits(clip, by, PITCH_LOW, PITCH_HIGH) } else { d.project.transpose_scale_edits(clip, by, PITCH_LOW, PITCH_HIGH) }
         d.write_all(edits)?
-        if !edits.is_empty() { d.lines.push(if name == "transpose" { line_transposed(by, at) } else { line_transposed_scale(by, at) }) }
+        if !edits.is_empty() { d.say_clip(if name == "transpose" { line_transposed(by, at) } else { line_transposed_scale(by, at) }, .Other, 0, row.name, c.start) }
         return ps.num(edits.len().to_f64())
     }
     if name == "doubleSpeed" {
         let edits = d.project.double_speed_edits(clip)
         d.write_all(edits)?
-        if !edits.is_empty() { d.lines.push(line_doubled_speed(at)) }
+        if !edits.is_empty() { d.say_clip(line_doubled_speed(at), .Other, 0, row.name, c.start) }
         return d.clip_now(row, clip)
     }
     if name == "halveSpeed" || name == "doubleLength" {
@@ -1130,7 +1151,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
             d.project.double_length_edits(clip, ids)
         }
         d.write_all(edits)?
-        if !edits.is_empty() { d.lines.push(if name == "halveSpeed" { line_halved_speed(at) } else { line_doubled_clip(at) }) }
+        if !edits.is_empty() { d.say_clip(if name == "halveSpeed" { line_halved_speed(at) } else { line_doubled_clip(at) }, .Other, 0, row.name, c.start) }
         return d.clip_now(row, clip)
     }
     fail missing("song.${name} is not a function.")

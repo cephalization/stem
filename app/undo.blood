@@ -106,9 +106,10 @@ priv fn track_facts(id: stem.model.Id, was: stem.model.TrackRec, now: stem.model
         return
     }
     let sound = was.patch != now.patch
-    if sound { out.push(.Sound { track: now.name.clone(), patch: ledger_patch_name(now.patch) }) }
-    // A track called after its sound takes the new sound's name: that is not a renaming.
+    // A track called after its sound takes the new sound's name: that is not a renaming,
+    // and the line names the track as it was called when the sound was set.
     let follows = sound && now.name == ledger_patch_name(now.patch)
+    if sound { out.push(.Sound { track: if follows { was.name.clone() } else { now.name.clone() }, patch: ledger_patch_name(now.patch) }) }
     if was.name != now.name && !follows { out.push(.Renamed { from: was.name.clone(), to: now.name.clone(), id }) }
     if was.order != now.order { out.push(.Track { did: .Changed, name: now.name.clone(), id }) }
 }
@@ -209,16 +210,43 @@ pub fn ledger_line(p: stem.model.Project, changes: Vec<stem.model.Change>) -> st
     let mixed = false
     let tracks: Vec<stem.model.Id> = []
     let name = ""
+    let only_notes = true
     for f in facts {
-        let Fact.Notes { did, count, track, on, .. } = f else { return words_several(facts.len()) }
+        let Fact.Notes { did, count, track, on, .. } = f else {
+            only_notes = false
+            break
+        }
         total += count
         if kind is .Some(k) { if k != did { mixed = true } }
         kind = .Some(did)
         if !tracks.contains(on) { tracks.push(on) }
         name = track.clone()
     }
-    let did: Did = if mixed { .Changed } else { kind ?? Did.Changed }
-    words_notes_line(did, total, if tracks.len() == 1 { name } else { words_tracks(tracks.len()) })
+    if only_notes {
+        let did: Did = if mixed { .Changed } else { kind ?? Did.Changed }
+        return words_notes_line(did, total, if tracks.len() == 1 { name } else { words_tracks(tracks.len()) })
+    }
+    // Unlike things: the most telling, and how many more. A track added or removed comes
+    // first, then whatever counts the most notes, then the first. (`stem.script.summary`
+    // chooses the same way for the agent's line.)
+    let best: u64 = 0
+    let most: u64 = 0
+    let has_track = false
+    for i in 0..facts.len() {
+        if has_track { break }
+        match facts[i] {
+            Fact.Track { did, .. } => if !(did is .Changed) {
+                best = i
+                has_track = true
+            },
+            Fact.Notes { count, .. } => if count > most {
+                most = count
+                best = i
+            },
+            _ => {}
+        }
+    }
+    words_and_more(words_line(facts[best]), facts.len() - 1)
 }
 
 /// Whether `facts` add or remove the track `id`.

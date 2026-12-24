@@ -1,6 +1,6 @@
 ```js
-// A bass note on every beat of bar 2.
-const beats = [1, 5, 9, 13];
-song.setNotes("Bass", 2, beats.map(step => ({ note: "A1", step })));
+// A bass note on every beat of bars 3 and 4: the clip at bar 3 is two bars long.
+const beats = [1, 5, 9, 13, 17, 21, 25, 29];
+song.setNotes("Bass", 3, beats.map(step => ({ note: step > 16 ? "D2" : "G2", step })));
 song.setTempo(98);
 ```

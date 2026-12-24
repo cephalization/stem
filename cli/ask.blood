@@ -122,11 +122,10 @@ priv fn ask(mut s: stem.client.Session, request: str, local: bool) -> u8 needs {
     }
     let stem.agent.Report { outcome, ms, input, output, calls } = move report
     let code: u8 = match move outcome {
-        .Changed { script, edits, lines, next_seq } => {
+        .Changed { script, edits, line, lines, next_seq } => {
             s.replica.next_seq = std.num.max(next_seq, s.replica.next_seq)
             let changes = s.replica.project.changes_for(edits)
             s.edit_all(move edits)
-            let line = if lines.len() == 1 { lines[0].clone() } else { line_several(lines.len()) }
             let number = write_line(mut s, request, script, line, ms, move changes)
             out(script)
             out("")

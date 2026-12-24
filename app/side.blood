@@ -174,9 +174,13 @@ priv fn ask_ready(s: State, mut v: ui.View<Msg>, w: f32) {
     }
     if !s.agent.error.is_empty() {
         para(mut v, "error", s.agent.error, BAD)
-        if !s.agent.error_detail.is_empty() { para(mut v, "why", s.agent.error_detail, MUTED) }
+        // What the script itself said is long and was written for the model: it shows
+        // with the script, for whoever opens that.
         if !s.agent.error_script.is_empty() {
-            if s.error_open { script_block(mut v, "failed", s.agent.error_script) }
+            if s.error_open {
+                if !s.agent.error_detail.is_empty() { para(mut v, "why", s.agent.error_detail, MUTED) }
+                script_block(mut v, "failed", s.agent.error_script)
+            }
             v.row("more", ui.Box {}) { mut v =>
                 pill(mut v, "script", if s.error_open { W_ASK_HIDE_SCRIPT } else { W_ASK_SHOW_SCRIPT }, .None, .Plain, Msg.AskScript)
             }

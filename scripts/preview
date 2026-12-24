@@ -55,11 +55,12 @@ if [ "$built" = pass ]; then
     if [ "${PREVIEW_SHOTS:-1}" = 1 ] && [ "$(uname -s)" = Darwin ]; then
         [ -x "$ROOT/build/winid" ] && [ "$ROOT/build/winid" -nt "$ROOT/scripts/winid.swift" ] || swiftc -O -o "$ROOT/build/winid" "$ROOT/scripts/winid.swift" 2>> "$run/build.txt"
         shot drums "Drum clip open" STEM_OPEN=0
-        shot synth "Synth clip open" STEM_OPEN=1
+        shot synth "Synth clip open: a two-bar bass phrase" STEM_OPEN=1
+        shot pad "Pad clip open: four bars of eighths in A minor, and the face's Key says so" STEM_OPEN=2
         # Each of these starts from nothing in a home of its own, so what it does to the
         # song is not there for the next one.
         stub="$ROOT/scripts/stub"
-        asked="a bass note on every beat of bar 2, and slow down"
+        asked="a bass note on every beat of bars 3 and 4, and slow down"
         SHOT_WAIT=4
         shot ledger "Ledger: an agent line open, one line undone, one by sam" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 STEM_AGENT_STUB="$stub/script.txt" "STEM_SHOW=tempo;sam;mute;undo;bar;ask=$asked;open;ledger"
         rm -rf "$run/home"
@@ -93,7 +94,7 @@ if [ "$built" = pass ]; then
             shot "$name" "$label" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN="$open" "STEM_SHOW=$show" "$@"
             rm -rf "$run/home"
         }
-        ed ed-grid "Editor, Grid: 16 steps of 1/16" 1 "tab=grid"
+        ed ed-grid "Editor, Grid: 16 steps of 1/16" 3 "tab=grid"
         ed ed-triplet "Editor: 12 steps of 1/8T, beats in threes" 1 "steps=12;size=1/8T;tab=grid"
         ed ed-64 "Editor: 64 steps, the first page of two" 1 "lanes;tab=grid"
         ed ed-64b "Editor: 64 steps, the second page" 1 "lanes;tab=grid;page=32"

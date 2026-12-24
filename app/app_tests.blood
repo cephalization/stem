@@ -993,7 +993,7 @@ priv fn notes_with_vel(p: stem.model.Project, clip: stem.model.Id) -> Vec<(u8, u
     out
 }
 
-test "a MIDI key is captured with its velocity where it was played, and kept on a row the editor has" {
+test "a MIDI key is captured with its velocity where it was played, and kept as played within the editor's range" {
     provide { std.sys.Host } {
         let b = bench()
         let player = std.sync.Mutex.new(stem.engine.Player.new())
@@ -1011,7 +1011,8 @@ test "a MIDI key is captured with its velocity where it was played, and kept on 
         // Noticed two 16ths late, down and up alike: it is placed where it was played.
         at(mut b, t0 + 6 * F16, midi(true, 48, 120, 2 * F16), player)
         at(mut b, t0 + 7 * F16, midi(false, 48, 0, 2 * F16), player)
-        // A black key: the synth plays it as it is, and it is kept on the nearest row.
+        // A black key: the synth plays it as it is, and it is kept as it is. The editor
+        // gives it a row of its own, outside the clip's scale.
         at(mut b, t0 + 8 * F16, midi(true, 49, 90, 0), player)
         assert b.s.held[0].pitch == 49
         at(mut b, t0 + 9 * F16, midi(false, 49, 0, 0), player)
@@ -1021,11 +1022,13 @@ test "a MIDI key is captured with its velocity where it was played, and kept on 
         assert b.s.capture.count(track) == 4
 
         at(mut b, t0 + 14 * F16, .Keep { bars: 1 }, player)
-        assert notes_with_vel(b.s.session.replica.project, open) == [(45, 0, 3, 37), (48, 4, 1, 120), (48, 8, 1, 90), (60, 12, 1, 127)]
+        assert notes_with_vel(b.s.session.replica.project, open) == [(45, 0, 3, 37), (48, 4, 1, 120), (49, 8, 1, 90), (60, 12, 1, 127)]
 
-        assert editor_pitch(.Synth, 45) == 45 && editor_pitch(.Synth, 46) == 45 && editor_pitch(.Synth, 47) == 48
-        assert editor_pitch(.Synth, 44) == 43 && editor_pitch(.Synth, 32) == 43 && editor_pitch(.Synth, 67) == 67
-        assert editor_pitch(.Synth, 0) == 36 && editor_pitch(.Synth, 127) == 67 && editor_pitch(.Drums, 41) == 41
+        assert kept_pitch(.Synth, 45) == 45 && kept_pitch(.Synth, 46) == 46 && kept_pitch(.Synth, 67) == 67 && kept_pitch(.Synth, 33) == 33
+        assert kept_pitch(.Synth, 32) == 44 && kept_pitch(.Synth, 68) == 56 && kept_pitch(.Synth, 0) == 36 && kept_pitch(.Synth, 127) == 67
+        assert kept_pitch(.Drums, 41) == 41
+        // The rows of the usual key are still what `editor_pitch` gives.
+        assert editor_pitch(.Synth, 46) == 45 && editor_pitch(.Synth, 47) == 48 && editor_pitch(.Drums, 41) == 41
         let _ = std.sync.Mutex.into_inner(move player)
     }
 }
@@ -1406,8 +1409,9 @@ test "the timeline and the editor share their edges: bar 1 over step 1, and the 
             let bars = shown_bars(s.session.replica.project)
             let .Some(first) = w.rect_of(lane.index(0)) else { assert false; return }
             let .Some(last) = w.rect_of(lane.index(bars - 1)) else { assert false; return }
+            // The demo's first drum clip is two bars: thirty-two steps, all in view.
             let .Some(c0) = w.rect_of(cells.index(0)) else { assert false; return }
-            let .Some(c15) = w.rect_of(cells.index(15)) else { assert false; return }
+            let .Some(c15) = w.rect_of(cells.index(31)) else { assert false; return }
             assert std.f32.abs(first.x - (left + EDGE + HEAD_W + GAP)) < 0.5 && std.f32.abs(c0.x - first.x) < 0.5
             assert std.f32.abs(last.x + last.w - (width - EDGE)) < 0.5 && std.f32.abs(c15.x + c15.w - (width - EDGE)) < 0.5
             // Nothing on the face is squeezed: it ends at the edge, in one row or in two.
@@ -1464,7 +1468,7 @@ test "every action writes one line to the ledger, in plain words" {
         send(mut s, .ToggleStep { clip, pitch: 39, step: 3 }, player)
         assert top_line(s) == "Removed 1 note · Drums bar 1"
         send(mut s, .Tempo { up: true }, player)
-        assert top_line(s) == "Tempo 122 bpm"
+        assert top_line(s) == "Tempo 122 BPM"
         send(mut s, .ToggleMute { id: low }, player)
         assert top_line(s) == "Muted · Bass"
         send(mut s, .ToggleMute { id: low }, player)
@@ -1491,13 +1495,13 @@ test "every action writes one line to the ledger, in plain words" {
         assert top_line(s) == "Duplicated clip · Drums bar 1 to bar 2"
         send(mut s, .NameText { track: low, text: "Sub" }, player)
         send(mut s, .NameDone, player)
-        assert top_line(s) == "Renamed track · Sub"
+        assert top_line(s) == "Renamed track · Bass to Sub"
         // A track still called after its sound follows the sound; that is not told as a renaming.
         send(mut s, .AddTrack { kind: .Synth }, player)
         assert top_line(s) == "Added track · Keys"
         let keys = tracks(s.session.replica.project)[2].id
         send(mut s, .SetPatch { track: keys, patch: stem.model.PATCH_LEAD }, player)
-        assert top_line(s) == "Changed sound · Lead"
+        assert top_line(s) == "Set sound Lead · Keys"
         send(mut s, .DeleteTrack { id: drums }, player)
         assert top_line(s) == "Removed track · Drums"
 
@@ -1526,7 +1530,7 @@ test "undo takes back our newest line and shows it undone; redo brings it back" 
         assert s.session.replica.project.tempo.rec == 122_000
         // The line stays where it was, marked: undoing adds no line.
         let rows = ledger_rows(s)
-        assert rows.len() == 2 && rows[0].line == "Tempo 124 bpm"
+        assert rows.len() == 2 && rows[0].line == "Tempo 124 BPM"
         assert rows[0].undone && rows[0].detail == "Undone" && rows[0].undone_by == "t" && !rows[1].undone
         assert s.history.done.len() == 1 && s.history.undone.len() == 1
 
@@ -1678,8 +1682,9 @@ test "an agent run is one line with its request, script and time, and undoes lik
         let rows = ledger_rows(s)
         assert rows.len() == 1 && rows[0].id == line
         assert rows[0].agent && rows[0].name == "Agent" && rows[0].asked_by == "t" && rows[0].mine
-        // Two unlike things: the line counts them, the open row lists them.
-        assert rows[0].line == "Made 2 changes" && rows[0].detail == "0.9 s"
+        // Two unlike things: the line tells the one that counts the most notes and says
+        // there is one more; the open row lists them.
+        assert rows[0].line == "Added 6 notes · Bass bar 7 · +1" && rows[0].detail == "0.9 s"
         assert rows[0].request == "make the bass climb through bar 7" && rows[0].script == "song.track(\"Bass\").bar(7)"
         assert rows[0].changes == ["Bass bar 7 · clip added", "Bass bar 7 · 6 notes added", "Bass · volume 50%"]
 
@@ -1739,8 +1744,16 @@ test "change lines and the ledger line for notes in several places" {
     assert change_lines(p, [note_added(riff, 1), off]) == ["Bass bar 1 · 1 note added", "Drums bar 1 · 1 note removed"]
     // Tempo with a fraction, as a script might set it.
     let tempo = stem.model.Change { before: .Tempo { milli_bpm: 120_000 }, after: .Tempo { milli_bpm: 97_500 } }
-    assert ledger_line(p, [tempo.clone()]) == "Tempo 97.5 bpm"
-    assert ledger_line(p, [tempo, note_added(riff, 1)]) == "Made 2 changes"
+    assert ledger_line(p, [tempo.clone()]) == "Tempo 97.5 BPM"
+    // Unlike things in one action: the most telling, and how many more.
+    assert ledger_line(p, [tempo.clone(), note_added(riff, 1)]) == "Added 1 note · Bass bar 1 · +1"
+    let swing = stem.model.Change { before: stem.model.swing_edit(0), after: stem.model.swing_edit(300) }
+    assert ledger_line(p, [tempo.clone(), swing.clone()]) == "Tempo 97.5 BPM · +1"
+    let fresh_track = stem.model.Id { client: 5, seq: 40 }
+    let rec = stem.model.TrackRec { name: "Lead", kind: .Synth, order: 9 }
+    let added = stem.model.Change { before: .Track { id: fresh_track, rec: stem.model.TrackRec { deleted: true, ..rec.clone() } }, after: .Track { id: fresh_track, rec } }
+    assert ledger_line(p, [tempo, swing, note_added(riff, 1), added]) == "Added track · Lead · +3"
+    assert words_and_more("Tempo 98 BPM", 0) == "Tempo 98 BPM"
 }
 
 test "words: counts carry their unit, and a kept phrase reads as a ledger line" {

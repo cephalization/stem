@@ -1,16 +1,18 @@
 namespace stem.script
 
-/// The units scripts speak in, and the limits of the song as the editors show it. These
-/// mirror constants in the app (`app/state.blood`, `app/keys.blood`) and the engine
-/// (`engine/drums.blood`), which this package cannot depend on: a test in
-/// `script_tests.blood` checks the drum table against the engine.
+/// The units scripts speak in, and the limits of the song as the editors show it. The
+/// bar and the length of the song are the model's. The rest mirror constants in the app
+/// (`app/state.blood`, `app/keys.blood`) and the engine (`engine/drums.blood`), which this
+/// package cannot depend on: a test in `script_tests.blood` checks the drum table against
+/// the engine.
 pub const BEAT: u64 = stem.model.PPQ
-pub const BEATS_PER_BAR: u64 = 4
-pub const BAR: u64 = BEATS_PER_BAR * BEAT
+pub const BEATS_PER_BAR: u64 = stem.model.BEATS_PER_BAR
+pub const BAR: u64 = stem.model.BAR
 /// A sixteenth note: the step of a clip unless it is given another size.
 pub const STEP: u64 = stem.model.PPQ / 4
-/// The last bar a clip may start in.
-pub const BARS: u64 = 16
+/// The bars a song holds, and so the last bar a clip may start in: `stem.model.SONG_BARS`,
+/// the number the app's timeline uses.
+pub const BARS: u64 = stem.model.SONG_BARS
 pub const TEMPO_LOW: u32 = 40
 pub const TEMPO_HIGH: u32 = 240
 /// The lowest and highest pitches a synth track takes: A1 to G4.

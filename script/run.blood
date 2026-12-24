@@ -29,6 +29,10 @@ pub struct Run {
     pub edits: Vec<stem.model.Body>
     /// What changed, one plain line per `song` call that changed something.
     pub lines: Vec<str>
+    /// The same, each with what it is about: what `summary` is made from.
+    pub told: Vec<Told>
+    /// The one line that says what the run did, for the ledger: `summary(told)`.
+    pub line: str
     /// What the script printed with `console.log`.
     pub console: Vec<str>
     /// The value the script returned, as text; empty if it returned nothing.
@@ -190,8 +194,10 @@ pub fn run(project: stem.model.Project, code: str, ctx: Context, limits: Limits)
                 return .Err(RunError { kind: .Limit, message: "The script made more than ${limits.max_edits} edits.", line: .None, console: move console, duration_ns })
             }
             let result = if value is ps.Value.Undefined { "" } else { show(value) }
-            let Desk { project: after, edits, lines, next_seq, .. } = move desk
-            .Ok(Run { edits, lines, console: move console, result, next_seq, duration_ns, after })
+            let Desk { project: after, edits, told, next_seq, .. } = move desk
+            let lines = [t.text.clone() for t in told]
+            let line = summary(told)
+            .Ok(Run { edits, lines, told, line, console: move console, result, next_seq, duration_ns, after })
         }
     }
 }

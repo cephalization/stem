@@ -152,14 +152,16 @@ test "a clip dragged to another lane goes to a track of its kind and no other" {
         let player = std.sync.Mutex.new(stem.engine.Player.new())
         let rows = tracks(s.session.replica.project)
         let (drums, low, pad) = (rows[0].id, rows[1].id, rows[2].id)
-        let .Some(riff) = clip_at(s.session.replica.project, low, 7) else { assert false; return }
-        // Down a lane and a bar on: the pad's bar 9 is free.
-        send(mut s, lane_msg(low, .Down, 7 * BAR + 100, 0, false), player)
+        // The demo's last bass phrase: two bars, from bar 7.
+        let .Some(riff) = clip_at(s.session.replica.project, low, 6) else { assert false; return }
+        assert rec_of(s, riff).count() == 32
+        // Down a lane and two bars on: the pad's bars 9 and 10 are free.
+        send(mut s, lane_msg(low, .Down, 6 * BAR + 100, 0, false), player)
         send(mut s, lane_msg(low, .Move, 8 * BAR + 100, 1, false), player)
         assert s.clip_drag is .Some(d) && d.now.track == pad && d.now.start == 8 * BAR
         send(mut s, lane_msg(low, .Up, 8 * BAR + 100, 1, false), player)
         assert rec_of(s, riff).track == pad && rec_of(s, riff).start == 8 * BAR && s.armed == .Some(pad)
-        assert top_line(s) == "Moved clip · Bass bar 8 to Pad bar 9"
+        assert top_line(s) == "Moved clip · Bass bar 7 to Pad bar 9"
         // Up two lanes are the drums: it stays on its own track.
         send(mut s, lane_msg(pad, .Down, 8 * BAR + 100, 0, false), player)
         send(mut s, lane_msg(pad, .Move, 9 * BAR + 100, -2, false), player)
@@ -321,7 +323,7 @@ test "a clip moved by key to another track lands at the nearest free place there
         let player = std.sync.Mutex.new(stem.engine.Player.new())
         let rows = tracks(s.session.replica.project)
         let (low, pad) = (rows[1].id, rows[2].id)
-        let .Some(riff) = clip_at(s.session.replica.project, low, 7) else { assert false; return }
+        let .Some(riff) = clip_at(s.session.replica.project, low, 6) else { assert false; return }
         s.selected = .Some(riff)
         // Up from the bass are the drums: no track of its kind there.
         send(mut s, .NudgeClip { dir: .Up, beat: false }, player)
@@ -768,6 +770,141 @@ test "a song longer than sixteen bars is shown a page at a time, and the page fo
         assert !clip_fits(p, .None, stem.model.ClipRec { track: low, start: SONG_TICKS - BAR + STEP })
         assert clip_fits(p, .None, stem.model.ClipRec { track: low, start: SONG_TICKS - BAR })
         assert new_place(lane_clips(p, low), low, SONG_TICKS + 5, BAR) is .None
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+/// The scale and root of a clip, for comparing.
+priv fn key_of(s: State, clip: stem.model.Id) -> (stem.model.Scale, u8) {
+    let c = rec_of(s, clip)
+    (c.scale, c.key())
+}
+
+test "a clip made by hand takes the key of the clips around it: a press, a new track, Keep" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(b.s)
+        let .Some(riff) = clip_at(b.s.session.replica.project, low, 0) else { assert false; return }
+        // The starter is in the usual key, and so is a clip made beside it.
+        at(mut b, 0, .Bar { track: low, bar: 1 }, player)
+        let .Some(usual) = b.s.selected else { assert false; return }
+        assert key_of(b.s, usual) == (stem.model.Scale.MinorPentatonic, 9u8)
+        at(mut b, 0, .DeleteClip { id: usual }, player)
+
+        // The bass in D major.
+        b.s.session.edit_all(b.s.session.replica.project.set_scale_edits(riff, .Major, 2))
+        let d_major = (stem.model.Scale.Major, 2u8)
+        // A press on the lane: the clip held is already in the key, and so is the clip made.
+        at(mut b, 0, lane_msg(low, .Down, 2 * BAR + 100, 0, false), player)
+        assert b.s.clip_drag is .Some(d) && d.now.scale is .Major && d.now.root == 2
+        at(mut b, 0, lane_msg(low, .Up, 2 * BAR + 100, 0, false), player)
+        let .Some(pressed) = b.s.selected else { assert false; return }
+        assert pressed != riff && rec_of(b.s, pressed).start == 2 * BAR && key_of(b.s, pressed) == d_major
+        // The older press on a bar.
+        at(mut b, 0, .Bar { track: low, bar: 5 }, player)
+        let .Some(barred) = b.s.selected else { assert false; return }
+        assert key_of(b.s, barred) == d_major
+        // A clip between two takes the key of the one before it, not the one after.
+        b.s.session.edit_all(b.s.session.replica.project.set_scale_edits(barred, .Dorian, 4))
+        at(mut b, 0, .Bar { track: low, bar: 4 }, player)
+        let .Some(between) = b.s.selected else { assert false; return }
+        assert key_of(b.s, between) == d_major
+        at(mut b, 0, .Bar { track: low, bar: 7 }, player)
+        let .Some(after) = b.s.selected else { assert false; return }
+        assert key_of(b.s, after) == (stem.model.Scale.Dorian, 4u8)
+
+        // A new track has no clip of its own to go by: its first takes the nearest on any.
+        at(mut b, 0, .AddTrack { kind: .Synth }, player)
+        let .Some(first) = b.s.selected else { assert false; return }
+        assert rec_of(b.s, first).start == 0 && key_of(b.s, first) == d_major
+
+        // Keep, stopped, with no clip open: the home row plays the key a clip made at the
+        // playhead would take, and the phrase is kept as played in a clip of that key.
+        at(mut b, 0, .SelectTrack { id: low }, player)
+        b.s.selected = .None
+        assert key_at_playhead(b.s) == d_major && key_here(b.s) == d_major
+        assert play_pitch(b.s, .Synth, 0) == .Some(50u8) && play_pitch(b.s, .Synth, 2) == .Some(54u8)
+        let t0: u64 = 900_000
+        at(mut b, t0, .KeyDown { ch: KEY_A }, player)
+        at(mut b, t0 + 2 * F16, .KeyUp { ch: KEY_A }, player)
+        at(mut b, t0 + 4 * F16, .KeyDown { ch: KEY_D }, player)
+        at(mut b, t0 + 6 * F16, .KeyUp { ch: KEY_D }, player)
+        at(mut b, t0 + 8 * F16, .Keep { bars: 1 }, player)
+        let .Some(kept) = b.s.selected else { assert false; return }
+        // Bar 2 is the first free place; the clip before it is the D major one. F#3 is
+        // kept as F#3, where it used to be pulled to a row of A minor pentatonic.
+        assert rec_of(b.s, kept).start == BAR && key_of(b.s, kept) == d_major
+        assert tick_notes(b.s.session.replica.project, kept) == [(50, 0, 480), (54, 960, 480)]
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "Keep over the running loop makes its clips in the key of the clips around them" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(b.s)
+        let .Some(riff) = clip_at(b.s.session.replica.project, low, 0) else { assert false; return }
+        b.s.session.edit_all(b.s.session.replica.project.set_scale_edits(riff, .Minor, 4))
+        // A clip at bar 4 makes the loop four bars; bars 2 and 3 are free on the bass.
+        at(mut b, 0, .Bar { track: low, bar: 3 }, player)
+        at(mut b, 0, .SelectTrack { id: low }, player)
+        at(mut b, 0, .TogglePlay, player)
+        b.tick.store(BAR + 4 * STEP + 40, .Release)
+        at(mut b, 500_000, .KeyDown { ch: KEY_A }, player)
+        at(mut b, 501_000, .KeyUp { ch: KEY_A }, player)
+        at(mut b, 600_000, .Keep { bars: 1 }, player)
+        let .Some(kept) = b.s.selected else { assert false; return }
+        assert rec_of(b.s, kept).start == BAR && key_of(b.s, kept) == (stem.model.Scale.Minor, 4u8)
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "the face's Key readout is the open clip's key, else the key at the playhead on the selected track" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(s.session.replica.project)[0].id
+        let low = bass(s)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 0) else { assert false; return }
+        // The names are the model's, short enough for the display.
+        assert w_key(.MinorPentatonic, 9) == "A min pent" && w_key(.Major, 2) == "D major" && w_key(.Chromatic, 0) == "C chrom"
+        assert w_key(.Dorian, 6) == "F# dorian" && w_key(.Mixolydian, 7) == "G mixo" && w_key(.Minor, 4) == "E minor"
+        assert stem.model.key_brief(.MinorPentatonic, 10) == "A# min pent"
+        // Open: the clip's own key, whatever is around it.
+        send(mut s, .Bar { track: low, bar: 0 }, player)
+        let (scale, root) = key_here(s)
+        assert w_key(scale, root) == "A min pent"
+        s.session.edit_all(s.session.replica.project.set_scale_edits(riff, .Major, 2))
+        send(mut s, .Bar { track: low, bar: 4 }, player)
+        let .Some(far) = s.selected else { assert false; return }
+        s.session.edit_all(s.session.replica.project.set_scale_edits(far, .Dorian, 4))
+        assert key_here(s) == (stem.model.Scale.Dorian, 4u8)
+        send(mut s, .Bar { track: low, bar: 0 }, player)
+        assert key_here(s) == (stem.model.Scale.Major, 2u8)
+        // None open: the clip under the playhead on the selected track; between clips, the
+        // one before; ahead of them all, the first.
+        s.selected = .None
+        s.tick = 2 * BEAT
+        assert key_here(s) == (stem.model.Scale.Major, 2u8)
+        s.tick = 3 * BAR
+        assert key_here(s) == (stem.model.Scale.Major, 2u8)
+        s.tick = 4 * BAR + BEAT
+        assert key_here(s) == (stem.model.Scale.Dorian, 4u8)
+        // A drum clip open, or the drums selected: a drum track has no key, so the key
+        // of the nearest clip that has one.
+        send(mut s, .Bar { track: drums, bar: 0 }, player)
+        s.tick = 0
+        assert key_here(s) == (stem.model.Scale.Major, 2u8)
+        s.tick = 5 * BAR
+        assert key_here(s) == (stem.model.Scale.Dorian, 4u8)
+        // Nothing at all: the usual key. And the face draws with any of them.
+        let empty = State { session: stem.client.Session.solo("t", 0x8000_0001) }
+        let (none_scale, none_root) = key_here(empty)
+        assert w_key(none_scale, none_root) == "A min pent"
+        let w = laid_out(s, WINDOW_W, WINDOW_H)
+        assert w.rect_of(ui.key("root")) is .Some(_)
         let _ = std.sync.Mutex.into_inner(move player)
     }
 }

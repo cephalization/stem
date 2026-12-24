@@ -35,3 +35,18 @@ pub fn root_name(root: u8) -> str { ROOT_NAMES[(root % 12).to_u64()] }
 
 /// A clip's key: `A minor pentatonic`, `D major`, `C chromatic`.
 pub fn key_name(scale: Scale, root: u8) -> str { "${root_name(root)} ${std.text.lower(scale.name())}" }
+
+/// A scale's name where there is little room, as a display abbreviates it: `min pent`.
+pub fn Scale.brief(s: Scale) -> str {
+    match s {
+        .Chromatic => "chrom",
+        .MinorPentatonic => "min pent",
+        .Minor => "minor",
+        .Major => "major",
+        .Dorian => "dorian",
+        .Mixolydian => "mixo",
+    }
+}
+
+/// A clip's key where there is little room: `A min pent`, `D major`, `F# dorian`.
+pub fn key_brief(scale: Scale, root: u8) -> str { "${root_name(root)} ${scale.brief()}" }

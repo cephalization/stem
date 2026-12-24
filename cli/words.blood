@@ -5,10 +5,9 @@ namespace stem.cli
 
 pub const USAGE: str = "usage: stem-cli IP[:PORT] show | starter | tempo BPM | note TRACK PITCH STEP [CLIP] | watch | ask [--local] \"REQUEST\" | ledger | undo N | redo N"
 
-/// The ledger lines `stem-cli ask` writes, which must read as the app's do
-/// (`app/words_ledger.blood`): a script's own change line when it made one, else these.
-pub const LINE_NOTHING: str = "Changed nothing"
-pub fn line_several(count: u64) -> str { "Made $count changes" }
+/// The ledger line `stem-cli ask` writes is the one the app writes: the run's own
+/// (`stem.script.summary`), or this when it changed nothing.
+pub const LINE_NOTHING: str = stem.script.LINE_NOTHING
 
 /// What a request through the server failed with. The same words as the app's
 /// (`app/words_agent.blood`).
@@ -27,12 +26,12 @@ pub fn show_clip(at: str, shape: str, key: str, notes: u64) -> str {
 
 pub const NO_AGENT_STUB: str = "stub model: canned replies from STEM_AGENT_STUB, not a real model"
 /// `note` named a clip or a step that is not there.
-pub fn no_clip(clip: u64, track: u64) -> str { "stem: no clip $clip on track $track" }
-pub fn no_step(last: u64) -> str { "stem: that clip has steps 0 to $last" }
+pub fn no_clip(clip: u64, track: u64) -> str { "No clip $clip on track $track. Run show to list them." }
+pub fn no_step(last: u64) -> str { "No such step. Use 0 to $last." }
 
 pub const NO_LINE: str = "No such line. Run ledger to list them."
-pub const NOTHING_TO_FLIP: str = "Nothing to change."
-pub const LEDGER_EMPTY: str = "Ledger empty."
+pub const NOTHING_TO_FLIP: str = "Already done. Run ledger to see."
+pub const LEDGER_EMPTY: str = "Nothing yet"
 
 /// `1.2 s · Server · claude-sonnet-5-6 · 2 calls · 2100 tokens in, 40 out`
 pub fn summary(ms: u64, source: str, model: str, calls: u32, input: u64, output: u64) -> str {

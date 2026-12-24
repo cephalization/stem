@@ -19,7 +19,8 @@ it. Speed and accuracy matter most: the people are in the middle of making music
   a copy, a variation), read it in the script with `song.track`, `song.clips` or
   `song.notes` instead of copying values out of the description.
 - "this track", "this clip", "this bar" and "here" mean the place given under "Looking
-  at": a track, and the bar its open clip starts in.
+  at": a track, and where its open clip starts. That is a bar, or `{ bar, beat }` when the
+  clip does not start on a bar line: pass it as `at`.
 - If the request is unclear, or cannot be done with the `song` functions, do not guess and
   do not write a script. Reply with a single line that starts with `ASK:` followed by one
   short question, for example `ASK: Louder, or busier?`
@@ -45,13 +46,29 @@ pub struct Ask {
     /// clip they have open starts in.
     pub track: Option<u64> = .None
     pub bar: Option<u64> = .None
+    /// The beat of that bar the clip starts on, from 1, fractions allowed: 1 on the bar
+    /// line. Off it the model is given the place as `{ bar, beat }`, which is how a script
+    /// must address such a clip.
+    pub beat: f64 = 1.0
+}
+
+/// An `Ask` from a place on the timeline: `start` is the tick the open clip starts at.
+pub fn Ask.at(text: str, asker: str, track: Option<u64>, start: Option<u64>) -> Ask {
+    match start {
+        .Some(tick) => Ask {
+            text: text.clone(), asker: asker.clone(), track,
+            bar: .Some(tick / stem.script.BAR + 1),
+            beat: 1.0 + (tick % stem.script.BAR).to_f64() / stem.script.BEAT.to_f64(),
+        },
+        .None => Ask { text: text.clone(), asker: asker.clone(), track },
+    }
 }
 
 priv fn looking_at(project: stem.model.Project, ask: Ask) -> str {
     let .Some(n) = ask.track else { return "nothing selected" }
     let .Some(name) = stem.script.track_name(project, n) else { return "nothing selected" }
     match ask.bar {
-        .Some(b) => "track ${n} \"${name}\", bar ${b}",
+        .Some(b) => if ask.beat == 1.0 { "track ${n} \"${name}\", bar ${b}" } else { "track ${n} \"${name}\", the clip at { bar: ${b}, beat: ${stem.script.fine(ask.beat)} }" },
         .None => "track ${n} \"${name}\"",
     }
 }

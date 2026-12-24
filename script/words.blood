@@ -2,9 +2,13 @@ namespace stem.script
 
 // Every change line a run can report, in one place so the wording can be read and edited
 // together. They follow the Words rules in `docs/DESIGN.md`: past tense, verb first, then
-// where; a mix change names the track first, the way its fader reads. A clip is named by
-// its track and the bar it starts in, with the beat when it is not on a bar line. The tools'
-// lines are the app's (`app/words_ledger.blood`) with the clip in place of the track.
+// where; a setting (tempo, swing, a fader, a sound) is told by what it now reads, the
+// track first. A clip is named by its track and the bar it starts in, with the beat when
+// it is not on a bar line.
+//
+// These are also the lines a person's own action writes: `app/words_ledger.blood` calls
+// them, so one action has one wording whoever did it. Change a line here and it changes
+// for both.
 
 priv fn count(n: u64, one: str) -> str { if n == 1 { "1 ${one}" } else { "${n} ${one}s" } }
 
@@ -37,27 +41,34 @@ pub fn number(x: f64) -> str {
     s
 }
 
+/// `L30`, `R100`, `centre`.
 pub fn pan_text(pan: f64) -> str {
-    if pan == 0.0 { "C" } else if pan < 0.0 { "L${number(0.0 - pan)}" } else { "R${number(pan)}" }
+    if pan == 0.0 { "centre" } else if pan < 0.0 { "L${number(0.0 - pan)}" } else { "R${number(pan)}" }
 }
 
-pub fn line_tempo(bpm: f64) -> str { "Set tempo to ${number(bpm)} BPM" }
-pub fn line_swing(swing: f64) -> str { "Set swing to ${number(swing)}" }
+/// `Tempo 98 BPM`, `Tempo 97.5 BPM`.
+pub fn line_tempo(bpm: f64) -> str { "Tempo ${number(bpm)} BPM" }
+/// `Swing 40%`.
+pub fn line_swing(swing: f64) -> str { "Swing ${number(swing)}%" }
 pub fn line_track_added(name: str) -> str { "Added track · ${name}" }
+/// `Renamed track · Bass to Sub`.
 pub fn line_track_renamed(old: str, name: str) -> str { "Renamed track · ${old} to ${name}" }
 pub fn line_track_removed(name: str) -> str { "Removed track · ${name}" }
-pub fn line_sound(track: str, sound: str) -> str { "${track} sound ${sound}" }
-pub fn line_volume(track: str, v: f64) -> str { "${track} volume ${number(v)}" }
+/// `Set sound Keys · Bass`.
+pub fn line_sound(track: str, sound: str) -> str { "Set sound ${sound} · ${track}" }
+/// `Pad volume 65%`, `Pad pan L30`, `Pad pan centre`, `Pad reverb 40%`, `Pad delay 25%`.
+pub fn line_volume(track: str, v: f64) -> str { "${track} volume ${number(v)}%" }
 pub fn line_pan(track: str, v: f64) -> str { "${track} pan ${pan_text(v)}" }
-pub fn line_reverb(track: str, v: f64) -> str { "${track} reverb ${number(v)}" }
-pub fn line_delay(track: str, v: f64) -> str { "${track} delay ${number(v)}" }
+pub fn line_reverb(track: str, v: f64) -> str { "${track} reverb ${number(v)}%" }
+pub fn line_delay(track: str, v: f64) -> str { "${track} delay ${number(v)}%" }
 pub fn line_mute(track: str, on: bool) -> str { if on { "Muted · ${track}" } else { "Unmuted · ${track}" } }
 // `at` and `to` are clips by name: `clip_name`.
 pub fn line_clip_added(at: str) -> str { "Added clip · ${at}" }
 pub fn line_clip_removed(at: str) -> str { "Removed clip · ${at}" }
-/// `Copied clip · Bass bar 1 to bar 5`, `Copied clip · Bass bar 1 to Pad bar 2`.
+/// `Duplicated clip · Bass bar 1 to bar 5`, `Duplicated clip · Bass bar 1 to Pad bar 2`:
+/// the word on the button a person presses for it.
 pub fn line_clip_copied(track: str, start: u64, to_track: str, to_start: u64) -> str {
-    if track == to_track { "Copied clip · ${clip_name(track, start)} to ${spot_name(to_start)}" } else { "Copied clip · ${clip_name(track, start)} to ${clip_name(to_track, to_start)}" }
+    if track == to_track { "Duplicated clip · ${clip_name(track, start)} to ${spot_name(to_start)}" } else { "Duplicated clip · ${clip_name(track, start)} to ${clip_name(to_track, to_start)}" }
 }
 pub fn line_clip_moved(track: str, start: u64, to_track: str, to_start: u64) -> str {
     if track == to_track { "Moved clip · ${clip_name(track, start)} to ${spot_name(to_start)}" } else { "Moved clip · ${clip_name(track, start)} to ${clip_name(to_track, to_start)}" }
@@ -92,3 +103,41 @@ pub fn line_transposed_scale(steps: i64, at: str) -> str {
 pub fn line_doubled_speed(at: str) -> str { "Doubled speed · ${at}" }
 pub fn line_halved_speed(at: str) -> str { "Halved speed · ${at}" }
 pub fn line_doubled_clip(at: str) -> str { "Doubled clip · ${at}" }
+
+/// `Kept 4 notes · Bass bar 2`: a played phrase kept. Only a person does this.
+pub fn line_kept(n: u64, at: str) -> str { "Kept ${count(n, "note")} · ${at}" }
+
+/// `3 tracks`: where notes on more than one track are told together.
+pub fn tracks_name(n: u64) -> str { count(n, "track") }
+
+/// The line of a run or an action that changed nothing.
+pub const LINE_NOTHING: str = "Changed nothing"
+
+/// One line for several unlike changes: the most telling, then how many more there were.
+/// `Added 4 notes · Bass bar 2 · +1`. The rest are listed when the line is opened.
+/// The count is kept to two characters: a ledger row has room for some thirty.
+pub fn line_more(line: str, more: u64) -> str { if more == 0 { line.clone() } else { "${line} · +${more}" } }
+
+/// What to show a person when a script failed and its correction failed too: what failed
+/// and what to do, in a line. The message itself is written for the model, to correct the
+/// script from, and is long; `stem-cli` prints it, and the app shows it with the script.
+pub const FAILED_SCRIPT: str = "Script failed. Ask another way."
+pub const FAILED_TOO_MUCH: str = "Script did too much. Ask for less."
+
+pub fn RunError.words(e: RunError) -> str {
+    match e.kind {
+        .Limit => FAILED_TOO_MUCH,
+        // What was asked for by a name the song does not have: `No track "Basse". Ask another way.`
+        .NotFound => {
+            let first = first_sentence(e.message)
+            if first.starts_with("No ") && first.len() <= 48 { "${first} Ask another way." } else { FAILED_SCRIPT }
+        }
+        _ => FAILED_SCRIPT,
+    }
+}
+
+/// A message up to its first full stop that ends a sentence.
+priv fn first_sentence(message: str) -> str {
+    let at = std.text.find(message, ". ") ?? message.len()
+    if at < message.len() { message[0..at + 1].clone() } else { message.trim() }
+}

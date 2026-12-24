@@ -244,9 +244,12 @@ test "a request typed in the ask box plays no notes, is sent with Return, and it
             tock(mut w, mut sh, mut s, desk, player)
         }
         assert !agent_busy(s) && s.agent.error == "Script failed. Ask another way."
-        assert w.rect_of(ask.child("error")) is .Some(_) && w.rect_of(ask.child("failed")) is .None
+        // The person is shown the short line. What the script said, which is long and was
+        // written for the model, comes out with the script.
+        assert s.agent.error_detail.starts_with("song.nope is not a function. song has: ")
+        assert w.rect_of(ask.child("error")) is .Some(_) && w.rect_of(ask.child("failed")) is .None && w.rect_of(ask.child("why")) is .None
         assert press(mut w, mut sh, mut s, ask.child("more").child("script"), desk, player)
-        assert s.error_open && w.rect_of(ask.child("failed")) is .Some(_)
+        assert s.error_open && w.rect_of(ask.child("failed")) is .Some(_) && w.rect_of(ask.child("why")) is .Some(_)
         let _ = std.sync.Mutex.into_inner(move player)
         let _ = std.sync.Mutex.into_inner(move desk)
     }
@@ -415,7 +418,7 @@ test "a narrow window shows the ledger or the instrument, and Tab or the button 
 }
 
 test "words fitted to a column are cut on a character and end with an ellipsis" {
-    assert fit_cells("Tempo 98 bpm", 20) == "Tempo 98 bpm"
+    assert fit_cells("Tempo 98 BPM", 20) == "Tempo 98 BPM"
     assert fit_cells("Added 6 notes · Bass bar 7", 10) == "Added 6 n…"
     assert fit_cells("a·b·c·d", 4) == "a·b…"
     assert fit_cells("abc", 0) == "" && fit_cells("", 3) == ""

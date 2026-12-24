@@ -63,6 +63,11 @@ pub const STEPS_MOST: u64 = 64
 /// What a clip is unless told otherwise: one bar of sixteenths in A minor pentatonic.
 pub const STEPS_USUAL: u8 = 16
 pub const ROOT_USUAL: u8 = 9
+/// A bar is four beats, and a song holds this many bars at most: the one number the
+/// timeline, the script API and the CLI all take it from.
+pub const BEATS_PER_BAR: u64 = 4
+pub const BAR: u64 = BEATS_PER_BAR * PPQ
+pub const SONG_BARS: u64 = 64
 /// A note's chance is 1 to 100 percent and its repeats 1 to 4.
 pub const CHANCE_MOST: u8 = 100
 pub const REPEATS_MOST: u8 = 4

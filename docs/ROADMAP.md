@@ -19,8 +19,7 @@ Add it under the milestone it blocks.
   keys, in tabs over the grid. `docs/SEQUENCER.md` ("Built on `s2-editor`") has the rules
   as built. Checked by tests and `STEM_SHOW` screenshots only. Known after S2:
   - The grid opens folded to its notes because `ui` cannot place a scroll.
-  - The face's Key readout is fixed text, and Keep makes clips in A minor pentatonic.
-  - `s5-editor-finish` (2026-12-24, on the branch, not merged) made right what S2 left
+  - `s5-editor-finish` (2026-12-24, merged) made right what S2 left
     weak: notes off the grid drawn in proportion over a line at the step; ⌥⌘↑↓ for the
     step size; Shift-press and Shift-drag to select; `Mixed`; `Set chance to 50% · 2
     notes · Bass bar 1`; the tab's row folded in a short window; the editor's words.
@@ -39,12 +38,10 @@ Add it under the milestone it blocks.
   Checked by tests and `STEM_SHOW` screenshots only. Known after S3:
   - The timeline's keys are ⌘ with the arrows because the editor has Option with them.
     (Length is ⌥⌘←→ only: the editor's `[` `]` went when S2 merged main.)
-  - The song may be 64 bars in the app (paged, 16 a page); `stem.script.BARS` is still 16.
   - Keep over a playing loop puts notes where they were heard, into the clips already
     there if those bars are taken, not into a new clip at the next free place. Tony's to
     confirm.
   - No snap control and no beat snap by touch (Shift is the only way).
-  - Starter and demo songs are still one-bar clips.
 - S4. `s4-script`: done on the branch, 2026-12-23, not merged. The `song` API, the song as
   text in the agent's prompt, the change lines and `stem-cli` speak of clips with a start,
   steps, a step size and a key; notes take fractional steps, chance and repeats; the note
@@ -53,15 +50,30 @@ Add it under the milestone it blocks.
   Known after S4:
   - No model has written a script against this API: the reference, the song as text and
     every error message are untried on one.
-  - `stem.agent.Ask` still says where the person is as a track and a bar. When the app
-    can open a clip that is not on a bar line, it should pass the beat too.
-  - A clip may start in bars 1 to 16 (`stem.script.BARS`, the app's `BARS`); if the
-    timeline grows, change them together.
   - The change lines name a clip `Bass bar 2`, or `Bass bar 2 beat 3` off the bar line.
     Since S3 the app's ledger words call `stem.script.clip_name`, so the two agree.
   - A drum hit written with repeats and no length lasts one step; without repeats, half a
     sixteenth, as the app's hits do. A hit the app made needs a length before repeats on
     it can be heard apart.
+- S6. `s6-song-finish`: done on the branch, 2026-12-24, not merged. A new clip takes the
+  key of the clips around it; the face's Key shows the key in use; one song length (64
+  bars) for the app and scripts; the agent is told the open clip's beat; a demo song with
+  clips of several lengths, grids and a second key; an agent run's ledger line says what
+  it did; a failed script shows one short line; one wording per action for people,
+  scripts and `stem-cli`. `docs/SEQUENCER.md` ("Built on `s6-song-finish`") and
+  `docs/SCRIPT.md` ("The lines") have the rules. Checked by tests and `STEM_SHOW`
+  screenshots only. Known after S6:
+  - Nobody has listened to the new demo song.
+  - A ledger row has room for about thirty characters, fewer on the selected row, which
+    also holds the `return` hint: `Wrote 8 notes · Bass bar 3 · +1` is cut there with `…`.
+  - `add_starter` and `stem.script.demo()` are still one-bar clips, because the tests
+    built on them count their steps.
+  - `stem-cli tempo` takes 20 to 400 where the app stops at 40 and 240, and `stem-cli
+    note` counts steps from 0 where scripts and the editor count from 1.
+  - A clip changed with no line of its own falls back to `Moved clip`, `Resized clip` or
+    `Changed clip` with no "to where": rare (an edit from an older build), and plain.
+  - `scripts/preview` was not run on this branch. Its ledger shots now ask for bars 3
+    and 4 of the bass (`scripts/stub/script.txt`), since bar 2 is inside a two-bar clip.
 
 Known after S1, for whoever takes the next three:
 
@@ -190,8 +202,6 @@ of 2026-12-23). Four branches run in parallel, then get joined.
     - The server's model is Claude only, chosen by `STEM_MODEL`; it reads no settings file.
       It makes at most three calls at once and has no budget or rate limit beyond one
       request per client. Nothing tells clients when its key stops working.
-    - `stem-cli ask` writes the script's own change line (`Set tempo to 98 BPM`) where the
-      app writes its own (`Tempo 98 bpm`): two wordings for one thing, in one ledger.
     - The phone build links the agent and can use a server's model, but has no key store
       (`llm`'s Keychain shim is linked for macOS only) and nothing drawn.
     - `app/agent_tests.blood` drives a hub over a real loopback socket; `server`'s own

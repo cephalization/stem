@@ -23,11 +23,12 @@ request depends on what is there.
 ### Units
 
 - track: a track's name (case does not matter) or its number, counting from 1 at the top.
-- clip: 1 to 64 steps of one step size, and exactly that long. It can start anywhere, but
-  clips on one track must not overlap. With no options a clip is 16 steps of "1/16": one bar.
+- clip: 1 to 64 steps of one step size, and exactly that long. It can start anywhere in the
+  song's 64 bars and must end inside them, and clips on one track must not overlap. With
+  no options a clip is 16 steps of "1/16": one bar.
 - step size: "1/8", "1/16", "1/32", and the triplets "1/8T" and "1/16T". A beat is 2, 4, 8,
   3 and 6 of them, and a bar is 4 beats: 12 steps of "1/8T" are one bar.
-- at: where a clip starts. A bar number, 1 to 16, is the clip that starts in that bar. Off
+- at: where a clip starts. A bar number, 1 to 64, is the clip that starts in that bar. Off
   the bar line it is `{ bar, beat }` with beats from 1, fractions allowed: `{ bar: 2, beat: 3 }`.
   A Clip is such an object, so one can be passed as `at`.
 - step: 1 to the clip's step count, on the clip's own grid. In a bar of "1/16" the beats are
@@ -40,9 +41,10 @@ request depends on what is there.
 - chance: 1 to 100, the percent of passes on which the note plays. 100 if left out.
 - repeats: 1 to 4 strikes spread evenly over the note's length. 1 if left out.
 - scale: "Chromatic", "Minor pentatonic", "Minor", "Major", "Dorian", "Mixolydian". root:
-  "C", "C#", "D" and so on. A new clip is in A minor pentatonic. The editor shows a clip's
-  scale as its rows; a note outside the scale still plays and is shown marked. Use the
-  notes of the clip's scale unless asked for others.
+  "C", "C#", "D" and so on. A new clip given neither takes the key of the clip before it
+  on its track, else of the nearest clip; in an empty song that is A minor pentatonic. The
+  editor shows a clip's scale as its rows; a note outside the scale still plays and is
+  shown marked. Use the notes of the clip's scale unless asked for others.
 - volume, reverb, delay, swing: 0 to 100. pan: -100 (left) to 100 (right), 0 is the centre.
 - tempo: 40 to 240 BPM.
 - sound: "Drums" makes a drum track; "Bass", "Keys", "Pad", "Lead" and "Pluck" are synths.

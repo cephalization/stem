@@ -81,7 +81,7 @@ priv fn same_song(a: stem.model.Project, b: stem.model.Project) -> bool {
 
 test "a script reads tempo, swing and the limits" {
     assert got("return [song.tempo(), song.swing()]") == "[120, 0]"
-    assert got("const l = song.limits(); return [l.bars, l.beatsPerBar, l.steps, l.stepSizes, l.stepsPerBeat['1/8T'], l.stepsPerBeat['1/32']]") == "[16, 4, [1, 64], [\"1/8\", \"1/16\", \"1/32\", \"1/8T\", \"1/16T\"], 3, 8]"
+    assert got("const l = song.limits(); return [l.bars, l.beatsPerBar, l.steps, l.stepSizes, l.stepsPerBeat['1/8T'], l.stepsPerBeat['1/32']]") == "[64, 4, [1, 64], [\"1/8\", \"1/16\", \"1/32\", \"1/8T\", \"1/16T\"], 3, 8]"
     assert got("const l = song.limits(); return [l.tempo, l.notes, l.pitch, l.velocity, l.chance, l.repeats]") == "[[40, 240], [\"A1\", \"G4\"], [33, 67], [1, 127], [1, 100], [1, 4]]"
     assert got("return song.limits().scales") == "[\"Chromatic\", \"Minor pentatonic\", \"Minor\", \"Major\", \"Dorian\", \"Mixolydian\"]"
     assert got("return song.limits().sounds") == "[\"Drums\", \"Bass\", \"Keys\", \"Pad\", \"Lead\", \"Pluck\"]"
@@ -135,7 +135,7 @@ test "tempo and swing are set in BPM and 0 to 100" {
         .Ok(r) => {
             assert r.result == "[97.5, 30]"
             assert r.edits == [stem.model.Body.Tempo { milli_bpm: 97_500 }, stem.model.swing_edit(300)]
-            assert r.lines == ["Set tempo to 97.5 BPM", "Set swing to 30"]
+            assert r.lines == ["Tempo 97.5 BPM", "Swing 30%"]
         }
         .Err(e) => assert failure_text(e) == "",
     }
@@ -145,14 +145,14 @@ test "tempo and swing are set in BPM and 0 to 100" {
 
 test "tracks are added, renamed, given a sound and removed" {
     assert said("const t = song.addTrack('Lead'); song.renameTrack(t.number, 'Hook'); song.setSound('Hook', 'Pluck'); song.removeTrack('Pad')")
-        == "Added track · Lead\nRenamed track · Lead to Hook\nHook sound Pluck\nRemoved track · Pad"
+        == "Added track · Lead\nRenamed track · Lead to Hook\nSet sound Pluck · Hook\nRemoved track · Pad"
     assert got("song.addTrack('drums', 'Perc'); song.removeTrack(1); return song.tracks().map(t => t.number + t.name + t.kind)") == "[\"1Basssynth\", \"2Padsynth\", \"3Percdrums\"]"
     assert got("return song.addTrack('Keys').number") == "4"
 }
 
 test "the mix is set in the units the faders show" {
     assert said("song.setVolume('Pad', 65); song.setPan('Pad', -20); song.setReverb('Pad', 60); song.setDelay('Pad', 12.5); song.setMute('Bass', true); song.setMute('Bass', false)")
-        == "Pad volume 65\nPad pan L20\nPad reverb 60\nPad delay 12.5\nMuted · Bass\nUnmuted · Bass"
+        == "Pad volume 65%\nPad pan L20\nPad reverb 60%\nPad delay 12.5%\nMuted · Bass\nUnmuted · Bass"
     match go("song.setVolume('Pad', 65); song.setPan('Pad', 30)") {
         .Ok(r) => {
             let pad = stem.model.Id { client: 1, seq: 3 }
@@ -169,7 +169,7 @@ test "the mix is set in the units the faders show" {
 
 test "clips are added, copied, moved and removed by the bar they start in" {
     assert said("song.addClip('Pad', 3); song.copyClip('Bass', 1, 5); song.moveClip('Bass', 5, 8); song.removeClip('Bass', 2); song.copyClip('Bass', 1, 2, 'Pad')")
-        == "Added clip · Pad bar 3\nCopied clip · Bass bar 1 to bar 5\nMoved clip · Bass bar 5 to bar 8\nRemoved clip · Bass bar 2\nCopied clip · Bass bar 1 to Pad bar 2"
+        == "Added clip · Pad bar 3\nDuplicated clip · Bass bar 1 to bar 5\nMoved clip · Bass bar 5 to bar 8\nRemoved clip · Bass bar 2\nDuplicated clip · Bass bar 1 to Pad bar 2"
     assert got("song.copyClip('Bass', 1, 5); song.moveClip('Bass', 5, 8); return [song.clips('Bass').map(c => c.bar), song.notes('Bass', 8).length]") == "[[1, 2, 8], 5]"
     // Copying or moving onto a clip that starts at the same place replaces it.
     assert got("song.copyClip('Bass', 2, 1); return song.notes('Bass', 1).length") == "0"
@@ -203,7 +203,7 @@ test "a clip is made with a step count, a step size and a key, and they are chan
 test "a bar number means the clip that starts in the bar, and is refused when two do" {
     // One clip, off the bar line: the bar number finds it, and lines name its beat.
     assert said("song.addClip('Pad', { bar: 2, beat: 2.5 }); song.setNotes('Pad', 2, [{ note: 'A2', step: 1 }]); song.removeClip('Pad', 2)")
-        == "Added clip · Pad bar 2 beat 2.5\nWrote 1 note · Pad bar 2 beat 2.5\nRemoved clip · Pad bar 2 beat 2.5"
+        == "Added clip · Pad bar 2 beat 2.5\nAdded 1 note · Pad bar 2 beat 2.5\nRemoved clip · Pad bar 2 beat 2.5"
     let two = "song.addClip('Pad', 2, { steps: 8 }); song.addClip('Pad', { bar: 2, beat: 3 }, { steps: 8 });\n"
     assert said("${two}song.notes('Pad', 2)") == "BadValue line 2: 2 clips start in Pad bar 2. Pass { bar: 2, beat: 1 } or { bar: 2, beat: 3 }."
     assert said("${two}song.setNotes('Pad', 2, [])") == "BadValue line 2: 2 clips start in Pad bar 2. Pass { bar: 2, beat: 1 } or { bar: 2, beat: 3 }."
@@ -230,7 +230,7 @@ test "a script cannot make two clips overlap, and is told which clip is in the w
 }
 
 test "notes are written, added, removed, transposed and shifted" {
-    assert said("song.setNotes('Pad', 1, [{ note: 'A2', step: 1, length: 8 }, { note: 60, step: 9, length: 8, velocity: 90 }])") == "Wrote 2 notes · Pad bar 1"
+    assert said("song.setNotes('Pad', 1, [{ note: 'A2', step: 1, length: 8 }, { note: 60, step: 9, length: 8, velocity: 90 }])") == "Added 2 notes · Pad bar 1"
     assert got("song.setNotes('Pad', 1, [{ note: 'A2', step: 1, length: 8 }, { note: 'c#3', step: 9 }, { note: 'Bb1', step: 16 }]); return song.notes('Pad', 1).map(n => n.note + ' ' + n.pitch + ' ' + n.length)")
         == "[\"A2 45 8\", \"C#3 49 1\", \"A#1 34 1\"]"
     assert said("song.addNotes('Bass', 1, [{ note: 'A1', step: 1, length: 2 }, { note: 'A1', step: 4, length: 2 }, { note: 'D2', step: 9 }])") == "Added 1 note · Bass bar 1\nChanged 1 note · Bass bar 1"
@@ -246,7 +246,7 @@ test "notes are written, added, removed, transposed and shifted" {
     assert said("song.setNotes('Bass', 1, song.notes('Bass', 1))") == ""
     // Writing notes where there is no clip makes a one-bar clip; adding none still says so.
     assert said("song.addNotes('Pad', 4, [])") == "Added clip · Pad bar 4"
-    assert said("song.setNotes('Pad', { bar: 4, beat: 3 }, [])") == "Wrote 0 notes · Pad bar 4 beat 3"
+    assert said("song.setNotes('Pad', { bar: 4, beat: 3 }, [])") == "Added clip · Pad bar 4 beat 3"
 }
 
 test "a step with a fraction is off the grid, and reads back as it was written" {
@@ -268,7 +268,7 @@ return [again, read.map(n => n.step.toFixed(4))];
         .Ok(r) => {
             assert r.result == "[3, [\"2.1000\", \"7.3312\", \"12.9875\"]]"
             // Written once: reading and writing back changed nothing.
-            assert r.lines == ["Added clip · Pad bar 1", "Wrote 3 notes · Pad bar 1"] && r.edits.len() == 4
+            assert r.lines == ["Added clip · Pad bar 1", "Added 3 notes · Pad bar 1"] && r.edits.len() == 4
         }
         .Err(e) => assert failure_text(e) == "",
     }
@@ -308,14 +308,14 @@ test "drum hits are placed by piece name" {
 
 test "the note tools: quantize, shift, the transposes, double and halve" {
     let loose = "song.setNotes('Pad', 1, [{ note: 'A2', step: 1.2 }, { note: 'C3', step: 4.75, length: 2 }, { note: 'E3', step: 9 }]);\n"
-    assert said("${loose}song.quantize('Pad', 1)") == "Wrote 3 notes · Pad bar 1\nQuantized 2 notes · Pad bar 1"
+    assert said("${loose}song.quantize('Pad', 1)") == "Added 3 notes · Pad bar 1\nQuantized 2 notes · Pad bar 1"
     assert got("${loose}return [song.quantize('Pad', 1), song.notes('Pad', 1).map(n => n.step), song.quantize('Pad', 1)]") == "[2, [1, 5, 9], 0]"
     assert got("${loose}song.quantize('Pad', 1, 50); return song.notes('Pad', 1).map(n => [n.step, n.length])") == "[[1.1, 1], [4.875, 2], [9, 1]]"
     assert said("song.quantize('Bass', 1)") == ""
     // Along the clip's scale, A minor pentatonic here; 0 only moves notes into the scale.
     assert got("song.transposeScale('Bass', 1, 2); return song.notes('Bass', 1).map(n => n.note)") == "[\"D2\", \"D2\", \"E2\", \"A2\", \"C3\"]"
     assert said("song.transposeScale('Bass', 1, 2); song.transposeScale('Bass', 1, -1); song.transposeScale('Bass', 1, 0)") == "Transposed up 2 scale steps · Bass bar 1\nTransposed down 1 scale step · Bass bar 1"
-    assert said("song.setNotes('Pad', 1, [{ note: 'B2', step: 1 }, { note: 'F3', step: 2 }]); song.transposeScale('Pad', 1, 0); return song.notes('Pad', 1).map(n => n.note)") == "Wrote 2 notes · Pad bar 1\nMoved into scale · Pad bar 1"
+    assert said("song.setNotes('Pad', 1, [{ note: 'B2', step: 1 }, { note: 'F3', step: 2 }]); song.transposeScale('Pad', 1, 0); return song.notes('Pad', 1).map(n => n.note)") == "Added 2 notes · Pad bar 1\nMoved into scale · Pad bar 1"
     // Twice as fast: the step size goes finer and the clip is half as long.
     assert said("song.doubleSpeed('Bass', 1); song.halveSpeed('Bass', 1); song.doubleLength('Drums', 2)") == "Doubled speed · Bass bar 1\nHalved speed · Bass bar 1\nDoubled clip · Drums bar 2"
     assert got("const c = song.doubleSpeed('Bass', 1); return [c.steps, c.stepSize, c.beats, song.notes('Bass', 1).map(n => n.step + '+' + n.length)]") == "[16, \"1/32\", 2, [\"1+2\", \"4+1\", \"7+2\", \"11+2\", \"15+1\"]]"
@@ -337,7 +337,7 @@ return [pad.clips.map(c => c.bar), song.notes("Pad", 1).map(n => n.note), song.t
     match go(code) {
         .Ok(r) => {
             assert r.result == "[[1], [\"A2\", \"A2\", \"C3\", \"E3\", \"G3\"], 124]"
-            assert r.lines == ["Wrote 5 notes · Pad bar 1", "Set tempo to 124 BPM"]
+            assert r.lines == ["Added 5 notes · Pad bar 1", "Tempo 124 BPM"]
             // One clip, five notes, one tempo; ids come from the asker, in order.
             assert r.edits.len() == 7
             assert r.edits[0] == stem.model.Body.Clip { id: stem.model.Id { client: 9, seq: 1 }, rec: stem.model.ClipRec { track: stem.model.Id { client: 1, seq: 3 }, start: 0 } }
@@ -396,7 +396,7 @@ for (let bar = 1; bar <= 4; bar++) {
 }
 song.setTempo(124);
 """
-    assert said(code) == "Changed 4 notes · Drums bar 1\nChanged 4 notes · Drums bar 2\nAdded 4 notes · Drums bar 3\nAdded 4 notes · Drums bar 3\nAdded 4 notes · Drums bar 4\nAdded 4 notes · Drums bar 4\nSet tempo to 124 BPM"
+    assert said(code) == "Changed 4 notes · Drums bar 1\nChanged 4 notes · Drums bar 2\nAdded 4 notes · Drums bar 3\nAdded 4 notes · Drums bar 3\nAdded 4 notes · Drums bar 4\nAdded 4 notes · Drums bar 4\nTempo 124 BPM"
 }
 
 test "console output and the returned value come back" {
@@ -446,7 +446,7 @@ test "a value a call cannot use is refused with the range it takes" {
     assert said("song.setTempo(300)") == "BadValue line 1: Tempo 300 is out of range. Use 40 to 240."
     assert said("song.setTempo('fast')") == "BadValue line 1: Tempo must be a number, not \"fast\"."
     assert said("song.setVolume('Pad', 101)") == "BadValue line 1: Volume 101 is out of range. Use 0 to 100."
-    assert said("song.addClip('Bass', 0)") == "BadValue line 1: Bar 0 is out of range. Use 1 to 16."
+    assert said("song.addClip('Bass', 0)") == "BadValue line 1: Bar 0 is out of range. Use 1 to 64."
     assert said("song.addClip('Bass', 2.5)") == "BadValue line 1: Bar must be a whole number, not 2.5. Inside a bar, pass a beat too: { bar: 2, beat: 3 }."
     assert said("song.addClip('Bass', { bar: 2, beat: 5 })") == "BadValue line 1: Beat 5 is out of range. A bar has beats 1 to 4; 1.5 is half way from beat 1 to beat 2."
     assert said("song.addClip('Bass', { beat: 2 })") == "BadValue line 1: A place needs a bar: { bar: 2, beat: 3 }. Got { beat: 2 }."
@@ -487,7 +487,7 @@ return said;
     match go(code) {
         .Ok(r) => {
             assert r.result == "\"No track \\\"Strings\\\". Tracks: 1 \\\"Drums\\\", 2 \\\"Bass\\\", 3 \\\"Pad\\\".\"" || r.result.starts_with("\"No track")
-            assert r.lines == ["Pad volume 50"]
+            assert r.lines == ["Pad volume 50%"]
         }
         .Err(e) => assert failure_text(e) == "",
     }
@@ -552,7 +552,7 @@ test "a script has no clock, randomness, network, files or modules" {
     assert said("return fetch('http://example.com')").starts_with("Script line 1:")
     assert said("return require('fs')").starts_with("Script line 1:")
     assert said("return process.env").starts_with("Script line 1:")
-    assert said("setTimeout(() => song.setTempo(90), 0)") != "Set tempo to 90 BPM"
+    assert said("setTimeout(() => song.setTempo(90), 0)") != "Tempo 90 BPM"
     assert got("return [typeof fetch, typeof process, typeof XMLHttpRequest, typeof WebSocket, typeof Deno, typeof Bun]") == "[\"undefined\", \"undefined\", \"undefined\", \"undefined\", \"undefined\", \"undefined\"]"
 }
 
@@ -614,4 +614,88 @@ test "a slow script is stopped by the clock" {
 test "the drum pieces are the engine's" {
     assert DRUM_PITCHES == stem.engine.DRUM_PITCHES
     assert DRUM_NAMES == stem.engine.DRUM_NAMES
+}
+
+test "setNotes on a clip that holds notes wrote them; on an empty one it added them; with none it removed them" {
+    assert said("song.setNotes('Bass', 1, [{ note: 'A1', step: 1 }, { note: 'C2', step: 5 }])") == "Wrote 2 notes · Bass bar 1"
+    assert said("song.setNotes('Bass', 2, [{ note: 'A1', step: 1 }])") == "Added 1 note · Bass bar 2"
+    assert said("song.setNotes('Bass', 1, [])") == "Removed 5 notes · Bass bar 1"
+    assert said("song.setNotes('Pad', 3, [])") == "Added clip · Pad bar 3"
+}
+
+priv fn summed(code: str) -> str {
+    match go(code) {
+        .Ok(r) => r.line.clone(),
+        .Err(e) => "${e.message}",
+    }
+}
+
+test "a run has one line for the ledger: its own when it did one thing, else the most telling and how many more" {
+    // One call, one line: the line a person's action would have written.
+    assert summed("song.setTempo(98)") == "Tempo 98 BPM"
+    assert summed("song.quantize('Bass', 1); return 1") == "Changed nothing"
+    assert summed("song.shift('Bass', 1, 2)") == "Shifted right 2 steps · Bass bar 1"
+    assert summed("return song.tempo()") == "Changed nothing"
+    // Several calls that add notes to one clip are one count.
+    assert summed("song.hits('Drums', 3, 'Kick', [1, 5, 9, 13]); song.hits('Drums', 3, 'Snare', [5, 13]); song.hits('Drums', 3, 'Hat', [3, 7, 11, 15])") == "Added 10 notes · Drums bar 3"
+    // On several clips of a track they are told by the track; on several tracks, by how many.
+    assert summed("for (const bar of [3, 4, 5]) song.hits('Drums', bar, 'Kick', [1, 9])") == "Added 6 notes · Drums"
+    assert summed("song.hits('Drums', 3, 'Kick', [1]); song.addNotes('Bass', 2, [{ note: 'A1', step: 1 }]); song.addNotes('Pad', 1, [{ note: 'A2', step: 1 }])") == "Added 3 notes · 3 tracks"
+    // A clip made and then given notes is told by its notes.
+    assert summed("song.addClip('Pad', 2, { steps: 12, stepSize: '1/8T' }); song.setNotes('Pad', 2, [{ note: 'A2', step: 1 }, { note: 'C3', step: 4 }])") == "Added 2 notes · Pad bar 2"
+    // Unlike things: the one that counts the most notes, then how many more there were.
+    assert summed("song.setTempo(98); song.setNotes('Bass', 2, [1, 5, 9, 13].map(step => ({ note: 'A1', step })))") == "Added 4 notes · Bass bar 2 · +1"
+    assert summed("song.setTempo(98); song.setSwing(20); song.setVolume('Pad', 50)") == "Tempo 98 BPM · +2"
+    assert summed("song.changeNotes('Drums', 1, { note: 'Hat' }, { chance: 70 }); song.hits('Drums', 1, 'Hat', [16], { repeats: 2 }); song.setTempo(98)") == "Changed 8 notes · Drums bar 1 · +2"
+    // A track added stands for what was put on it, and comes before anything else.
+    assert summed("song.setTempo(98); song.addTrack('Lead'); song.setNotes('Lead', 1, [{ note: 'A3', step: 1 }]); song.setVolume('Lead', 60)") == "Added track · Lead · +1"
+    assert summed("song.addTrack('Lead', 'Top'); song.addClip('Top', 1); song.addNotes('Top', 1, [{ note: 'A3', step: 1 }])") == "Added track · Top"
+    assert summed("song.removeNotes('Bass', 1); song.removeTrack('Bass')") == "Removed track · Bass"
+    // The lines themselves are all still there, for the open view.
+    match go("song.setTempo(98); song.setNotes('Bass', 2, [{ note: 'A1', step: 1 }])") {
+        .Ok(r) => assert r.lines == ["Tempo 98 BPM", "Added 1 note · Bass bar 2"] && r.told.len() == 2 && r.told[1].deed is .Added && r.told[1].start == .Some(BAR),
+        .Err(_) => assert false,
+    }
+    assert line_more("Tempo 98 BPM", 0) == "Tempo 98 BPM" && summary([]) == "Changed nothing"
+}
+
+test "a song is 64 bars for a script as it is for the timeline, and a clip must end inside it" {
+    assert BARS == stem.model.SONG_BARS && BARS == 64 && BAR == stem.model.BAR
+    assert REFERENCE.contains("A bar number, 1 to ${BARS},") && REFERENCE.contains("song's ${BARS} bars")
+    assert said("song.addClip('Pad', 64); song.setNotes('Pad', 40, [{ note: 'A2', step: 1 }])") == "Added clip · Pad bar 64\nAdded 1 note · Pad bar 40"
+    assert said("song.addClip('Pad', 65)") == "BadValue line 1: Bar 65 is out of range. Use 1 to 64."
+    assert said("song.addClip('Pad', 64, { steps: 32 })") == "BadValue line 1: A clip from Pad bar 64 to bar 66 would pass the end of the song. The last bar is 64."
+    assert said("song.addClip('Pad', 64); song.doubleLength('Pad', 64)").starts_with("BadValue line 1: A clip from Pad bar 64 to bar 66 would pass the end of the song.")
+}
+
+test "a clip a script makes without a key takes the key of the clips around it" {
+    let code = """
+song.setClip("Bass", 1, { scale: "Major", root: "D" });
+song.addClip("Bass", 5);
+song.setNotes("Bass", 7, [{ note: "D2", step: 1 }]);
+song.addClip("Bass", 9, { scale: "Dorian" });
+song.addClip("Pad", 1);
+return [5, 7, 9].map(bar => song.clip("Bass", bar)).concat([song.clip("Pad", 1)]).map(c => c.root + " " + c.scale);
+"""
+    // The empty Bass clip at bar 2 is still A minor pentatonic, and it is the nearest
+    // before bar 5: a clip takes the key of the one before it, not of the first.
+    assert got(code) == "[\"A Minor pentatonic\", \"A Minor pentatonic\", \"A Dorian\", \"D Major\"]"
+    assert got("song.setClip('Bass', 2, { scale: 'Major', root: 'D' }); return song.addClip('Bass', 5).root + ' ' + song.addClip('Bass', 6, { root: 'E' }).scale") == "\"D Major\""
+}
+
+test "what a person is shown when a script fails is short; the message is the model's" {
+    let lost = go("song.setMute('Basse', true)")
+    assert lost is .Err(e) && e.words() == "No track \"Basse\". Ask another way." && e.message.contains("Tracks: 1 \"Drums\"")
+    let none = go("song.notes('Pad', 3)")
+    assert none is .Err(e) && e.words() == "No clip starts at Pad bar 3. Ask another way."
+    let bad = go("song.setTempo(999)")
+    assert bad is .Err(e) && e.words() == "Script failed. Ask another way." && e.message == "Tempo 999 is out of range. Use 40 to 240."
+    let odd = go("song.setTempo(")
+    assert odd is .Err(e) && e.kind == ErrorKind.Syntax && e.words() == "Script failed. Ask another way."
+    let call = go("song.louder('Bass')")
+    assert call is .Err(e) && e.words() == "Script failed. Ask another way."
+    let long = provide { std.sys.Clock.Fixed } { run(demo(), "while (true) {}", ASKER, Limits { max_steps: 50_000 }) }
+    assert long is .Err(e) && e.words() == "Script did too much. Ask for less."
+    let many = provide { std.sys.Clock.Fixed } { run(demo(), "for (let i = 0; i < 99; i++) song.setTempo(60 + i)", ASKER, Limits { max_edits: 10 }) }
+    assert many is .Err(e) && e.words() == "Script did too much. Ask for less."
 }

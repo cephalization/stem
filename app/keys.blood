@@ -47,7 +47,8 @@ pub fn clip_key_pitch(c: stem.model.ClipRec, kind: stem.model.TrackKind, ix: u64
     }
 }
 
-/// The pitch the `ix`th home-row key plays with no clip open: the scale a new clip gets.
+/// The pitch the `ix`th home-row key plays in the usual key, A minor pentatonic: what a
+/// clip gets in a song with no other clip to take a key from.
 pub fn key_pitch(kind: stem.model.TrackKind, ix: u64, octave: u8) -> Option<u8> {
     match kind {
         .Drums => if ix < DRUM_KEYS.len() { .Some(DRUM_KEYS[ix]) } else { .None },
@@ -63,11 +64,19 @@ pub fn keys_clip(s: State) -> Option<stem.model.ClipRec> {
     if s.armed == .Some(c.track) { .Some(c) } else { .None }
 }
 
-/// The pitch the `ix`th home-row key plays now.
+/// The pitch the `ix`th home-row key plays now. With no clip to follow, the keys play the
+/// key a clip made at the playhead on their track would take (`key_at_playhead`), so a
+/// phrase played and then kept is in the key of the clip it becomes.
 pub fn play_pitch(s: State, kind: stem.model.TrackKind, ix: u64) -> Option<u8> {
     match keys_clip(s) {
         .Some(c) => clip_key_pitch(c, kind, ix, s.octave),
-        .None => key_pitch(kind, ix, s.octave),
+        .None => match kind {
+            .Drums => key_pitch(kind, ix, s.octave),
+            .Synth => {
+                let (scale, root) = key_at_playhead(s)
+                scale_key_pitch(scale, root, ix, s.octave)
+            }
+        },
     }
 }
 

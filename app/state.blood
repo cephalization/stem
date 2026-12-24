@@ -1013,9 +1013,11 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
                 .Synth => patch_name(patch),
             }
             let clip = s.session.replica.fresh_id()
+            // Its first clip is in the key of the song around it.
+            let first = new_clip(s.session.replica.project, stem.model.ClipRec { track: id, start: 0 })
             edit_many(mut s, [
                 .Track { id, rec: stem.model.TrackRec { name, kind, order, patch } },
-                .Clip { id: clip, rec: stem.model.ClipRec { track: id, start: 0 } },
+                .Clip { id: clip, rec: first },
             ])
             select(mut s, .Some(clip))
             resync(s, player)

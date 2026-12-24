@@ -2,6 +2,10 @@ namespace stem
 
 // Every string the ledger shows. The rules are in docs/DESIGN.md under Words: a line says
 // what happened in the past tense, verb first, then where. Nothing here explains anything.
+//
+// The lines themselves are the script package's (`script/words.blood`), called from here:
+// an action reads the same whether a person or the agent did it. To change a line's
+// words, change it there.
 
 /// The head of the ledger column.
 pub const LEDGER_TITLE: str = "Ledger"
@@ -21,7 +25,7 @@ pub const LEDGER_UNDONE: str = "Undone"
 /// The detail of an agent run that changed nothing.
 pub const LEDGER_NO_CHANGE: str = "No change"
 /// The line of an action that changed nothing and was given no line of its own.
-pub const LEDGER_NOTHING: str = "Changed nothing"
+pub const LEDGER_NOTHING: str = stem.script.LINE_NOTHING
 /// A track whose name cannot be found.
 pub const LEDGER_TRACK: str = "Track"
 
@@ -41,13 +45,11 @@ pub fn words_moved(track: str, start: u64, to_track: str, to_start: u64) -> str 
 pub fn words_resized(steps: u64, track: str, start: u64) -> str { stem.script.line_steps(steps, words_clip(track, start)) }
 
 /// `3 tracks`.
-pub fn words_tracks(count: u64) -> str { if count == 1 { "1 track" } else { "$count tracks" } }
+pub fn words_tracks(count: u64) -> str { stem.script.tracks_name(count) }
 
-/// `124 bpm`, `97.5 bpm`.
-pub fn words_bpm(milli_bpm: u32) -> str {
-    let tenth = (milli_bpm % 1000) / 100
-    if tenth == 0 { "${milli_bpm / 1000} bpm" } else { "${milli_bpm / 1000}.$tenth bpm" }
-}
+/// `Tempo 124 BPM`, `Tempo 97.5 BPM`; `Swing 40%`, from thousandths.
+pub fn words_tempo(milli_bpm: u32) -> str { stem.script.line_tempo(milli_bpm.to_f64() / 1000.0) }
+pub fn words_swing(milli: u32) -> str { stem.script.line_swing(milli.to_f64() / 10.0) }
 
 /// `40%`, from thousandths.
 pub fn words_percent(milli: u32) -> str { "${milli / 10}%" }
@@ -72,22 +74,34 @@ pub fn words_level(knob: Knob, value: i32) -> str {
 }
 
 /// The line for one thing that happened: `Added 6 notes · Bass bar 7`, `Pad volume 65%`.
+/// Each is the line a script's call for the same thing writes.
 pub fn words_line(f: Fact) -> str {
     match f {
-        Fact.Tempo { milli_bpm } => "Tempo ${words_bpm(milli_bpm)}",
-        Fact.Swing { milli } => "Swing ${words_percent(milli)}",
+        Fact.Tempo { milli_bpm } => words_tempo(milli_bpm),
+        Fact.Swing { milli } => words_swing(milli),
         Fact.Track { did, name, .. } => match did {
-            .Added => "Added track · $name",
-            .Removed => "Removed track · $name",
+            .Added => stem.script.line_track_added(name),
+            .Removed => stem.script.line_track_removed(name),
+            // Only a person moves a track up or down the list.
             .Changed => "Moved track · $name",
         },
-        Fact.Renamed { to, .. } => "Renamed track · $to",
-        Fact.Sound { track, .. } => "Changed sound · $track",
-        Fact.Muted { track, on } => if on { "Muted · $track" } else { "Unmuted · $track" },
-        Fact.Level { track, knob, value } => "$track ${words_level(knob, value)}",
+        Fact.Renamed { from, to, .. } => stem.script.line_track_renamed(from, to),
+        Fact.Sound { track, patch } => stem.script.line_sound(track, patch),
+        Fact.Muted { track, on } => stem.script.line_mute(track, on),
+        Fact.Level { track, knob, value } => {
+            let v = value.to_f64() / 10.0
+            match knob {
+                .Gain => stem.script.line_volume(track, v),
+                .Pan => stem.script.line_pan(track, v),
+                .Reverb => stem.script.line_reverb(track, v),
+                .Delay => stem.script.line_delay(track, v),
+            }
+        }
         Fact.Clip { did, track, at, .. } => match did {
-            .Added => "Added clip · ${words_clip(track, at)}",
-            .Removed => "Removed clip · ${words_clip(track, at)}",
+            .Added => stem.script.line_clip_added(words_clip(track, at)),
+            .Removed => stem.script.line_clip_removed(words_clip(track, at)),
+            // These three are what is left when an action set no line of its own (a move
+            // writes `words_moved`, a new length `words_resized`): rare, and plain.
             .Moved => "Moved clip · ${words_clip(track, at)}",
             .Resized => "Resized clip · ${words_clip(track, at)}",
             .Changed => "Changed clip · ${words_clip(track, at)}",
@@ -99,18 +113,18 @@ pub fn words_line(f: Fact) -> str {
 /// `Added 6 notes · Bass bar 7`. `place` is a clip, a track, or `3 tracks`.
 pub fn words_notes_line(did: Did, count: u64, place: str) -> str {
     match did {
-        .Added => "Added ${words_notes(count)} · $place",
-        .Removed => "Removed ${words_notes(count)} · $place",
-        .Changed => "Changed ${words_notes(count)} · $place",
+        .Added => stem.script.line_notes_added(count, place),
+        .Removed => stem.script.line_notes_removed(count, place),
+        .Changed => stem.script.line_notes_changed(count, place),
     }
 }
 
 /// The line for a copied clip: `Duplicated clip · Bass bar 1 to bar 5`.
-pub fn words_duplicated(track: str, start: u64, to_start: u64) -> str { "Duplicated clip · ${words_clip(track, start)} to ${stem.script.spot_name(to_start)}" }
+pub fn words_duplicated(track: str, start: u64, to_start: u64) -> str { stem.script.line_clip_copied(track, start, track, to_start) }
 
 /// The line for a played phrase that was kept: `Kept 4 notes · Bass bar 2`. `start` is
 /// where the first clip it landed in starts.
-pub fn words_kept(count: u64, track: str, start: u64) -> str { "Kept ${words_notes(count)} · ${words_clip(track, start)}" }
+pub fn words_kept(count: u64, track: str, start: u64) -> str { stem.script.line_kept(count, words_clip(track, start)) }
 
 // The lines of the note tools (`stem.model` `*_edits`). `at` is the clip, as `words_clip`
 // names it. A tool is one line however many notes it touched; whoever runs one sets the
@@ -152,15 +166,16 @@ pub fn words_chance_set(chance: u64, count: u64, at: str) -> str { stem.script.l
 /// `Set repeats to 3 · 2 notes · Bass bar 1`.
 pub fn words_repeats_set(repeats: u64, count: u64, at: str) -> str { stem.script.line_repeats(repeats, count, at) }
 
-/// The line for an action that did several unlike things: `Made 4 changes`.
-pub fn words_several(count: u64) -> str { "Made $count changes" }
+/// The line for an action that did several unlike things: the most telling of them, then
+/// how many more. `Added track · Lead · +2`. The open line lists them all.
+pub fn words_and_more(line: str, more: u64) -> str { stem.script.line_more(line, more) }
 
 /// One thing that happened, as an open line lists it, where first:
 /// `Bass bar 7 · 6 notes added`, `Pad · volume 65%`.
 pub fn words_change(f: Fact) -> str {
     match f {
-        Fact.Tempo { milli_bpm } => "Tempo ${words_bpm(milli_bpm)}",
-        Fact.Swing { milli } => "Swing ${words_percent(milli)}",
+        Fact.Tempo { milli_bpm } => words_tempo(milli_bpm),
+        Fact.Swing { milli } => words_swing(milli),
         Fact.Track { did, name, .. } => match did {
             .Added => "$name · track added",
             .Removed => "$name · track removed",

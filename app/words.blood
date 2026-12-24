@@ -31,7 +31,10 @@ pub const W_READ_TEMPO: str = "BPM"
 pub const W_READ_BAR: str = "Bar"
 pub const W_READ_SWING: str = "Swing %"
 pub const W_READ_KEY: str = "Key"
-pub const W_KEY_NAME: str = "A min"
+
+/// The key on the display, short enough for it: `A min pent`, `D major`. The full names
+/// are `stem.model.key_name`'s.
+pub fn w_key(scale: stem.model.Scale, root: u8) -> str { stem.model.key_brief(scale, root) }
 
 /// Where the transport is: bar and beat.
 pub fn w_position(bar: u64, beat: u64) -> str { "$bar.$beat" }
@@ -141,8 +144,7 @@ pub const W_ALONE: str = "Working alone"
 pub const W_ALONE_SAVED: str = "Working alone · saved on this Mac"
 pub const W_LOST: str = "Connection lost. Working alone."
 pub const W_DAMAGED: str = "Saved project unreadable. Started a new one."
-pub const W_KEEP_NO_TRACK: str = "No track selected. Select a track."
-pub const W_NO_ROOM_AFTER: str = "No room after this clip"
+pub const W_KEEP_NO_TRACK: str = "No track selected. Select one."
 
 pub fn w_damaged_kept(aside: str) -> str { "Saved project unreadable, kept as $aside. Started a new one." }
 
@@ -161,7 +163,7 @@ pub fn w_no_room(track: str) -> str { "No room on $track. Delete a clip." }
 pub fn w_already_kept(track: str) -> str { "Notes already on $track" }
 
 /// A ledger line: what happened, then where. `start` is the tick the clip starts at.
-pub fn w_kept(count: u64, track: str, start: u64) -> str { "Kept ${w_notes(count)} · ${words_clip(track, start)}" }
+pub fn w_kept(count: u64, track: str, start: u64) -> str { words_kept(count, track, start) }
 
 // s2-editor: the step editor's tabs, their controls, and what it says about the open clip.
 pub const W_TAB_TRACK: str = "Track"

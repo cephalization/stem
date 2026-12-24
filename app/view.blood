@@ -150,7 +150,9 @@ priv fn transport(s: State, mut v: ui.View<Msg>) {
         readout(mut v, "bpm", "${p.tempo.rec / 1000}", W_READ_TEMPO, READ_3, true)
         readout(mut v, "pos", w_position(bar, beat), W_READ_BAR, READ_4, s.playing)
         readout(mut v, "swing", "${swing / 10}", W_READ_SWING, READ_4, true)
-        readout(mut v, "key", W_KEY_NAME, W_READ_KEY, READ_5, true)
+        // The key of the open clip, else of a clip made at the playhead: `key_here`.
+        let (scale, root) = key_here(s)
+        readout(mut v, "key", w_key(scale, root), W_READ_KEY, READ_KEY, true)
     }
 
     v.spacer("g2", .Fixed(0.0), .Fixed(HAIR))
