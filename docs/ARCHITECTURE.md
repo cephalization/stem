@@ -15,7 +15,7 @@ One Blood workspace. The root is the desktop app package (sources in `app/`); ev
 | `server` | The hub behind a `kqueue` loop, saving to one file. `server/model.blood` makes the model calls the hub accepted, on worker threads, with the server's own key. |
 | `client` | `Session`: one person's replica plus its connection, the model the server offers, and asking it. |
 | `cli` | `stem-cli`, a scripting and test client. `ask`, `ledger`, `undo` and `redo` run the agent and the ledger without the window. |
-| `.` (`app/`) | `stem`, the desktop app (`ui` package): timeline, step editor, transport, connect. |
+| `.` (`app/`) | `stem`, the desktop app (`ui` package): timeline, step editor, transport, connect; the ledger column and ask box (`side.blood`), the settings page (`settings.blood`). `show.blood` is `STEM_SHOW`, which drives the app for screenshots. |
 | `llm` | The optional agent's model: provider settings (`settings.json`, owner-only, never a key), where keys come from (the environment, then a `KeyStore`), whether an agent is available and through what (this machine or the connected server), and the Claude client. Building a request and reading a response are plain functions with no network; `client.blood` sends them over Blood's `http` and `tls`. No FFI. Every string it can show is in `llm/words.blood`. |
 | `keychain` | The macOS Keychain behind `llm`'s `KeyStore`. A C shim calls Security.framework's `SecItem` functions, which iOS also has. |
 | `llm/ask` | `stem-ask`: one prompt to the configured model, for trying it by hand. |

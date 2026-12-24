@@ -21,7 +21,7 @@ priv const SERVER_WAIT_MS: u64 = 150_000
 /// Asks the server's model and pumps the session until it answers.
 priv fn ask_server(mut s: stem.client.Session, id: u32, job: stem.agent.Job, max_tokens: u32) -> Result<stem.agent.Reply, str> needs { std.sys.Net, std.sys.Clock } {
     let turns = [stem.wire.ModelTurn { assistant: m.assistant, text: m.text.clone() } for m in job.messages]
-    if !s.ask_model(id, stem.wire.ModelAsk { system: job.system.clone(), turns: move turns, max_tokens }) { return .Err("Connection lost. Ask again.") }
+    if !s.ask_model(id, stem.wire.ModelAsk { system: job.system.clone(), turns: move turns, max_tokens }) { return .Err(FAULT_LOST) }
     let events: Vec<stem.client.Event> = []
     for _ in 0..SERVER_WAIT_MS / 5 {
         events.clear()
@@ -31,13 +31,13 @@ priv fn ask_server(mut s: stem.client.Session, id: u32, job: stem.agent.Job, max
                 stem.client.Event.Said { id: got, said } => if got == id { return .Ok(stem.agent.Reply { text: said.text.clone(), input: said.input, output: said.output }) },
                 stem.client.Event.Refused { id: got, why } => if got == id {
                     return .Err(match why {
-                        .NoModel => "Server has no model. Choose one in Settings.",
-                        .Busy => "Agent busy. Try again.",
-                        .TooLarge => "Request too large. Shorten it.",
+                        .NoModel => FAULT_NO_MODEL,
+                        .Busy => FAULT_BUSY,
+                        .TooLarge => FAULT_TOO_LARGE,
                         .Failed { words } => words.clone(),
                     })
                 },
-                stem.client.Event.Lost => return .Err("Connection lost. Ask again."),
+                stem.client.Event.Lost => return .Err(FAULT_LOST),
                 _ => {}
             }
         }

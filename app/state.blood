@@ -12,6 +12,12 @@ pub enum Dir { Left, Right, Up, Down }
 @derive(Copy, Eq)
 pub enum Knob { Gain, Pan, Reverb, Delay }
 
+/// Which part of the window the keys work while no text field has them: the instrument
+/// (the home row plays, the arrows move the selection) or the ledger (the arrows move
+/// along its lines). Tab changes it; so does a press in either.
+@derive(Copy, Eq)
+pub enum Pane { Instrument, Ledger }
+
 @derive(Eq)
 pub enum Msg {
     Tick,
@@ -67,6 +73,13 @@ pub enum Msg {
     KeyUp { ch: u32 },
     /// The keys can no longer be heard coming up: let go of everything.
     KeysOff,
+    /// The page has the keyboard again, after a text field or another window had it.
+    KeysOn,
+    /// Tab: the keys go from the instrument to the ledger, or back.
+    PaneNext,
+    /// Esc. Closes Settings; in the ledger, closes the open line; from a text field or
+    /// the ledger with nothing open, gives the keys back to the instrument.
+    Escape,
     /// Turns the last `bars` bars played on the selected track into clips.
     Keep { bars: u64 },
     /// Takes back the newest line of the ledger that we made and that stands.
@@ -84,6 +97,25 @@ pub enum Msg {
     /// Undoes the selected line, whoever made it, or brings it back.
     LedgerUndo,
     LedgerBringBack,
+    /// A press on a line of the ledger: selects it; on the selected line, opens or closes it.
+    LedgerPress { id: stem.model.Id },
+    /// Return in the ledger: opens the selected line, or closes it.
+    LedgerToggle,
+    /// Backspace in the ledger: undoes the selected line, or brings it back if it is undone.
+    LedgerFlip,
+    /// The ask box changed, was sent (Return), or is wanted by the keyboard (`/`).
+    AskText { text: str },
+    AskSend,
+    /// `page` when the window shows one pane at a time: the ledger's page is turned to first.
+    AskFocus { page: bool },
+    /// Shows or hides the script of a request that failed.
+    AskScript,
+    SettingsOpen,
+    SettingsClose,
+    /// The key field of Settings changed. The text is held only until `KeySave` hands it
+    /// to the Keychain, or Settings closes; it is never drawn.
+    KeyText { text: str },
+    KeySave,
     ServerText { text: str },
     Connect,
     /// A request typed into the ask box, in plain language.
@@ -198,6 +230,24 @@ pub struct State {
     pub ledger_open: bool = false
     /// The shared agent: how it is set up here and what it is doing. See `app/agent.blood`.
     pub agent: Agent = Agent {}
+    /// Which pane the keys work, and whether something other than the page has the
+    /// keyboard now (a text field, or another window): then neither pane is lit.
+    pub pane: Pane = .Instrument
+    pub keys_away: bool = false
+    priv was_away: bool = false
+    /// The ask box is to be given the keyboard on the next tick, once its page is drawn.
+    priv ask_due: bool = false
+    /// What is typed in the ask box and not yet sent.
+    pub ask: str = ""
+    /// The script of the request that failed is showing.
+    pub error_open: bool = false
+    /// The settings page is showing in place of the ledger, the timeline and the editor.
+    pub settings_open: bool = false
+    /// A key being typed or pasted in Settings: see `Msg.KeyText`.
+    pub key_draft: str = ""
+    /// Steps still to take from `STEM_SHOW` (`app/show.blood`), and the frame the next is due.
+    pub show: Vec<str> = []
+    priv show_at: u64 = 0
     /// Ticks at the project tempo since launch, in millionths, on a clock that never stops,
     /// and the audio frame count it was last brought up to.
     priv lin_micro: u64 = 0
@@ -1286,6 +1336,7 @@ pub fn glow_at(s: State, clip: stem.model.Id, pitch: u8, step: u64) -> Option<(u
 priv fn returns_keys(msg: Msg) -> bool {
     match msg {
         Msg.Tick | Msg.AgentAnswer { .. } | Msg.SetModel { .. } | Msg.ServerText { .. } | Msg.NameText { .. } | Msg.KeyDown { .. } | Msg.KeyUp { .. } | Msg.KeysOff | Msg.NoteOff { .. } | Msg.MidiNote { .. } | Msg.MidiSources { .. } => false,
+        Msg.KeysOn | Msg.AskText { .. } | Msg.AskFocus { .. } | Msg.KeyText { .. } => false,
         _ => true,
     }
 }
@@ -1293,8 +1344,25 @@ priv fn returns_keys(msg: Msg) -> bool {
 /// The node that hears the instrument keys: see `draw`.
 pub fn keys_node() -> ui.Id { ui.key("root") }
 
+/// The pane a message belongs to, if handling it should move the keys there: a press in
+/// the timeline or the editor gives them to the instrument, a press in the ledger to it.
+priv fn pane_of(msg: Msg) -> Option<Pane> {
+    match msg {
+        Msg.SelectTrack { .. } | Msg.Bar { .. } | Msg.DeleteClip { .. } | Msg.Duplicate | Msg.ToggleStep { .. } | Msg.StepDrag { .. } | Msg.Knob { .. } | Msg.SetPatch { .. } | Msg.AddTrack { .. } | Msg.DeleteTrack { .. } | Msg.ToggleMute { .. } | Msg.ToggleSolo { .. } | Msg.Keep { .. } | Msg.NameDone => .Some(.Instrument),
+        Msg.LedgerPress { .. } | Msg.LedgerUndo | Msg.LedgerBringBack => .Some(.Ledger),
+        _ => .None,
+    }
+}
+
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net, std.sys.Clock } {
     if returns_keys(msg) || (msg is Msg.Tick && s.frames == 0) { cmds.focus(keys_node()) }
+    s.was_away = s.keys_away
+    if returns_keys(msg) { s.keys_away = false }
+    if msg is Msg.Tick && s.ask_due {
+        s.ask_due = false
+        if s.pane is .Ledger && !s.settings_open && agent_ready(s) && !agent_busy(s) { cmds.focus(ask_node()) }
+    }
+    if pane_of(msg) is .Some(pane) { s.pane = pane }
     // Doing anything else finishes a name being typed and lets go of a fader, each as an
     // undo step of its own.
     if returns_keys(msg) {
@@ -1485,7 +1553,26 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         }
         Msg.KeyDown { ch } => key_down(mut s, ch, player, tick, clock),
         Msg.KeyUp { ch } => key_up(mut s, ch, player, clock),
-        Msg.KeysOff => release_all(mut s, false, player, clock),
+        Msg.KeysOff => {
+            s.keys_away = true
+            release_all(mut s, false, player, clock)
+        }
+        Msg.KeysOn => s.keys_away = false,
+        Msg.PaneNext => {
+            if s.settings_open { return }
+            s.pane = if s.pane is .Ledger { Pane.Instrument } else { Pane.Ledger }
+            // The keys land on a line: the newest, if none was selected.
+            if s.pane is .Ledger && s.ledger_sel is .None { ledger_move(mut s, false) }
+        }
+        Msg.Escape => {
+            if s.settings_open {
+                settings_close(mut s)
+            } else if s.pane is .Ledger && s.ledger_open && !s.was_away {
+                s.ledger_open = false
+            } else {
+                s.pane = .Instrument
+            }
+        }
         Msg.MidiNote { on, pitch, vel, frames_ago, sounding } => midi_note(mut s, on, pitch, vel, frames_ago, sounding, player, tick, clock),
         Msg.MidiSources { count } => {
             // A device that goes away never sends its key-ups.
@@ -1518,6 +1605,58 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         Msg.LedgerBringBack => {
             if s.ledger_sel is .Some(id) { bring_back(mut s, id, player) }
         }
+        Msg.LedgerPress { id } => {
+            if !s.session.replica.project.ledger.contains(id) { return }
+            if s.ledger_sel == .Some(id) {
+                s.ledger_open = !s.ledger_open
+            } else {
+                s.ledger_sel = .Some(id)
+                s.ledger_open = false
+            }
+        }
+        Msg.LedgerToggle => s.ledger_open = s.ledger_sel is .Some(_) && !s.ledger_open,
+        Msg.LedgerFlip => {
+            let .Some(id) = s.ledger_sel else { return }
+            let undone = match s.session.replica.project.ledger.get_view(id) {
+                .Some(e) => e.rec.undone,
+                .None => return,
+            }
+            if undone { bring_back(mut s, id, player) } else { undo_line(mut s, id, player) }
+        }
+        Msg.AskText { text } => {
+            s.ask = move text
+            s.keys_away = true
+        }
+        Msg.AskSend => {
+            // One request at a time: what is typed waits in the box for the one in flight.
+            if agent_busy(s) || s.ask.trim().is_empty() { return }
+            let text = std.mem.take(mut s.ask)
+            s.error_open = false
+            agent_ask(mut s, text)
+        }
+        Msg.AskFocus { page } => {
+            if s.settings_open || agent_busy(s) || !agent_ready(s) { return }
+            // The box is drawn only once its page is turned to: the next tick focuses it.
+            if page && !(s.pane is .Ledger) {
+                s.pane = .Ledger
+                s.keys_away = true
+                s.ask_due = true
+                return
+            }
+            s.keys_away = true
+            cmds.focus(ask_node())
+        }
+        Msg.AskScript => s.error_open = !s.error_open,
+        Msg.SettingsOpen => s.settings_open = true,
+        Msg.SettingsClose => settings_close(mut s),
+        Msg.KeyText { text } => {
+            s.key_draft = move text
+            s.keys_away = true
+        }
+        Msg.KeySave => {
+            let secret = std.mem.take(mut s.key_draft)
+            if !secret.trim().is_empty() { s.agent.chores.push(.SetKey { provider: s.agent.settings.provider, secret: secret.trim() }) }
+        }
         Msg.ServerText { text } => s.server = move text,
         Msg.Connect => {
             let to = s.server.trim()
@@ -1530,13 +1669,15 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             agent_answer(mut s, id, move reply, player)
         }
         Msg.SetProvider { provider } => {
+            // A key half typed for one provider is never filed under another.
+            if provider != s.agent.settings.provider { s.key_draft = "" }
+            s.agent.unsaved = s.agent.unsaved || provider != s.agent.settings.provider
             s.agent.settings.provider = provider
-            s.agent.unsaved = true
         }
         Msg.SetModel { provider, model } => set_model(mut s, provider, model),
         Msg.SetDefer { on } => {
+            s.agent.unsaved = s.agent.unsaved || on != s.agent.settings.defer_to_server
             s.agent.settings.defer_to_server = on
-            s.agent.unsaved = true
         }
         Msg.SaveSettings => s.agent.chores.push(.SaveSettings),
         Msg.SetKey { provider, secret } => {
@@ -1544,6 +1685,12 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         }
         Msg.RemoveKey { provider } => s.agent.chores.push(.RemoveKey { provider }),
     }
+}
+
+/// Leaves Settings. A key typed and not saved is dropped.
+priv fn settings_close(mut s: State) {
+    s.settings_open = false
+    s.key_draft = ""
 }
 
 /// A server address as typed: `IP`, or `IP:PORT` for a server not on the usual port.

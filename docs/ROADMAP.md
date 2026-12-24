@@ -70,8 +70,26 @@ of 2026-12-23). Four branches run in parallel, then get joined.
     the app's side (`app/agent.blood`: availability, ask, cancel, the run off the UI
     thread, the ledger line, settings and key messages); `stem-cli ask | ledger | undo |
     redo`; `.env` loaded by `scripts/serve`, `scripts/preview` and `scripts/run`.
-  - L5b. Draw it (unclaimed): the ledger column, the ask box and a settings page. What a
-    view has to work with:
+  - L5b. Draw it. `l5b-draw`: built on the branch, 2026-12-23. The ledger column and ask
+    box (`app/side.blood`), the settings page (`app/settings.blood`), the two-pane key
+    scheme (`page_key` in `app/view.blood`), paging in narrow windows, and `STEM_SHOW`
+    (`app/show.blood`) so `scripts/preview` can photograph them. `docs/DESIGN.md` has the
+    layout and the keys as built. Seen in screenshots and driven by synthetic input in
+    `app/side_tests.blood`; run once against a private server whose model was the stub.
+    **No real key press, click or model call has reached it.** Not done:
+    - Three of the four providers can be chosen and given a key but not called; the page
+      says `Not available yet`.
+    - The key field hides its text by colour only (see DESIGN, what `ui` could not draw).
+    - The arrows do not scroll the ledger to a selected line that is out of view.
+    - A question from the agent is cleared by nothing but the next request.
+    - The phone gets the paged layout and a Ledger button, unseen in the simulator on this
+      branch (`scripts/ios build` links). The phone host commits `update`'s commands but
+      never runs them (`ios/app.blood` calls `dispatch_commit` and stops), so `cmds.focus`
+      does nothing there: `/` and the hand-back of focus do not work on the phone.
+    - The default window grew from 1180 by 860 to 1240 by 888, for the face's new Settings
+      button and the two-row strip beside the ledger. Not checked on a 13-inch screen.
+    - ⌘Z typed in the name or server field no longer undoes the song (it used to).
+    What the view was given to work with:
     - Ask box: show it when `agent_ready(s)`; otherwise `agent_off_words(s)` says what to
       do. Send `Msg.AgentAsk { text }` and `Msg.AgentCancel`. While `agent_busy(s)`:
       `w_agent_working(agent_elapsed_ms(s))`, and `s.agent.run` has the request, route and
@@ -115,8 +133,7 @@ of 2026-12-23). Four branches run in parallel, then get joined.
 
 Known problems in Milestone L:
 
-- The ledger has no column yet. `ledger_rows`, the `Ledger*` messages and
-  `record_agent_run` in `app/` are what L5 draws and calls. "Hear before" is not built.
+- "Hear before" is not built.
 - Never run between two machines or over a real socket: the ledger is tested in `model`,
   `wire`, `hub` and the app's `update`, not through `server` and `client`.
 - An action's edits and its ledger line go out as two messages. A connection lost between

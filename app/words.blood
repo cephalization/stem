@@ -59,6 +59,12 @@ pub const W_KEY_UP: str = "↑"
 pub const W_KEY_DOWN: str = "↓"
 pub const W_KEY_OCTAVE_DOWN: str = "Z"
 pub const W_KEY_OCTAVE_UP: str = "X"
+pub const W_KEY_TAB: str = "tab"
+pub const W_KEY_RETURN: str = "return"
+pub const W_KEY_ESC: str = "esc"
+pub const W_KEY_BACK: str = "⌫"
+pub const W_KEY_ASK: str = "/"
+pub const W_KEY_SETTINGS: str = "⌘,"
 
 // The timeline.
 pub const W_MUTE: str = "M"

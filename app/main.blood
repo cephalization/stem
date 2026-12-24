@@ -7,7 +7,7 @@ priv fn autosave(mut s: State, dir: str) needs { std.sys.Fs } {
     if !save_replica(store_file(dir, s.home_of), s.session.replica) { s.status = w_save_failed(dir) }
 }
 
-/// The window's size at launch: 1180 by 860, or `STEM_SIZE=WIDTHxHEIGHT` (for screenshots
+/// The window's size at launch: 1240 by 888, or `STEM_SIZE=WIDTHxHEIGHT` (for screenshots
 /// of how the layout holds up smaller).
 priv fn window_size(text: str) -> (f32, f32) {
     let parts = text.trim().split("x")
@@ -151,6 +151,8 @@ pub fn main() -> u8 {
         // The agent: settings from `dir`, keys from the environment and then the Keychain.
         // With neither, and no server model, it is simply absent.
         agent_open(mut state, dir)
+        // `STEM_SHOW`: steps taken by themselves after launch, for screenshots (`app/show.blood`).
+        state.show = show_parse(std.sys.Env.var("STEM_SHOW") ?? "")
         let asks = std.sync.Mutex.new(AgentDesk.new(stem.llm.stub_from_env()))
         let code = scope {
             let t = fork { audio_loop(player, quit, tick, clock) }
@@ -171,7 +173,11 @@ pub fn main() -> u8 {
                     midi_in(mut s, mut cmds, desk, player, tick, clock)
                     agent_in(mut s, mut cmds, asks, player, tick, clock)
                 }
+                let ticked = msg is Msg.Tick
                 update(mut s, move msg, mut cmds, player, tick, clock)
+                if ticked {
+                    if show_next(mut s) is .Some(step) { update(mut s, move step, mut cmds, player, tick, clock) }
+                }
                 midi_aim(s, desk)
                 agent_out(mut s, asks, dir)
                 autosave(mut s, dir)

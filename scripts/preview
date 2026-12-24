@@ -6,6 +6,9 @@
 #   STEM_FILE=path.stem   also render that saved project (for example the server's)
 #   PREVIEW_SHOTS=0       skip screenshots (no logged-in screen, or no Screen Recording permission)
 #
+# The ledger, ask box and settings shots drive the app with STEM_SHOW (app/show.blood) and
+# a canned model reply (STEM_AGENT_STUB, scripts/stub/), so they need no key and no server.
+#
 # Output goes to build/preview/, one folder per run, newest first on the index page.
 # scripts/preview-serve puts that page on the tailnet.
 . "$(dirname -- "$0")/lib.sh"
@@ -37,7 +40,7 @@ shot() { # shot NAME LABEL [ENV=VALUE...]: launches the app alone, captures its 
     name=$1; label=$2; shift 2
     env STEM_HOME="$ROOT/build/preview-home" "$@" "$ROOT/build/stem-app" > /dev/null 2>&1 </dev/null &
     pid=$!
-    sleep 2
+    sleep "${SHOT_WAIT:-2}"
     win=$(perl -e 'alarm 20; exec @ARGV' "$ROOT/build/winid" $pid 2>/dev/null)
     if [ -n "$win" ] && perl -e 'alarm 15; exec @ARGV' screencapture -x -o -l "$win" "$run/$name.png" 2>/dev/null; then
         sips -Z 1400 "$run/$name.png" >/dev/null 2>&1
@@ -53,6 +56,24 @@ if [ "$built" = pass ]; then
         [ -x "$ROOT/build/winid" ] && [ "$ROOT/build/winid" -nt "$ROOT/scripts/winid.swift" ] || swiftc -O -o "$ROOT/build/winid" "$ROOT/scripts/winid.swift" 2>> "$run/build.txt"
         shot drums "Drum clip open" STEM_OPEN=0
         shot synth "Synth clip open" STEM_OPEN=1
+        # Each of these starts from nothing in a home of its own, so what it does to the
+        # song is not there for the next one.
+        stub="$ROOT/scripts/stub"
+        asked="a bass note on every beat of bar 2, and slow down"
+        SHOT_WAIT=4
+        shot ledger "Ledger: an agent line open, one line undone, one by sam" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 STEM_AGENT_STUB="$stub/script.txt" "STEM_SHOW=tempo;sam;mute;undo;bar;ask=$asked;open;ledger"
+        rm -rf "$run/home"
+        shot question "A question from the agent, and an answer being typed" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=0 STEM_AGENT_STUB="$stub/question.txt" "STEM_SHOW=tempo;sam;ask=make it slap;type=louder"
+        rm -rf "$run/home"
+        shot no-agent "No agent: no key and no server model" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=nokeys"
+        rm -rf "$run/home"
+        shot settings "Settings" STEM_HOME="$run/home" STEM_NAME=tony "STEM_SHOW=nokeys;settings"
+        rm -rf "$run/home"
+        shot ledger-900 "900 by 700: the ledger's page" STEM_HOME="$run/home" STEM_SIZE=900x700 STEM_NAME=tony STEM_OPEN=1 STEM_AGENT_STUB="$stub/script.txt" "STEM_SHOW=tempo;sam;mute;undo;bar;ask=$asked;open;ledger"
+        rm -rf "$run/home"
+        shot main-900 "900 by 700: the instrument's page" STEM_HOME="$run/home" STEM_SIZE=900x700 STEM_NAME=tony STEM_OPEN=1 STEM_AGENT_STUB="$stub/script.txt" "STEM_SHOW=tempo;ask=$asked"
+        rm -rf "$run/home"
+        SHOT_WAIT=2
     fi
     # PREVIEW_IOS=1 also builds the phone app, runs it in the simulator and adds its screen.
     if [ "${PREVIEW_IOS:-0}" = 1 ]; then

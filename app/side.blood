@@ -1,0 +1,236 @@
+namespace stem
+
+// The ledger column, left of the timeline and the editor: every line anyone made, newest
+// first, and at its foot the box that asks the shared agent for a change. `ledger_rows`
+// (`app/undo.blood`) and `app/agent.blood` hold everything it shows; this file only draws.
+
+/// Where the ask box's text field is in the tree, to give it the keyboard.
+pub fn ask_node() -> ui.Id { side_node().child("ask").child("box").child("field") }
+
+/// Where the ledger column is in the tree, for tests.
+pub fn side_node() -> ui.Id { ui.key("root").child("body").child("side") }
+
+/// `text` in at most `cells` characters: whole when it fits, else cut and ended with `…`.
+pub fn fit_cells(text: str, cells: u64) -> str {
+    if std.text.char_count(text) <= cells { return text.clone() }
+    if cells == 0 { return "" }
+    let b: [u8] = text
+    let seen: u64 = 0
+    let end: u64 = 0
+    for i in 0..b.len() {
+        // A byte that starts a character.
+        if (b[i] & 0xC0u8) != 0x80u8 {
+            if seen + 1 == cells {
+                end = i
+                break
+            }
+            seen += 1
+        }
+    }
+    "${text[0..end]}…"
+}
+
+/// The colour a line's maker is told by: the agent's own, ink for you, a person's colour
+/// for anyone else.
+pub fn line_hue(s: State, agent: bool, by: u32, mine: bool) -> u32 {
+    if agent { AGENT } else if mine || by == s.session.replica.client { TEXT } else { person_hue(by) }
+}
+
+/// What the selected line of the ledger changed that can be pointed at in the song: clips
+/// (its own, and those of the notes it wrote) and tracks (renamed, mixed, added).
+pub struct Touched {
+    pub clips: Vec<stem.model.Id> = []
+    pub tracks: Vec<stem.model.Id> = []
+    pub agent: bool = false
+    pub hue: u32 = TEXT
+}
+
+pub fn ledger_touched(s: State) -> Touched {
+    let out = Touched {}
+    let .Some(sel) = s.ledger_sel else { return out }
+    let .Some(e) = s.session.replica.project.ledger.get_view(sel) else { return out }
+    out.agent = e.rec.agent
+    out.hue = line_hue(s, e.rec.agent, e.rec.by, s.history.mine.contains(sel))
+    for c in e.rec.changes {
+        match c.after {
+            stem.model.Body.Clip { id, .. } => if !out.clips.contains(id) { out.clips.push(id) },
+            stem.model.Body.Note { rec, .. } => if !out.clips.contains(rec.clip) { out.clips.push(rec.clip) },
+            stem.model.Body.Track { id, .. } => if id != stem.model.SETTINGS && !out.tracks.contains(id) { out.tracks.push(id) },
+            stem.model.Body.Mix { id, .. } => if !out.tracks.contains(id) { out.tracks.push(id) },
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The mark a line's maker wears: a square for the agent, a disc for a person.
+pub fn maker_mark(mut v: ui.View<Msg>, key: str, agent: bool, hue: u32) {
+    v.rect(key, ui.Box { w: .Fixed(LAMP), h: .Fixed(LAMP), style: if agent { square_style(mut v, hue) } else { disc_style(mut v, hue) } })
+}
+
+/// Lines of text that wrap in the width there is.
+priv fn para(mut v: ui.View<Msg>, key: str, text: str, color: u32) {
+    v.text_box(key, text, .Fill, .Hug, type_style(mut v, color, TYPE, MONO))
+}
+
+/// A script in a display: one line of it to a line, wrapped where it is too long, and
+/// scrolling when there is more of it than `SCRIPT_MAX_H`.
+priv fn script_block(mut v: ui.View<Msg>, key: str, script: str) {
+    v.col(key, ui.Box { style: block_style(mut v) }) { mut v =>
+        v.scroll("lines", ui.Box { max_h: SCRIPT_MAX_H, gap: SP4 }) { mut v =>
+            let lines = std.text.split(script, "\n")
+            for i in 0..lines.len() {
+                v.text_box("l$i", if lines[i].is_empty() { " " } else { lines[i].clone() }, .Fill, .Hug, type_style(mut v, PHOSPHOR, TYPE_TINY, MONO))
+            }
+        }
+    }
+}
+
+/// One line of the ledger: its number, its maker's mark and name (for the agent, who
+/// asked), what happened, and a detail at the right. Opened, the request, each change, the
+/// script and the button that undoes it or brings it back.
+priv fn ledger_entry(s: State, mut v: ui.View<Msg>, ix: u64, r: LedgerRow, w: f32, lit: bool) {
+    let hue = line_hue(s, r.agent, r.by, r.mine)
+    let mono = ui.Font.sized(TYPE, MONO)
+    let cell = std.f32.max(v.measure_text("0", mono), 1.0)
+    let detail_w: f32 = if r.detail.is_empty() { 0.0 } else { v.measure_text(r.detail, ui.Font.sized(TYPE_TINY, MONO)) + SP8 }
+    let key_w: f32 = if r.selected && lit { v.measure_text(W_KEY_RETURN, ui.Font.sized(TYPE_CAP, MONO)) + 2.0 * SP4 + SP8 } else { 0.0 }
+    // What is left for the words once the fixed columns, the gaps and the edge are taken.
+    let room = w - STRIPE - LEDGER_NUM_W - LAMP - LEDGER_WHO_W - 4.0 * SP8 - EDGE - detail_w - key_w
+    let cells: u64 = if room > cell { std.f32.floor(room / cell).to_u64() } else { 0 }
+    let what = fit_cells(r.line, cells)
+    let who = fit_cells(if r.agent { r.asked_by } else { r.name }, std.f32.floor(LEDGER_WHO_W / cell).to_u64())
+    v.col_ix(ix, ui.Box {}) { mut v =>
+        v.row("row", ui.Box { h: .Fixed(LEDGER_ROW), gap: SP8, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: EDGE, bottom: 0.0, specified: true }, style: line_style(mut v, PANEL, r.selected, r.undone) }) { mut v =>
+            v.on_click(Msg.LedgerPress { id: r.id })
+            v.rect("cur", ui.Box { w: .Fixed(STRIPE), h: .Fixed(LEDGER_ROW), style: fill_style(mut v, if r.selected { PHOSPHOR } else { PANEL }) })
+            v.text_box("n", "${r.number}", .Fixed(LEDGER_NUM_W), .Hug, num_style(mut v, MUTED, TYPE, .Right))
+            maker_mark(mut v, "mark", r.agent, hue)
+            v.text_box("who", who, .Fixed(LEDGER_WHO_W), .Hug, num_style(mut v, hue, TYPE, .Left))
+            v.stack("what", ui.Box { w: .Fill, h: .Fixed(LEDGER_ROW) }) { mut v =>
+                v.row("t", ui.Box { h: .Fill, align: .Center }) { mut v => v.text("t", what, type_style(mut v, TEXT, TYPE, MONO)) }
+                // An undone line is struck through. `ui` cannot strike text: a rule over it does.
+                if r.undone {
+                    v.row("strike", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                        v.rect("s", ui.Box { w: .Fixed(std.text.char_count(what).to_f32() * cell), h: .Fixed(HAIR), style: fill_style(mut v, TEXT) })
+                    }
+                }
+            }
+            if !r.detail.is_empty() { v.text("detail", r.detail, type_style(mut v, MUTED, TYPE_TINY, MONO)) }
+            if r.selected && lit { cap(mut v, "key", W_KEY_RETURN) }
+        }
+        if r.open { ledger_opened(mut v, r) }
+    }
+}
+
+/// What an open line shows under its row.
+priv fn ledger_opened(mut v: ui.View<Msg>, r: LedgerRow) {
+    v.row("open", ui.Box { style: v.style(ui.Style { bg: .Some(blend(PANEL, PHOSPHOR, OPENED)) }) }) { mut v =>
+        v.rect("cur", ui.Box { w: .Fixed(STRIPE), h: .Fill, style: fill_style(mut v, PHOSPHOR) })
+        v.col("in", ui.Box { gap: SP8, pad: ui.Insets { left: SP8 + LEDGER_NUM_W + SP8, top: SP8, right: EDGE, bottom: SP12, specified: true } }) { mut v =>
+            if !r.request.is_empty() { para(mut v, "request", r.request, MUTED) }
+            if r.changes.len() > 0 {
+                v.col("changes", ui.Box { gap: SP4 }) { mut v =>
+                    for i in 0..r.changes.len() { para(mut v, "c$i", r.changes[i], TEXT) }
+                }
+            }
+            if !r.script.is_empty() { script_block(mut v, "script", r.script) }
+            v.row("do", ui.Box { gap: SP8, align: .Center }) { mut v =>
+                if r.undone && !r.undone_by.is_empty() { v.text("by", words_undone_by(r.undone_by), type_style(mut v, MUTED, TYPE_TINY, MONO)) }
+                v.space()
+                if r.undone {
+                    pill(mut v, "flip", LEDGER_BRING_BACK, .Some(W_KEY_BACK), .Plain, Msg.LedgerBringBack)
+                } else {
+                    pill(mut v, "flip", LEDGER_UNDO, .Some(W_KEY_BACK), .Primary, Msg.LedgerUndo)
+                }
+            }
+        }
+    }
+}
+
+/// The foot of the column: the box that asks the agent. With no agent there is no box,
+/// only what to do about it and the way to Settings.
+priv fn ask_box(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.rect("ask-rule", ui.Box { h: .Fixed(HAIR), style: fill_style(mut v, LINE) })
+    v.col("ask", ui.Box { gap: SP8, pad: ui.Insets { left: EDGE, top: SP12, right: EDGE, bottom: SP12, specified: true } }) { mut v =>
+        if !agent_ready(s) {
+            para(mut v, "off", agent_off_words(s), MUTED)
+            v.row("to", ui.Box {}) { mut v => pill(mut v, "settings", W_SETTINGS, .None, .Plain, Msg.SettingsOpen) }
+        } else {
+            ask_ready(s, mut v, w)
+        }
+    }
+}
+
+/// The ask box when there is an agent: what it last said, then the request in flight or
+/// the field for the next one.
+priv fn ask_ready(s: State, mut v: ui.View<Msg>, w: f32) {
+    // What the agent asked stays above the box, so the next request answers it.
+    if !s.agent.question.is_empty() {
+        v.row("question", ui.Box { gap: SP8 }) { mut v =>
+            v.col("m", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: SP4, right: 0.0, bottom: 0.0, specified: true } }) { mut v => maker_mark(mut v, "mark", true, AGENT) }
+            para(mut v, "q", s.agent.question, AGENT)
+        }
+    }
+    if !s.agent.error.is_empty() {
+        para(mut v, "error", s.agent.error, BAD)
+        if !s.agent.error_detail.is_empty() { para(mut v, "why", s.agent.error_detail, MUTED) }
+        if !s.agent.error_script.is_empty() {
+            if s.error_open { script_block(mut v, "failed", s.agent.error_script) }
+            v.row("more", ui.Box {}) { mut v =>
+                pill(mut v, "script", if s.error_open { W_ASK_HIDE_SCRIPT } else { W_ASK_SHOW_SCRIPT }, .None, .Plain, Msg.AskScript)
+            }
+        }
+    }
+    match s.agent.run {
+        .Some(run) => {
+            para(mut v, "request", run.request, MUTED)
+            v.row("busy", ui.Box { h: .Fixed(TOUCH), gap: SP8, align: .Center }) { mut v =>
+                v.rect("lamp", ui.Box { w: .Fixed(LAMP), h: .Fixed(LAMP), style: disc_style(mut v, PHOSPHOR) })
+                v.text("t", w_agent_working(agent_elapsed_ms(s)), type_style(mut v, PHOSPHOR, TYPE, MONO))
+                v.space()
+                pill(mut v, "cancel", W_ASK_CANCEL, .None, .Plain, Msg.AgentCancel)
+            }
+        }
+        .None => {
+            v.row("box", ui.Box { gap: SP8, align: .Center }) { mut v =>
+                cap(mut v, "key", W_KEY_ASK)
+                let field = v.scope_id().child("field")
+                v.field("field", W_ASK_HINT, s.ask, ui.FieldSpec { w: .Fill, h: .Fixed(TOUCH), style: field_style(mut v, field) }) { move t => Msg.AskText { text: move t } }
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.AskSend)
+                v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
+                // The key that sends is printed where there is room for it.
+                let hint: Option<str> = if w >= SIDE_W - HAIR { .Some(W_KEY_RETURN) } else { .None }
+                pill(mut v, "send", W_ASK, hint, if s.ask.trim().is_empty() { Press.Off } else { Press.Primary }, Msg.AskSend)
+            }
+        }
+    }
+}
+
+/// The ledger column, `w` wide. Its head is lit while the keys work it and something else
+/// is showing that they might have worked instead.
+priv fn ledger_column(s: State, mut v: ui.View<Msg>, w: f32, lit: bool) {
+    let keys = s.pane is .Ledger && !s.keys_away
+    let rows = ledger_rows(s)
+    v.col("side", ui.Box { w: .Fixed(w), h: .Fill, style: fill_style(mut v, PANEL) }) { mut v =>
+        v.rect("focus", ui.Box { h: .Fixed(RING), style: fill_style(mut v, if lit { PHOSPHOR } else { PANEL }) })
+        v.row("head", ui.Box { h: .Fixed(TOUCH), gap: SP8, align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+            label(mut v, "t", LEDGER_TITLE, if keys { TEXT } else { MUTED }, TYPE_LABEL)
+            cap(mut v, "tab", W_KEY_TAB)
+            v.space()
+            cap(mut v, "up", W_KEY_UP)
+            cap(mut v, "down", W_KEY_DOWN)
+        }
+        v.rect("head-rule", ui.Box { h: .Fixed(HAIR), style: fill_style(mut v, LINE) })
+        if rows.len() == 0 {
+            v.col("none", ui.Box { h: .Fill, pad: ui.Insets.xy(EDGE, SP12) }) { mut v =>
+                v.text("t", LEDGER_EMPTY, type_style(mut v, MUTED, TYPE, MONO))
+            }
+        } else {
+            v.scroll("lines", ui.Box { h: .Fill }) { mut v =>
+                for i in 0..rows.len() { ledger_entry(s, mut v, i, rows[i], w, keys) }
+            }
+        }
+        ask_box(s, mut v, w)
+    }
+}

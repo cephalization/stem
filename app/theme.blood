@@ -27,7 +27,8 @@ pub const PHOSPHOR_DIM: u32 = 0x9a7436
 pub const ACCENT: u32 = 0xff7a3d
 pub const OK: u32 = 0xa6d96a
 pub const BAD: u32 = 0xff6b5e
-/// The shared agent's lines and marks. Not drawn yet: the ledger column uses it.
+/// The shared agent's lines and marks: its square in the ledger, the name of whoever asked,
+/// the outline on what its selected line changed, a question it asks.
 pub const AGENT: u32 = 0xe9e4d6
 /// An empty hole of the step grid on beats 1 and 3, and on beats 2 and 4.
 pub const HOLE: u32 = 0x2e281d
@@ -41,11 +42,29 @@ pub const TRACK_HUES: [u32; 6] = [0xffb454, 0x6fd6e0, 0xf08fc0, 0xa6d96a, 0xb7a6
 pub const PERSON_HUES: [u32; 4] = [0xff7ab8, 0x7fb8ff, 0x5fe3c0, 0xd0a0ff]
 
 /// The window as it opens.
-pub const WINDOW_W: f32 = 1180.0
-pub const WINDOW_H: f32 = 860.0
-/// The ledger column that will stand left of the timeline and editor. `side_w` in
-/// `view.blood` says how much of the window it takes now: none.
+pub const WINDOW_W: f32 = 1240.0
+pub const WINDOW_H: f32 = 888.0
+/// The ledger column, left of the timeline and the editor, in a window at least
+/// `SIDE_FROM_W` wide. A narrower window shows one or the other, the whole width of it:
+/// see `side_w` in `view.blood`.
 pub const SIDE_W: f32 = 430.0
+pub const SIDE_FROM_W: f32 = 1100.0
+/// A line of the ledger, and the columns of one: its number and the name of who did it.
+pub const LEDGER_ROW: f32 = 32.0
+pub const LEDGER_NUM_W: f32 = 24.0
+pub const LEDGER_WHO_W: f32 = 52.0
+/// The most of a script an open line shows before it scrolls.
+pub const SCRIPT_MAX_H: f32 = 168.0
+/// How much phosphor the selected line of a list is washed with, and the block opened under it.
+pub const SELECTED: f32 = 0.16
+pub const OPENED: f32 = 0.07
+/// The settings page: the width of its column, and of the labels at the head of its rows.
+pub const SETTINGS_W: f32 = 640.0
+pub const SETTINGS_LABEL_W: f32 = 96.0
+/// The narrowest timeline whose foot holds the add buttons and capture on one row, and the
+/// narrowest pane whose strip holds a synth's sounds beside its name.
+pub const FOOT_W: f32 = 700.0
+pub const PATCH_W: f32 = 700.0
 
 /// The spacing scale. Every gap and padding is one of these: 4 between the parts of one
 /// control, 8 between controls of a group and between the sections of the window, 12
@@ -136,11 +155,13 @@ pub const PIP_W: f32 = 3.0
 pub const PIP_GAP: f32 = 2.0
 /// The narrowest timeline and editor in which a synth track's strip fits on one row.
 pub const STRIP_W: f32 = 1160.0
+/// The same for a drum track's strip, which has no sounds to choose from.
+pub const DRUM_STRIP_W: f32 = 780.0
 /// The narrowest window whose face is one row when nobody else is here: transport, display,
 /// tempo and history on the left, the connection on the right. Each person here needs the
 /// width of their lamp on top of it. Below that the people and the connection take a
 /// second row.
-pub const TOP_W: f32 = 1072.0
+pub const TOP_W: f32 = 1120.0
 /// The track list shows at least `TRACKS_MIN` tracks and at most `TRACKS_SHARE` of the
 /// window's height less `TRACKS_LESS` (the face); past that it scrolls.
 pub const TRACKS_MIN: f32 = 3.0
@@ -328,3 +349,42 @@ pub fn fill_style(mut v: ui.View<Msg>, color: u32) -> ui.StyleId { v.style(ui.St
 
 /// A filled disc. Give it a square box.
 pub fn disc_style(mut v: ui.View<Msg>, color: u32) -> ui.StyleId { v.style(ui.Style { corners: .Circle, bg: .Some(rgb(color)) }) }
+
+/// A line of a list that can be selected: washed with phosphor when it is, lighter under
+/// the pointer. `dim` is for a line that has been undone.
+pub fn line_style(mut v: ui.View<Msg>, ground: u32, selected: bool, dim: bool) -> ui.StyleId {
+    let fill = if selected { blend(ground, PHOSPHOR, SELECTED) } else { rgb(ground) }
+    v.style(ui.Style {
+        bg: .Some(fill),
+        hover_bg: .Some(ui.Color.over_srgb(fill, rgb(TEXT), HOVER)),
+        pressed_bg: .Some(ui.Color.over_srgb(fill, rgb(TEXT), PRESSED)),
+        clip_children: true,
+        opacity: if dim { DISABLED } else { 1.0 },
+    })
+}
+
+/// An inset display that holds lines of text: a script, a question.
+pub fn block_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(LCD)), border_w: HAIR, border: .Some(rgb(LINE)), pad: ui.Insets.xy(SP12, SP8), clip_children: true })
+}
+
+/// A field whose text is never shown: its ink is its ground. For a key.
+pub fn secret_style(mut v: ui.View<Msg>, id: ui.Id) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: RADIUS,
+        bg: .Some(rgb(LCD)),
+        hover_bg: .Some(rgb(LCD)),
+        border_w: HAIR,
+        border: .Some(rgb(LINE)),
+        color: .Some(rgb(LCD)),
+        hover_color: .Some(rgb(LCD)),
+        pressed_color: .Some(rgb(LCD)),
+        caret_ink: .Some(rgb(TEXT)),
+        pad: ui.Insets.xy(SP12, FIELD_PAD_Y),
+        font: ui.Font.sized(TYPE, MONO),
+        focus_for: id,
+    })
+}
+
+/// A small square with barely rounded corners: the agent's mark. A person's is `disc_style`.
+pub fn square_style(mut v: ui.View<Msg>, color: u32) -> ui.StyleId { v.style(ui.Style { radius: CLIP_RADIUS, bg: .Some(rgb(color)) }) }
