@@ -14,6 +14,16 @@ namespace stem
 //   settings              the settings page
 //   nokeys                forget every key and the stub: the state with no agent
 //
+// The step editor, on the open clip (s2-editor):
+//
+//   steps=N  size=1/8T    its step count; its step size, by name
+//   key=chromatic         its scale, by name in lower case
+//   tab=notes             the row of controls: grid, key, move, time, notes; tab=none folds it
+//   double  page=N        doubles the clip; turns to the next page of N steps
+//   quantize  pick        quantizes fully; selects every note
+//   loose                 moves its notes off the grid, some early and some late
+//   dice                  gives some of its notes a chance and some repeats
+//
 // Development only, like the stub: nothing a person does sets it.
 
 /// Frames between two steps: long enough for each to be drawn.
@@ -43,6 +53,49 @@ priv fn show_other(mut s: State) {
     s.session.edit(move entry)
 }
 
+priv fn show_number(text: str) -> u64 {
+    try { std.num.parse_u64(text)? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
+}
+
+/// Sets the open clip's scale, by its name in lower case.
+priv fn show_scale(mut s: State, name: str) {
+    let .Some(clip) = s.selected else { return }
+    let .Some(c) = s.session.replica.project.live_clip(clip) else { return }
+    for scale in stem.model.SCALES {
+        if std.text.lower(scale.name()) == name { s.session.edit_all(s.session.replica.project.set_scale_edits(clip, scale, c.root)) }
+    }
+}
+
+/// Moves the open clip's notes off its grid, as a played phrase would be: by turns a
+/// little early, well late, and on the beat.
+priv fn show_loose(mut s: State) {
+    let .Some(clip) = s.selected else { return }
+    let .Some(c) = s.session.replica.project.live_clip(clip) else { return }
+    let by: [i64; 4] = [-3, 4, 0, 2]
+    let bodies: Vec<stem.model.Body> = []
+    let i: u64 = 0
+    for n in s.session.replica.project.clip_notes(clip) {
+        let to = n.1.start.to_i64() + by[i % 4] * c.step().to_i64() / 10
+        if to >= 0 { bodies.push(.Note { id: n.0, rec: stem.model.NoteRec { start: to.to_u64(), ..n.1 } }) }
+        i += 1
+    }
+    s.session.edit_all(move bodies)
+}
+
+/// Gives every third note of the open clip a chance and every third other note repeats.
+priv fn show_dice(mut s: State) {
+    let .Some(clip) = s.selected else { return }
+    let chances: [u8; 3] = [50, 25, 80]
+    let bodies: Vec<stem.model.Body> = []
+    let i: u64 = 0
+    for n in s.session.replica.project.clip_notes(clip) {
+        if i % 3 == 0 { bodies.push(.Note { id: n.0, rec: stem.model.NoteRec { chance: chances[(i / 3) % 3], ..n.1 } }) }
+        if i % 3 == 1 { bodies.push(.Note { id: n.0, rec: stem.model.NoteRec { repeats: (2 + (i / 3) % 3).to_u8(), len: std.num.max(n.1.len, STEP), ..n.1 } }) }
+        i += 1
+    }
+    s.session.edit_all(move bodies)
+}
+
 /// On a tick: takes the next step when it is due. Returns the message it stands for, if
 /// it is one; a step that is not a message has been done.
 pub fn show_next(mut s: State) -> Option<Msg> {
@@ -61,6 +114,23 @@ pub fn show_next(mut s: State) -> Option<Msg> {
     if step == "open" { return .Some(Msg.LedgerToggle) }
     if step == "ledger" { return .Some(Msg.PaneNext) }
     if step == "settings" { return .Some(Msg.SettingsOpen) }
+    if std.text.starts_with(step, "steps=") { return .Some(Msg.Ed { act: .Steps { to: show_number(step[6..step.len()]) } }) }
+    if std.text.starts_with(step, "page=") { return .Some(Msg.Ed { act: .Page { by: 1, cols: show_number(step[5..step.len()]) } }) }
+    if std.text.starts_with(step, "size=") {
+        for size in stem.model.STEP_SIZES { if size.name() == step[5..step.len()] { return .Some(Msg.Ed { act: .Size { size } }) } }
+    }
+    if std.text.starts_with(step, "key=") { show_scale(mut s, step[4..step.len()]) }
+    if std.text.starts_with(step, "tab=") {
+        let name = step[4..step.len()]
+        if name == "none" { return .Some(Msg.Ed { act: .TabClose }) }
+        let tab: EdTab = if name == "key" { .Key } else if name == "move" { .Move } else if name == "time" { .Time } else if name == "notes" { .Notes } else { .Grid }
+        return .Some(Msg.Ed { act: .Tab { tab } })
+    }
+    if step == "double" { return .Some(Msg.Ed { act: .DoubleClip }) }
+    if step == "quantize" { return .Some(Msg.Ed { act: .Quantize { strength: 100 } }) }
+    if step == "pick" { return .Some(Msg.Ed { act: .PickAll }) }
+    if step == "loose" { show_loose(mut s) }
+    if step == "dice" { show_dice(mut s) }
     if step == "sam" { show_other(mut s) }
     if step == "nokeys" {
         s.agent.key_sources = [.Nowhere, .Nowhere, .Nowhere, .Nowhere]

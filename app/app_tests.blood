@@ -1025,7 +1025,8 @@ test "every editor row is on screen in the default window, and rows never shrink
         let _ = std.sync.Mutex.into_inner(move player)
         let busy = laid_out(s, 1180.0, 860.0)
         let .Some(list) = busy.rect_of(main_node().child("timeline").child("tracks")) else { assert false; return }
-        let .Some(bview) = busy.rect_of(rows) else { assert false; return }
+        // The grid's node is named anew for each clip opened: ask the editor where it is.
+        let .Some(bview) = busy.rect_of(rows_node(s)) else { assert false; return }
         assert list.h < 10.0 * TOUCH && list.h >= 3.0 * TOUCH
         assert bview.h >= 3.0 * DRUM_STEP_MIN && bview.y + bview.h <= 860.0 - EDGE
     }
@@ -1903,7 +1904,7 @@ test "words: counts carry their unit, and a kept phrase reads as a ledger line" 
     assert w_clip_title("Bass", 7) == "Bass · bar 7" && w_note(57) == "A3" && w_pan(-500) == "L50"
 }
 
-test "a clip that is not sixteen sixteenths is found, drawn and left unchanged by this editor" {
+test "a clip that is not sixteen sixteenths is found, drawn on its own grid, and duplicated whole" {
     provide { std.sys.Host, ui.WindowHost } {
         let s = fresh()
         let player = std.sync.Mutex.new(stem.engine.Player.new())
@@ -1921,19 +1922,12 @@ test "a clip that is not sixteen sixteenths is found, drawn and left unchanged b
         assert s.selected == .Some(clip)
         // The loop runs to the end of the bar it ends in: 2 bars and a beat, plus 12 * 320 ticks.
         assert used_bars(s.session.replica.project) == 4
-        // It draws, with its note on the row and cells of the sixteenth grid it overlaps.
+        // It draws, with its note on the second step of its own grid (the editor's own
+        // tests are in `editor_tests.blood`).
         let scene = laid_out(s, WINDOW_W, WINDOW_H)
-        assert scene.rect_of(main_node().child("editor-wrap").child("editor").child("grid").child("rows").index(14)) is .Some(_)
+        assert scene.rect_of(rows_node(s).index(0)) is .Some(_)
         let cells = row_cells(s, clip, 45)
-        assert cells[1].on && cells[2].on && !cells[0].on && !cells[3].on
-        // Presses in the grid change nothing: no note made, none removed, no ledger line.
-        let lines = s.session.replica.project.ledger.len()
-        send(mut s, .ToggleStep { clip, pitch: 48, step: 0 }, player)
-        send(mut s, .ToggleStep { clip, pitch: 45, step: 1 }, player)
-        send(mut s, drag(clip, 50, 4, 6, 0, true), player)
-        assert s.session.replica.project.clip_notes(clip).len() == 1
-        assert s.session.replica.project.notes.get_view(note) is .Some(n) && n.rec.chance == 40 && n.rec.repeats == 2 && n.rec.start == 320
-        assert s.session.replica.project.ledger.len() == lines
+        assert cells[1].on && !cells[0].on && !cells[2].on && cells[1].chance == 40 && cells[1].repeats == 2
         // Duplicating it carries its steps, size, scale, and its note's chance and repeats.
         send(mut s, .Duplicate, player)
         let .Some(copy) = s.selected else { assert false; return }

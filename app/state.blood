@@ -136,6 +136,10 @@ pub enum Msg {
     /// never in the settings file.
     SetKey { provider: stem.llm.Provider, secret: str },
     RemoveKey { provider: stem.llm.Provider },
+    // s2-editor.
+    /// Something asked of the step editor: its tabs, steps, key, tools and selected notes
+    /// (`EdAct` in `editor_update.blood`).
+    Ed { act: EdAct },
 }
 
 /// Another person's playhead and selection, as last heard.
@@ -244,6 +248,10 @@ pub struct State {
     /// A server has answered in this run, so what we hold is its project and worth saving
     /// as the local copy of it.
     priv synced: bool = false
+    // s2-editor.
+    /// What the step editor remembers about the open clip: its tab, page, fold and
+    /// selected notes (`Ed` in `editor_update.blood`).
+    pub ed: Ed = Ed {}
 }
 
 /// Frames of sound already rendered but not yet heard. A note played to what you hear
@@ -587,7 +595,8 @@ priv fn key_down(mut s: State, ch: u32, player: std.sync.Mutex<stem.engine.Playe
         }
     }
     let .Some((track, kind)) = armed_track(s) else { return }
-    let .Some(pitch) = key_pitch(kind, ix, s.octave) else { return }
+    // s2-editor: the home row plays the open clip's scale.
+    let .Some(pitch) = play_pitch(s, kind, ix) else { return }
     let lin = now_lin(mut s, clock)
     player.with { mut p => p.note_on(track, kind, pitch, KEY_VEL) }
     s.held.push(HeldKey { key, track, kind, pitch, seen: frames })
@@ -878,6 +887,8 @@ priv fn pane_of(msg: Msg) -> Option<Pane> {
     match msg {
         Msg.SelectTrack { .. } | Msg.Bar { .. } | Msg.DeleteClip { .. } | Msg.Duplicate | Msg.ToggleStep { .. } | Msg.StepDrag { .. } | Msg.Knob { .. } | Msg.SetPatch { .. } | Msg.AddTrack { .. } | Msg.DeleteTrack { .. } | Msg.ToggleMute { .. } | Msg.ToggleSolo { .. } | Msg.Keep { .. } | Msg.NameDone => .Some(.Instrument),
         Msg.LedgerPress { .. } | Msg.LedgerUndo | Msg.LedgerBringBack => .Some(.Ledger),
+        // s2-editor.
+        Msg.Ed { .. } => .Some(.Instrument),
         _ => .None,
     }
 }
@@ -902,6 +913,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         record(mut s)
     }
     apply(mut s, move msg, mut cmds, player, tick, clock)
+    // s2-editor: the editor follows whichever clip is open now.
+    ed_settle(mut s)
     record(mut s)
 }
 
@@ -1056,7 +1069,10 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             if s.pane is .Ledger && s.ledger_sel is .None { ledger_move(mut s, false) }
         }
         Msg.Escape => {
-            if s.settings_open {
+            // s2-editor: in the instrument, Esc first lets go of the selected notes.
+            if !s.settings_open && !s.was_away && s.pane is .Instrument && s.ed.picked.len() > 0 {
+                s.ed.picked.clear()
+            } else if s.settings_open {
                 settings_close(mut s)
             } else if s.pane is .Ledger && s.ledger_open && !s.was_away {
                 s.ledger_open = false
@@ -1175,6 +1191,8 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             if !secret.trim().is_empty() { s.agent.chores.push(.SetKey { provider, secret: secret.trim() }) }
         }
         Msg.RemoveKey { provider } => s.agent.chores.push(.RemoveKey { provider }),
+        // s2-editor.
+        Msg.Ed { act } => ed_act(mut s, act, player),
     }
 }
 

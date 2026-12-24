@@ -377,6 +377,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let page = side == 0.0
     let pane = s.pane
     let settings = s.settings_open
+    // s2-editor: how many steps the editor shows at once, for the keys that turn its pages.
+    let ed_cols = editor_cols(s, w)
     v.col("root", ui.Box { h: .Fill, style: fill_style(mut v, BG) }) { mut v =>
         top_bar(s, mut v)
         if settings {
@@ -422,14 +424,27 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 else if b[0] == 32 { .Send(Msg.TogglePlay) }
                 else if settings { .Pass }
                 else if b[0] == 47 { .Send(Msg.AskFocus { page }) }
-                else if pane is .Instrument { .Send(Msg.KeyDown { ch: b[0].to_u32() }) }
+                // s2-editor: punctuation and digits are the editor's; the rest plays.
+                else if pane is .Instrument {
+                    match editor_char(b[0].to_u32(), ed_cols) {
+                        .Some(act) => .Send(Msg.Ed { act }),
+                        .None => .Send(Msg.KeyDown { ch: b[0].to_u32() }),
+                    }
+                }
                 else { .Take }
             }
             ui.InputKind.KeyUp { key } => match key {
                 ui.KeyIn.Char { ch } => .Send(Msg.KeyUp { ch }),
                 _ => .Pass,
             },
-            ui.InputKind.Key { key, .. } => page_key(key, e.mods, pane, settings),
+            // s2-editor: the editor's chords come first, in the instrument's pane.
+            ui.InputKind.Key { key, .. } => {
+                let ours: Option<EdAct> = if settings || !(pane is .Instrument) { .None } else { editor_key(key, e.mods, ed_cols) }
+                match ours {
+                    .Some(act) => .Send(Msg.Ed { act }),
+                    .None => page_key(key, e.mods, pane, settings),
+                }
+            }
             ui.InputKind.Blur => .Send(Msg.KeysOff),
             ui.InputKind.Focus => .Send(Msg.KeysOn),
             _ => .Pass,

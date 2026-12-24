@@ -1,0 +1,708 @@
+namespace stem
+
+// The step editor: its controls and keys, through `update` and, in the last tests, through
+// the real window. Helpers (`fresh`, `send`, `bass`, `drag`, `feed`, `press`, `key`,
+// `typed`, ...) are in `app_tests.blood` and `side_tests.blood`.
+
+priv const K_LEFT: i32 = 63234
+priv const K_RIGHT: i32 = 63235
+priv const M_CMD: u32 = 1
+priv const M_SHIFT: u32 = 2
+priv const M_OPT: u32 = 4
+
+/// The pane's width beside the ledger column in the window as it opens.
+priv fn ed_w() -> f32 { WINDOW_W - SIDE_W }
+
+/// Opens the starter's bass clip: A1 on steps 0 and 3, A2 on 6, C2 on 8, D2 on 11, G2 on 14.
+priv fn ed_open(mut s: State, player: std.sync.Mutex<stem.engine.Player>) -> stem.model.Id needs { std.sys.Net, std.sys.Clock } {
+    let track = bass(s)
+    s.armed = .Some(track)
+    send(mut s, .Bar { track, bar: 0 }, player)
+    s.selected ?? stem.model.Id { client: 0, seq: 0 }
+}
+
+priv fn ed(mut s: State, act: EdAct, player: std.sync.Mutex<stem.engine.Player>) needs { std.sys.Net, std.sys.Clock } {
+    send(mut s, .Ed { act }, player)
+}
+
+priv fn ed_clip(s: State, clip: stem.model.Id) -> stem.model.ClipRec {
+    s.session.replica.project.live_clip(clip) ?? stem.model.ClipRec { track: clip, start: 0 }
+}
+
+/// The newest line of the ledger.
+priv fn ed_line(s: State) -> str {
+    let rows = ledger_rows(s)
+    if rows.len() == 0 { "" } else { rows[0].line.clone() }
+}
+
+/// Whether a control of the tab showing can be pressed now.
+priv fn ed_on(s: State, clip: stem.model.Id, group: str, part: str) -> bool {
+    let c = ed_clip(s, clip)
+    let drums = kind_of(s.session.replica.project, c.track) is .Drums
+    for g in ed_groups(s, clip, c, drums, 0.0) {
+        if g.key != group { continue }
+        for p in g.parts {
+            match p {
+                Part.Pill { key, kind, .. } => if key == part { return !(kind is .Off) },
+                Part.Round { key, on, .. } => if key == part { return on },
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// The starts of a clip's live notes, in order.
+priv fn ed_starts(s: State, clip: stem.model.Id) -> Vec<u64> {
+    let out = [n.1.start for n in s.session.replica.project.clip_notes(clip)]
+    out.sort()
+    out
+}
+
+test "a clip's steps and step size are set by one, by four and outright, each a line of the ledger" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let clip = ed_open(mut s, player)
+        let done = s.history.done.len()
+        assert ed_clip(s, clip).count() == 16
+
+        ed(mut s, .StepsBy { by: 1 }, player)
+        assert ed_clip(s, clip).count() == 17 && ed_line(s) == "Set 17 steps · Bass" && s.history.done.len() == done + 1
+        ed(mut s, .StepsBy { by: -4 }, player)
+        assert ed_clip(s, clip).count() == 13
+        ed(mut s, .Steps { to: 64 }, player)
+        assert ed_clip(s, clip).count() == 64 && s.history.done.len() == done + 3
+        // Nothing past the most or under the least, and nothing in the ledger for it.
+        ed(mut s, .StepsBy { by: 4 }, player)
+        assert ed_clip(s, clip).count() == 64 && s.history.done.len() == done + 3
+        s.ed.tab = .Grid
+        assert !ed_on(s, clip, "steps", "more") && ed_on(s, clip, "steps", "fewer")
+        ed(mut s, .Steps { to: 0 }, player)
+        assert ed_clip(s, clip).count() == 1 && !ed_on(s, clip, "steps", "fewer")
+        // Shortening a clip keeps the notes past its end, and says how many.
+        assert notes_past_end(s.session.replica.project, clip) == 5 && editor_status(s).0 == "5 notes past end"
+        assert row_cells(s, clip, 45)[6].on == false
+        ed(mut s, .Steps { to: 16 }, player)
+        assert notes_past_end(s.session.replica.project, clip) == 0 && row_cells(s, clip, 45)[6].on
+
+        ed(mut s, .Size { size: .EighthTriplet }, player)
+        assert ed_clip(s, clip).size == .EighthTriplet && ed_line(s) == "Set step size 1/8T · Bass"
+        // The size it has already is no change.
+        let before = s.history.done.len()
+        ed(mut s, .Size { size: .EighthTriplet }, player)
+        assert s.history.done.len() == before
+        // Triplets count three to the beat and offer whole bars of them.
+        assert beat_steps(ed_clip(s, clip)) == 3 && step_presets(.EighthTriplet) == [6u64, 12, 24, 48]
+        assert beat_steps(stem.model.ClipRec { track: clip, start: 0 }) == 4 && step_presets(.Sixteenth) == [8u64, 16, 32, 64]
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "the grid has a column for every step: short clips look short, long ones narrow and then turn pages" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let clip = ed_open(mut s, player)
+        let wide = editor_geo(s, clip, ed_clip(s, clip), ed_w())
+        assert wide.count == 16 && wide.shown == 16 && wide.slots == 16 && !wide.paged()
+
+        // Twelve steps keep the width sixteen have, and stop short.
+        ed(mut s, .Steps { to: 12 }, player)
+        let short = editor_geo(s, clip, ed_clip(s, clip), ed_w())
+        assert short.shown == 12 && short.slots == 16 && short.cell_w == wide.cell_w && !short.paged()
+
+        // Thirty-two fit, narrower; sixty-four are two pages of whole bars.
+        ed(mut s, .Steps { to: 32 }, player)
+        let more = editor_geo(s, clip, ed_clip(s, clip), ed_w())
+        assert more.shown == 32 && !more.paged() && more.cell_w >= CELL_MIN && more.cell_w < wide.cell_w
+        ed(mut s, .Steps { to: 64 }, player)
+        let long = editor_geo(s, clip, ed_clip(s, clip), ed_w())
+        assert long.paged() && long.page == 32 && long.shown == 32 && long.first == 0 && long.cell_w >= CELL_MIN
+        assert editor_cols(s, ed_w()) == 32
+
+        ed(mut s, .Page { by: 1, cols: long.page }, player)
+        assert editor_geo(s, clip, ed_clip(s, clip), ed_w()).first == 32
+        // The last page is the last; so is the first.
+        ed(mut s, .Page { by: 1, cols: long.page }, player)
+        assert s.ed.first == 32
+        ed(mut s, .Page { by: -1, cols: long.page }, player)
+        ed(mut s, .Page { by: -1, cols: long.page }, player)
+        assert s.ed.first == 0
+
+        // A narrow pane turns more pages, still of whole beats, and no cell is too thin.
+        let thin = editor_geo(s, clip, ed_clip(s, clip), 500.0)
+        assert thin.paged() && thin.page < 32 && thin.page % 4 == 0 && thin.cell_w >= CELL_MIN
+        // A clip made shorter than the page showing falls back to a page it has.
+        ed(mut s, .Page { by: 1, cols: long.page }, player)
+        ed(mut s, .Steps { to: 16 }, player)
+        assert editor_geo(s, clip, ed_clip(s, clip), ed_w()).first == 0
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a note off the grid is drawn early or late in its step, pressed like any note, and pulled in by Quantize" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let clip = ed_open(mut s, player)
+        s.ed.tab = .Time
+        // On the grid there is nothing to quantize.
+        assert s.session.replica.project.off_grid(clip) == 0
+        assert !ed_on(s, clip, "quantize", "full") && !ed_on(s, clip, "quantize", "half")
+        let quiet = s.history.done.len()
+        ed(mut s, .Quantize { strength: 100 }, player)
+        assert s.history.done.len() == quiet
+
+        // A2 a little late on step 6; C2 well early, nearer step 8 than step 7.
+        let late = stem.model.Id { client: 0, seq: 0 }
+        let early = stem.model.Id { client: 0, seq: 0 }
+        for n in s.session.replica.project.clip_notes(clip) {
+            if n.1.pitch == 45 { late = n.0; s.session.edit(.Note { id: n.0, rec: stem.model.NoteRec { start: 6 * STEP + 40, ..n.1 } }) }
+            if n.1.pitch == 36 { early = n.0; s.session.edit(.Note { id: n.0, rec: stem.model.NoteRec { start: 8 * STEP - 80, ..n.1 } }) }
+        }
+        let a = row_cells(s, clip, 45)
+        let c = row_cells(s, clip, 36)
+        assert a[6].on && a[6].first && a[6].off == 40 && !a[5].on
+        assert c[8].on && c[8].first && c[8].off == -80 && !c[7].on
+        assert s.session.replica.project.off_grid(clip) == 2 && ed_on(s, clip, "quantize", "full")
+
+        // A press on the hole it is drawn in finds it: a drag there sets its length, and
+        // leaves it where it was played.
+        send(mut s, drag(clip, 45, 6, 6, 0, false), player)
+        send(mut s, drag(clip, 45, 6, 8, 0, false), player)
+        send(mut s, drag(clip, 45, 6, 8, 0, true), player)
+        let .Some(held) = s.session.replica.project.notes.get_view(late) else { assert false; return }
+        assert held.rec.start == 6 * STEP + 40 && !held.rec.deleted && held.rec.len > 2 * STEP
+        assert s.ed.picked == [late]
+
+        // Half way, then all the way: each one line.
+        ed(mut s, .Quantize { strength: 50 }, player)
+        assert row_cells(s, clip, 45)[6].off == 20 && row_cells(s, clip, 36)[8].off == -40
+        assert ed_line(s) == "Quantized 2 notes · Bass"
+        ed(mut s, .Quantize { strength: 100 }, player)
+        assert row_cells(s, clip, 45)[6].off == 0 && row_cells(s, clip, 36)[8].off == 0
+        assert s.session.replica.project.off_grid(clip) == 0 && !ed_on(s, clip, "quantize", "full")
+
+        // A press on an empty hole makes a note on the grid; on an off-grid note, removes it.
+        send(mut s, .Undo, player)
+        assert row_cells(s, clip, 36)[8].off == -40
+        send(mut s, .ToggleStep { clip, pitch: 36, step: 8 }, player)
+        let .Some(gone) = s.session.replica.project.notes.get_view(early) else { assert false; return }
+        assert gone.rec.deleted && !row_cells(s, clip, 36)[8].on
+        send(mut s, .ToggleStep { clip, pitch: 36, step: 9 }, player)
+        assert row_cells(s, clip, 36)[9].on && row_cells(s, clip, 36)[9].off == 0
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a clip's scale and root choose its rows and what the home row plays; transposing follows the scale" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let clip = ed_open(mut s, player)
+        let p = s.session.replica.project
+        let c0 = ed_clip(s, clip)
+        // As it comes: A minor pentatonic, fifteen rows, none folded.
+        assert c0.scale == .MinorPentatonic && c0.key() == 9
+        let (rows, folded) = shown_rows(s, clip, c0, p.clip_notes(clip))
+        assert rows.len() == 15 && folded == 0 && rows[0] == 67 && rows[14] == 33
+        // The keys sit an octave up from the bottom row as the app opens.
+        assert play_pitch(s, .Synth, 0) == .Some(45u8) && play_pitch(s, .Synth, 1) == .Some(48u8)
+
+        // The next scale along, and a line for it.
+        ed(mut s, .Scale { by: 1 }, player)
+        assert ed_clip(s, clip).scale == .Minor && ed_line(s) == "Set key ${stem.model.key_name(.Minor, 9)} · Bass"
+        assert play_pitch(s, .Synth, 1) == .Some(47u8)
+        // The root up one: A# minor. The A notes are now outside the scale, and keep their row.
+        ed(mut s, .Root { by: 1 }, player)
+        let c1 = ed_clip(s, clip)
+        assert c1.key() == 10 && play_pitch(s, .Synth, 0) == .Some(46u8)
+        let all = clip_rows(c1, s.session.replica.project.clip_notes(clip))
+        assert all.contains(33u8) && !stem.model.scale_has(c1.scale, c1.root, 33)
+        // A played note lands on the clip's scale.
+        assert clip_pitch(c1, .Synth, 34) == 34 && stem.model.scale_has(c1.scale, c1.root, clip_pitch(c1, .Synth, 33))
+        ed(mut s, .Root { by: -1 }, player)
+        // Back from the first scale wraps to the last.
+        ed(mut s, .Scale { by: -1 }, player)
+        ed(mut s, .Scale { by: -1 }, player)
+        assert ed_clip(s, clip).scale == .Chromatic
+
+        // All twelve notes are more rows than open at once: the grid opens on its notes.
+        s.ed.top = open_top(s)
+        let c2 = ed_clip(s, clip)
+        let (few, hidden) = shown_rows(s, clip, c2, s.session.replica.project.clip_notes(clip))
+        assert clip_rows(c2, s.session.replica.project.clip_notes(clip)).len() == 35
+        assert few[0] == 45 + ROWS_HEADROOM && hidden == 67 - 47 && few[few.len() - 1] == 33
+        // "Higher notes" brings back an octave, then the rest.
+        ed(mut s, .RowsUp, player)
+        assert shown_rows(s, clip, c2, s.session.replica.project.clip_notes(clip)).0[0] == 59
+        ed(mut s, .RowsUp, player)
+        assert shown_rows(s, clip, c2, s.session.replica.project.clip_notes(clip)).1 == 0
+        // Moving the keys up an octave folds the grid to the keys.
+        s.ed.top = open_top(s)
+        send(mut s, .KeyDown { ch: 120 }, player)
+        let top = shown_rows(s, clip, c2, s.session.replica.project.clip_notes(clip)).0[0]
+        assert play_pitch(s, .Synth, 0) == .Some(57u8) && top == 67 && keys_top(c2, s.octave) == .Some(67u8)
+        send(mut s, .KeyDown { ch: 122 }, player)
+
+        // Up a note of the scale: in A minor, A to B and C to D.
+        ed(mut s, .Scale { by: 1 }, player)
+        ed(mut s, .Scale { by: 1 }, player)
+        assert ed_clip(s, clip).scale == .Minor
+        s.ed.tab = .Move
+        ed(mut s, .Transpose { by: 1, octave: false }, player)
+        let up = [n.1.pitch for n in s.session.replica.project.clip_notes(clip)]
+        up.sort()
+        assert up == [35u8, 35, 38, 40, 45, 47] && ed_line(s) == words_transposed_scale(1, "Bass")
+        ed(mut s, .Transpose { by: -1, octave: false }, player)
+        ed(mut s, .Transpose { by: 1, octave: true }, player)
+        let high = [n.1.pitch for n in s.session.replica.project.clip_notes(clip)]
+        high.sort()
+        assert high == [45u8, 45, 48, 50, 55, 57] && ed_line(s) == words_transposed(12, "Bass")
+        // Another octave would leave the instrument: the control is off and the key does nothing.
+        assert !ed_on(s, clip, "octave", "up") && ed_on(s, clip, "octave", "down")
+        let before = s.history.done.len()
+        ed(mut s, .Transpose { by: 1, octave: true }, player)
+        assert s.history.done.len() == before
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "notes are selected by row, by step and one after another; chance and repeats are set on what is selected" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let clip = ed_open(mut s, player)
+        s.ed.tab = .Notes
+        // Nothing selected: nothing to set.
+        assert !ed_on(s, clip, "chance", "down") && !ed_on(s, clip, "repeats", "r2") && !ed_on(s, clip, "pick", "delete")
+        let quiet = s.history.done.len()
+        ed(mut s, .Chance { by: -1 }, player)
+        ed(mut s, .Repeats { to: 3 }, player)
+        assert s.history.done.len() == quiet
+
+        // The row's name selects its notes; again lets go of them.
+        ed(mut s, .PickRow { pitch: 33 }, player)
+        assert s.ed.picked.len() == 2 && editor_status(s).0 == "2 notes selected"
+        let cells = row_cells(s, clip, 33)
+        assert cells[0].picked && cells[3].picked && !row_cells(s, clip, 45)[6].picked
+        ed(mut s, .PickRow { pitch: 33 }, player)
+        assert s.ed.picked.len() == 0
+        // A step in the ruler selects the notes on it.
+        ed(mut s, .PickStep { step: 6 }, player)
+        assert s.ed.picked.len() == 1 && row_cells(s, clip, 45)[6].picked
+        // The next note, and round to the first again; back from the first is the last.
+        ed(mut s, .PickNext { by: 1, cols: 16 }, player)
+        assert row_cells(s, clip, 36)[8].picked && s.ed.picked.len() == 1
+        for _ in 0..3 { ed(mut s, .PickNext { by: 1, cols: 16 }, player) }
+        assert row_cells(s, clip, 33)[0].picked
+        ed(mut s, .PickNext { by: -1, cols: 16 }, player)
+        assert row_cells(s, clip, 43)[14].picked
+
+        // Chance goes by tens, and to 1 at the bottom.
+        assert chance_notch(100, -1) == 90 && chance_notch(95, -1) == 90 && chance_notch(10, -1) == 1 && chance_notch(1, -1) == 1
+        assert chance_notch(1, 1) == 10 && chance_notch(95, 1) == 100 && chance_notch(100, 1) == 100
+        ed(mut s, .PickRow { pitch: 33 }, player)
+        ed(mut s, .Chance { by: -1 }, player)
+        ed(mut s, .Chance { by: -1 }, player)
+        let soft = row_cells(s, clip, 33)
+        assert soft[0].chance == 80 && soft[3].chance == 80 && row_cells(s, clip, 45)[6].chance == 100
+        assert ed_line(s) == "Set chance 80% · Bass" && ed_on(s, clip, "chance", "up")
+        ed(mut s, .Repeats { to: 3 }, player)
+        assert row_cells(s, clip, 33)[0].repeats == 3 && row_cells(s, clip, 33)[3].repeats == 3 && ed_line(s) == "Set repeats 3 · Bass"
+        // What it is already is no change.
+        let same = s.history.done.len()
+        ed(mut s, .Repeats { to: 3 }, player)
+        assert s.history.done.len() == same
+
+        // While the Notes controls show, a press in the grid selects; an empty hole lets go.
+        send(mut s, drag(clip, 45, 6, 6, 0, false), player)
+        send(mut s, drag(clip, 45, 6, 6, 0, true), player)
+        assert s.ed.picked.len() == 3 && row_cells(s, clip, 45)[6].on && row_cells(s, clip, 45)[6].picked
+        // And a press on a selected note lets go of it alone.
+        send(mut s, drag(clip, 45, 6, 6, 0, false), player)
+        send(mut s, drag(clip, 45, 6, 6, 0, true), player)
+        assert s.ed.picked.len() == 2 && !row_cells(s, clip, 45)[6].picked && row_cells(s, clip, 45)[6].on
+        send(mut s, drag(clip, 45, 7, 7, 0, false), player)
+        send(mut s, drag(clip, 45, 7, 7, 0, true), player)
+        assert s.ed.picked.len() == 0 && !row_cells(s, clip, 45)[7].on
+        // On any other tab, and with the controls folded away, a press makes and removes.
+        ed(mut s, .TabClose, player)
+        assert !picking(s)
+        ed(mut s, .Tab { tab: .Notes }, player)
+        assert picking(s)
+
+        // Escape lets go of the notes before it does anything else; Delete removes them.
+        ed(mut s, .PickAll, player)
+        assert s.ed.picked.len() == 6
+        send(mut s, .Escape, player)
+        assert s.ed.picked.len() == 0 && s.selected == .Some(clip)
+        ed(mut s, .PickRow { pitch: 33 }, player)
+        ed(mut s, .DeletePicked, player)
+        assert s.session.replica.project.clip_notes(clip).len() == 4 && s.ed.picked.len() == 0
+        send(mut s, .Undo, player)
+        assert s.session.replica.project.clip_notes(clip).len() == 6
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a drum hit struck more than once is given a whole step, and half of one when struck once again" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(s.session.replica.project)[0].id
+        s.armed = .Some(drums)
+        send(mut s, .Bar { track: drums, bar: 0 }, player)
+        let .Some(clip) = s.selected else { assert false; return }
+        // The hats: a sixteenth of a step long as they come.
+        ed(mut s, .PickStep { step: 2 }, player)
+        assert s.ed.picked.len() == 1
+        let id = s.ed.picked[0]
+        let .Some(was) = s.session.replica.project.notes.get_view(id) else { assert false; return }
+        assert was.rec.pitch == 42 && was.rec.len < STEP
+        ed(mut s, .Repeats { to: 4 }, player)
+        let .Some(four) = s.session.replica.project.notes.get_view(id) else { assert false; return }
+        assert four.rec.strikes() == 4 && four.rec.len == STEP && row_cells(s, clip, 42)[2].repeats == 4
+        ed(mut s, .Repeats { to: 1 }, player)
+        let .Some(one) = s.session.replica.project.notes.get_view(id) else { assert false; return }
+        assert one.rec.strikes() == 1 && one.rec.len == STEP / 2
+
+        // A drum clip has no key: no Key tab, and nothing to transpose.
+        let tabs = ed_tabs(.Track, true, true)
+        assert tabs.parts.len() == 5
+        s.ed.tab = .Move
+        assert ed_groups(s, clip, ed_clip(s, clip), true, 0.0).len() == 1
+        let before = s.history.done.len()
+        ed(mut s, .Transpose { by: 1, octave: false }, player)
+        ed(mut s, .Root { by: 1 }, player)
+        assert s.history.done.len() == before
+        // Leaving the Key tab showing and opening a drum clip shows the track instead.
+        send(mut s, .Bar { track: bass(s), bar: 0 }, player)
+        ed(mut s, .Tab { tab: .Key }, player)
+        send(mut s, .Bar { track: drums, bar: 0 }, player)
+        assert s.ed.tab is .Track
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "shift, half and double speed and double clip are each one line, and off when they would do nothing" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let clip = ed_open(mut s, player)
+        let done = s.history.done.len()
+
+        ed(mut s, .Shift { by: 1 }, player)
+        assert ed_starts(s, clip) == [1 * STEP, 4 * STEP, 7 * STEP, 9 * STEP, 12 * STEP, 15 * STEP] && ed_line(s) == "Shifted right · Bass"
+        // The last step comes round to the first.
+        ed(mut s, .Shift { by: 1 }, player)
+        assert ed_starts(s, clip)[0] == 0 && s.history.done.len() == done + 2
+        ed(mut s, .Shift { by: -1 }, player)
+        ed(mut s, .Shift { by: -1 }, player)
+        assert ed_starts(s, clip) == [0, 3 * STEP, 6 * STEP, 8 * STEP, 11 * STEP, 14 * STEP] && ed_line(s) == "Shifted left · Bass"
+
+        // Twice the clip: the same notes again after it.
+        ed(mut s, .DoubleClip, player)
+        assert ed_clip(s, clip).count() == 32 && s.session.replica.project.clip_notes(clip).len() == 12 && ed_line(s) == "Doubled clip · Bass"
+        assert ed_starts(s, clip)[6] == 16 * STEP
+        ed(mut s, .DoubleClip, player)
+        assert ed_clip(s, clip).count() == 64
+        s.ed.tab = .Time
+        assert !ed_on(s, clip, "length", "double")
+        let full = s.history.done.len()
+        ed(mut s, .DoubleClip, player)
+        assert ed_clip(s, clip).count() == 64 && s.history.done.len() == full
+
+        // Double speed: the same steps at the next finer size, in half the time.
+        assert ed_on(s, clip, "speed", "half") && ed_on(s, clip, "speed", "double")
+        let len = ed_clip(s, clip).len()
+        ed(mut s, .Speed { double: true }, player)
+        assert ed_clip(s, clip).len() == len / 2 && ed_clip(s, clip).size == .ThirtySecond && ed_line(s) == "Doubled speed · Bass"
+        ed(mut s, .Speed { double: false }, player)
+        assert ed_clip(s, clip).len() == len && ed_line(s) == "Halved speed · Bass"
+        // Half speed again reaches eighths; past that 64 steps have no room to double into.
+        ed(mut s, .Speed { double: false }, player)
+        assert ed_clip(s, clip).size == .Eighth && ed_clip(s, clip).count() == 64 && !ed_on(s, clip, "speed", "half")
+        let slow = s.history.done.len()
+        ed(mut s, .Speed { double: false }, player)
+        assert s.history.done.len() == slow
+
+        // An empty clip has nothing to shift.
+        send(mut s, .Bar { track: bass(s), bar: 5 }, player)
+        let .Some(empty) = s.selected else { assert false; return }
+        s.ed.tab = .Move
+        assert !ed_on(s, empty, "shift", "left") && !ed_on(s, empty, "transpose", "up")
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "the editor's keys: what each one asks for, and none of them a bare letter" {
+    let none = ui.Mods {}
+    let opt = ui.Mods { opt: true }
+    let cmd = ui.Mods { cmd: true }
+    assert editor_key(.Left, opt, 16) == .Some(EdAct.Shift { by: -1 }) && editor_key(.Right, opt, 16) == .Some(EdAct.Shift { by: 1 })
+    assert editor_key(.Up, opt, 16) == .Some(EdAct.Transpose { by: 1, octave: false })
+    assert editor_key(.Down, ui.Mods { opt: true, shift: true }, 16) == .Some(EdAct.Transpose { by: -1, octave: true })
+    assert editor_key(.Right, ui.Mods { shift: true }, 32) == .Some(EdAct.Page { by: 1, cols: 32 })
+    // The plain arrows stay the timeline's.
+    assert editor_key(.Left, none, 16) is .None && editor_key(.Up, none, 16) is .None
+    assert editor_key(.Backspace, none, 16) == .Some(EdAct.DeletePicked) && editor_key(.Backspace, cmd, 16) is .None
+    assert editor_key(.Char { ch: 117 }, cmd, 16) == .Some(EdAct.Quantize { strength: 100 })
+    assert editor_key(.Char { ch: 117 }, ui.Mods { cmd: true, shift: true }, 16) == .Some(EdAct.Quantize { strength: 50 })
+    assert editor_key(.Char { ch: 97 }, cmd, 16) == .Some(EdAct.PickAll)
+    assert editor_key(.Char { ch: 100 }, ui.Mods { cmd: true, shift: true }, 16) == .Some(EdAct.DoubleClip)
+    // Cmd-D alone is Duplicate, and Cmd-Z undo: not the editor's.
+    assert editor_key(.Char { ch: 100 }, cmd, 16) is .None && editor_key(.Char { ch: 122 }, cmd, 16) is .None
+    assert editor_key(.Char { ch: 91 }, cmd, 16) == .Some(EdAct.Speed { double: false }) && editor_key(.Char { ch: 93 }, cmd, 16) == .Some(EdAct.Speed { double: true })
+
+    assert editor_char(91, 16) == .Some(EdAct.StepsBy { by: -1 }) && editor_char(125, 16) == .Some(EdAct.StepsBy { by: 4 })
+    assert editor_char(44, 16) == .Some(EdAct.PickNext { by: -1, cols: 16 }) && editor_char(46, 16) == .Some(EdAct.PickNext { by: 1, cols: 16 })
+    assert editor_char(45, 16) == .Some(EdAct.Chance { by: -1 }) && editor_char(61, 16) == .Some(EdAct.Chance { by: 1 })
+    assert editor_char(49, 16) == .Some(EdAct.Repeats { to: 1 }) && editor_char(52, 16) == .Some(EdAct.Repeats { to: 4 }) && editor_char(53, 16) is .None
+    // No letter is the editor's: the home row plays, and Z and X move it.
+    for ch in 97u32..123 { assert editor_char(ch, 16) is .None }
+    for ch in 65u32..91 { assert editor_char(ch, 16) is .None }
+}
+
+test "a row of controls is packed onto as many lines as the pane needs" {
+    assert pack_rows([100.0, 100.0, 100.0], 400.0, 16.0) == [3u64]
+    assert pack_rows([100.0, 100.0, 100.0], 300.0, 16.0) == [2u64, 1]
+    assert pack_rows([100.0, 100.0, 100.0], 50.0, 16.0) == [1u64, 1, 1]
+    assert pack_rows([], 50.0, 16.0).len() == 0
+}
+
+/// A control of the tab showing: line, group, control.
+priv fn ctl(line: u64, group: str, part: str) -> ui.Id { ed_bar_node().index(line).child(group).child(part) }
+
+priv fn tab(name: str) -> ui.Id { ed_head_node().child("tabs").child(name) }
+
+test "in the real window: the tabs, the Grid and Time controls and their keys" {
+    provide { std.sys.Host, ui.WindowHost, stem.llm.KeyStore.None } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = std.sync.Mutex.new(AgentDesk.new(.None))
+        let clip = ed_open(mut s, player)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, WINDOW_W, WINDOW_H)
+        w.prefer(.Instant)
+        redraw(mut w, mut sh, s)
+        tock(mut w, mut sh, mut s, desk, player)
+
+        // The track's strip shows first; a tab swaps it for a row of the clip's controls.
+        let strip = main_node().child("editor-wrap").child("editor").child("strip")
+        assert s.ed.tab is .Track && w.rect_of(strip) is .Some(_) && w.rect_of(ed_bar_node()) is .None
+        let .Some(t) = w.rect_of(tab("grid")) else { assert false; return }
+        assert t.h == TOUCH && t.w >= TOUCH
+        assert press(mut w, mut sh, mut s, tab("grid"), desk, player)
+        assert s.ed.tab is .Grid && w.rect_of(strip) is .None && w.rect_of(ed_bar_node()) is .Some(_)
+        assert w.focused() == keys_node()
+
+        // Steps: the round buttons, the brackets, the braces and the counts offered.
+        let .Some(more) = w.rect_of(ctl(0, "steps", "more")) else { assert false; return }
+        assert more.h == TOUCH && more.w == TOUCH
+        assert press(mut w, mut sh, mut s, ctl(0, "steps", "more"), desk, player)
+        assert ed_clip(s, clip).count() == 17
+        assert press(mut w, mut sh, mut s, ctl(0, "steps", "fewer"), desk, player)
+        typed(mut w, mut sh, mut s, "]", desk, player)
+        typed(mut w, mut sh, mut s, "}", desk, player)
+        assert ed_clip(s, clip).count() == 21
+        typed(mut w, mut sh, mut s, "[", desk, player)
+        typed(mut w, mut sh, mut s, "{", desk, player)
+        assert ed_clip(s, clip).count() == 16
+        assert press(mut w, mut sh, mut s, ctl(0, "steps", "to32"), desk, player)
+        assert ed_clip(s, clip).count() == 32
+        // Every column is in the pane, and the last hole is a hole.
+        let .Some(view) = w.rect_of(rows_node(s)) else { assert false; return }
+        let .Some(last) = w.rect_of(rows_node(s).index(0).child("cells").index(31)) else { assert false; return }
+        assert last.x + last.w <= view.x + view.w + 0.5 && last.w >= CELL_MIN
+        assert press(mut w, mut sh, mut s, ctl(0, "steps", "to16"), desk, player)
+
+        // Size: the fourth pill is eighth-note triplets.
+        assert press(mut w, mut sh, mut s, ctl(0, "size", "size3"), desk, player)
+        assert ed_clip(s, clip).size == .EighthTriplet
+        assert press(mut w, mut sh, mut s, ctl(0, "size", "size1"), desk, player)
+        assert ed_clip(s, clip).size == .Sixteenth
+
+        // A press on a hole still makes a note, and a second removes it.
+        let hole = rows_node(s).index(0).child("cells").index(5)
+        assert press(mut w, mut sh, mut s, hole, desk, player)
+        assert note_at(s.session.replica.project, clip, 67, 5) is .Some(_)
+        assert press(mut w, mut sh, mut s, hole, desk, player)
+        assert note_at(s.session.replica.project, clip, 67, 5) is .None
+
+        // Time: double the clip by its control, halve its speed by key.
+        assert press(mut w, mut sh, mut s, tab("time"), desk, player)
+        assert press(mut w, mut sh, mut s, ctl(0, "length", "double"), desk, player)
+        assert ed_clip(s, clip).count() == 32
+        key(mut w, mut sh, mut s, 100, M_CMD + M_SHIFT, desk, player)
+        assert ed_clip(s, clip).count() == 64
+        // Sixty-four steps: two pages, turned by the buttons beside the ruler and by Shift-arrows.
+        let pages = main_node().child("editor-wrap").child("editor").child(grid_key(s)).child("beats").child("gutter")
+        let .Some(next) = w.rect_of(pages.child("next")) else { assert false; return }
+        assert next.h == TOUCH && next.w == TOUCH
+        assert press(mut w, mut sh, mut s, pages.child("next"), desk, player)
+        assert s.ed.first == 32 && w.rect_of(rows_node(s).index(0).child("cells").index(63)) is .Some(_)
+        assert w.rect_of(rows_node(s).index(0).child("cells").index(0)) is .None
+        key(mut w, mut sh, mut s, K_LEFT, M_SHIFT, desk, player)
+        assert s.ed.first == 0
+        key(mut w, mut sh, mut s, K_RIGHT, M_SHIFT, desk, player)
+        assert s.ed.first == 32
+        key(mut w, mut sh, mut s, 93, M_CMD, desk, player)
+        assert ed_clip(s, clip).len() == 32 * STEP && ed_line(s) == "Doubled speed · Bass"
+        key(mut w, mut sh, mut s, 91, M_CMD, desk, player)
+        assert ed_clip(s, clip).len() == 64 * STEP
+
+        // Quantize is off until a note is off the grid; then its control and Cmd-U work.
+        let still = s.history.done.len()
+        assert press(mut w, mut sh, mut s, ctl(0, "quantize", "full"), desk, player)
+        key(mut w, mut sh, mut s, 117, M_CMD, desk, player)
+        assert s.history.done.len() == still
+        for n in s.session.replica.project.clip_notes(clip) {
+            if n.1.pitch == 45 { s.session.edit(.Note { id: n.0, rec: stem.model.NoteRec { start: n.1.start + 40, ..n.1 } }) }
+        }
+        // Changed behind the window's back: a tick redraws it.
+        tock(mut w, mut sh, mut s, desk, player)
+        let quiet = s.history.done.len()
+        assert press(mut w, mut sh, mut s, ctl(0, "quantize", "half"), desk, player)
+        assert row_cells(s, clip, 45)[6].off == 20 && s.history.done.len() == quiet + 1
+        assert s.session.replica.project.off_grid(clip) == 4 && ed_line(s) == "Quantized 4 notes · Bass"
+        key(mut w, mut sh, mut s, 117, M_CMD, desk, player)
+        assert s.session.replica.project.off_grid(clip) == 0
+
+        // The lit tab folds its row away.
+        assert press(mut w, mut sh, mut s, tab("time"), desk, player)
+        assert !s.ed.open && w.rect_of(ed_bar_node()) is .None
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "in the real window: the Key, Move and Notes controls and their keys" {
+    provide { std.sys.Host, ui.WindowHost, stem.llm.KeyStore.None } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = std.sync.Mutex.new(AgentDesk.new(.None))
+        let clip = ed_open(mut s, player)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, WINDOW_W, WINDOW_H)
+        w.prefer(.Instant)
+        redraw(mut w, mut sh, s)
+        tock(mut w, mut sh, mut s, desk, player)
+
+        // Key: root and scale by their buttons; the home row plays what they choose.
+        assert press(mut w, mut sh, mut s, tab("key"), desk, player)
+        assert press(mut w, mut sh, mut s, ctl(0, "scale", "next"), desk, player)
+        assert ed_clip(s, clip).scale == .Minor
+        assert press(mut w, mut sh, mut s, ctl(0, "root", "up"), desk, player)
+        assert ed_clip(s, clip).key() == 10
+        assert press(mut w, mut sh, mut s, ctl(0, "root", "down"), desk, player)
+        assert press(mut w, mut sh, mut s, ctl(0, "scale", "prev"), desk, player)
+        assert ed_clip(s, clip).scale == .MinorPentatonic && ed_clip(s, clip).key() == 9
+
+        // Move: shift and transpose, by control and by Option-arrow.
+        assert press(mut w, mut sh, mut s, tab("move"), desk, player)
+        assert press(mut w, mut sh, mut s, ctl(0, "shift", "right"), desk, player)
+        assert ed_starts(s, clip)[0] == STEP
+        key(mut w, mut sh, mut s, K_LEFT, M_OPT, desk, player)
+        assert ed_starts(s, clip)[0] == 0 && ed_line(s) == "Shifted left · Bass"
+        assert press(mut w, mut sh, mut s, ctl(0, "transpose", "up"), desk, player)
+        assert note_at(s.session.replica.project, clip, 36, 0) is .Some(_)
+        key(mut w, mut sh, mut s, K_DOWN, M_OPT, desk, player)
+        assert note_at(s.session.replica.project, clip, 33, 0) is .Some(_)
+        key(mut w, mut sh, mut s, K_UP, M_OPT + M_SHIFT, desk, player)
+        assert note_at(s.session.replica.project, clip, 45, 0) is .Some(_)
+        assert press(mut w, mut sh, mut s, ctl(0, "octave", "down"), desk, player)
+        assert note_at(s.session.replica.project, clip, 33, 0) is .Some(_)
+
+        // Notes: a press on a note selects it; a row's name selects the row.
+        assert press(mut w, mut sh, mut s, tab("notes"), desk, player)
+        let rows = rows_node(s)
+        // A2 is the sixth row from the bottom of fifteen: row 9.
+        assert press(mut w, mut sh, mut s, rows.index(9).child("cells").index(6), desk, player)
+        assert s.ed.picked.len() == 1 && note_at(s.session.replica.project, clip, 45, 6) is .Some(_)
+        assert press(mut w, mut sh, mut s, rows.index(14).child("label"), desk, player)
+        assert s.ed.picked.len() == 2 && w.focused() == keys_node()
+        // Chance by its buttons and by minus and equals.
+        assert press(mut w, mut sh, mut s, ctl(0, "chance", "down"), desk, player)
+        typed(mut w, mut sh, mut s, "-", desk, player)
+        assert row_cells(s, clip, 33)[0].chance == 80 && row_cells(s, clip, 33)[3].chance == 80
+        typed(mut w, mut sh, mut s, "=", desk, player)
+        assert press(mut w, mut sh, mut s, ctl(0, "chance", "up"), desk, player)
+        assert row_cells(s, clip, 33)[0].chance == 100
+        // Repeats by its pills and by the digits.
+        assert press(mut w, mut sh, mut s, ctl(0, "repeats", "r2"), desk, player)
+        assert row_cells(s, clip, 33)[0].repeats == 2
+        typed(mut w, mut sh, mut s, "4", desk, player)
+        assert row_cells(s, clip, 33)[3].repeats == 4
+        // The marks under a note struck four times are drawn.
+        redraw(mut w, mut sh, s)
+        assert w.rect_of(rows.index(14).child("cells").index(3).child("reps").child("c").child("marks").child("m3")) is .Some(_)
+
+        // A step of the ruler selects what is on it; the full stop walks on; Cmd-A is all.
+        let ruler = main_node().child("editor-wrap").child("editor").child(grid_key(s)).child("beats").child("steps")
+        assert press(mut w, mut sh, mut s, ruler.index(8), desk, player)
+        assert s.ed.picked.len() == 1 && row_cells(s, clip, 36)[8].picked
+        typed(mut w, mut sh, mut s, ".", desk, player)
+        assert row_cells(s, clip, 38)[11].picked && s.ed.picked.len() == 1
+        typed(mut w, mut sh, mut s, ",", desk, player)
+        assert row_cells(s, clip, 36)[8].picked
+        key(mut w, mut sh, mut s, 97, M_CMD, desk, player)
+        assert s.ed.picked.len() == 6
+        // Escape lets go; Select all and Delete by their controls, and Backspace.
+        key(mut w, mut sh, mut s, K_ESC, 0, desk, player)
+        assert s.ed.picked.len() == 0 && s.selected == .Some(clip)
+        assert press(mut w, mut sh, mut s, ctl(0, "pick", "all"), desk, player)
+        assert s.ed.picked.len() == 6
+        assert press(mut w, mut sh, mut s, rows.index(14).child("label"), desk, player)
+        assert press(mut w, mut sh, mut s, ctl(0, "pick", "delete"), desk, player)
+        assert s.session.replica.project.clip_notes(clip).len() == 4
+        assert press(mut w, mut sh, mut s, ruler.index(8), desk, player)
+        key(mut w, mut sh, mut s, K_BACK, 0, desk, player)
+        assert s.session.replica.project.clip_notes(clip).len() == 3
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "the editor's controls stay inside a narrow pane, each still a touch target" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let track = bass(s)
+        s.armed = .Some(track)
+        s.selected = clip_at(s.session.replica.project, track, 0)
+        s.ed.clip = s.selected
+        let .Some(clip) = s.selected else { assert false; return }
+        let tabs: [EdTab; 5] = [.Grid, .Key, .Move, .Time, .Notes]
+        for tab in tabs {
+            s.ed.tab = tab
+            for width in [900.0f32, 420.0] {
+                let scene = laid_out(s, width, 900.0)
+                let c = ed_clip(s, clip)
+                let groups = ed_groups(s, clip, c, false, 0.0)
+                let found: u64 = 0
+                for line in 0..groups.len() {
+                    for g in groups {
+                        let .Some(r) = scene.rect_of(ed_bar_node().index(line).child(g.key)) else { continue }
+                        found += 1
+                        assert r.x + r.w <= width - EDGE + 0.5
+                        for p in g.parts {
+                            match p {
+                                Part.Pill { key, .. } => {
+                                    let .Some(b) = scene.rect_of(ed_bar_node().index(line).child(g.key).child(key)) else { assert false; return }
+                                    assert b.h == TOUCH && b.w >= TOUCH
+                                }
+                                Part.Round { key, .. } => {
+                                    let .Some(b) = scene.rect_of(ed_bar_node().index(line).child(g.key).child(key)) else { assert false; return }
+                                    assert b.h == TOUCH && b.w == TOUCH
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                assert found == groups.len()
+            }
+        }
+    }
+}
