@@ -1,0 +1,15 @@
+```js
+// A bar of eighth-note triplets on the bass in D minor at bar 2, the last note left to chance.
+song.addClip("Bass", 2, { steps: 12, stepSize: "1/8T", scale: "Minor", root: "D" });
+const line = ["D2", "F2", "A2", "D3"];
+song.setNotes("Bass", 2, line.map((note, i) => ({ note, step: 1 + i * 3, length: 3 })));
+song.changeNotes("Bass", 2, { note: "D3" }, { chance: 60, repeats: 3 });
+```
+---
+```js
+// Looser hats in every drum clip, with a two-stroke roll on the last step.
+for (const clip of song.clips("Drums")) {
+  song.changeNotes("Drums", clip, { note: "Hat" }, { chance: 70 });
+  song.hits("Drums", clip, "Hat", [clip.steps], { velocity: 70, repeats: 2 });
+}
+```

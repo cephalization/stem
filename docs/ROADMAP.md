@@ -17,8 +17,23 @@ Add it under the milestone it blocks.
   scales, chance and repeats, the tools and their keys.
 - S3. `s3-timeline`: unclaimed. Free clip placement, snapping, overlap; Keep with the
   player's timing.
-- S4. `s4-script`: unclaimed. The `song` API, prompt, CLI and ledger words for clips with
-  a start and steps.
+- S4. `s4-script`: done on the branch, 2026-12-23, not merged. The `song` API, the song as
+  text in the agent's prompt, the change lines and `stem-cli` speak of clips with a start,
+  steps, a step size and a key; notes take fractional steps, chance and repeats; the note
+  tools are `song` calls. `docs/SCRIPT.md` has the reference and "How a clip is addressed".
+  Checked by tests and by `stem-cli ask` against a private server with a stub model.
+  Known after S4:
+  - No model has written a script against this API: the reference, the song as text and
+    every error message are untried on one.
+  - `stem.agent.Ask` still says where the person is as a track and a bar. When the app
+    can open a clip that is not on a bar line, it should pass the beat too.
+  - A clip may start in bars 1 to 16 (`stem.script.BARS`, the app's `BARS`); if the
+    timeline grows, change them together.
+  - The change lines name a clip `Bass bar 2`, or `Bass bar 2 beat 3` off the bar line.
+    The tools' lines in `app/words_ledger.blood` name only the track; the two should agree.
+  - A drum hit written with repeats and no length lasts one step; without repeats, half a
+    sixteenth, as the app's hits do. A hit the app made needs a length before repeats on
+    it can be heard apart.
 
 Known after S1, for whoever takes the next three:
 
@@ -49,14 +64,11 @@ of 2026-12-23). Four branches run in parallel, then get joined.
   - A run sees the project as it was when it started. Edits other people make while the
     model is thinking are merged, not re-read: a script can add notes to a clip someone
     has just removed.
-  - A script may write any note from A1 to G4. The step editor has rows only for A minor
-    pentatonic, so the others play but cannot be seen or edited.
   - The change lines (`script/words.blood`) and every error message a script can get
     (`script/desk.blood`) are new user-facing text Tony has not read.
-  - `script/music.blood` repeats limits from `app/` (bars, tempo range, pitch range, editor
-    rows, default velocity). Only the drum table is checked by a test.
-  - Scripts see clips that start on a bar line and are one bar long, which is all the app
-    makes. Removing a clip or track leaves its notes in the project, as the app does.
+  - `script/music.blood` repeats limits from `app/` (bars, tempo range, pitch range,
+    default velocity). Only the drum table is checked by a test.
+  - Removing a clip or track leaves its notes in the project, as the app does.
   - The VM is upstream's code for Blood 0.0.19, vendored at one commit; it runs on 0.0.20
     unchanged, but a Blood bump can break it (`third_party/psychoscript/README.md`).
 - L4. `llm` package: provider settings (Claude, OpenAI, OpenAI subscription, OpenAI-compatible)
