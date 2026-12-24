@@ -1,0 +1,298 @@
+namespace stem
+
+// The step editor's controls: the tabs beside the clip's name and the row of controls
+// under them. A row is described first (`ed_groups`: plain data, so a test can read which
+// controls are there and which are off) and then drawn, wrapped to the width there is.
+
+/// One piece of a row of controls.
+pub enum Part {
+    /// A small uppercase name for what follows.
+    Label { text: str },
+    /// A key, printed beside the control it works.
+    Cap { text: str },
+    /// A value, lit, in a box `w` wide so nothing moves when it changes.
+    Value { text: str, w: f32 },
+    /// A round button with a mark. `name` is what a screen reader calls it.
+    Round { key: str, mark: str, name: str, on: bool, act: EdAct },
+    /// A capsule button with a word, and its key inside it if `hint` is not empty.
+    Pill { key: str, text: str, hint: str, kind: Press, act: EdAct },
+}
+
+/// Controls that belong together: a name, then what it names.
+pub struct Group { pub key: str, pub parts: Vec<Part> }
+
+priv fn on_off(on: bool) -> Press { if on { Press.Plain } else { Press.Off } }
+
+priv fn lit_if(on: bool) -> Press { if on { Press.Lit } else { Press.Plain } }
+
+priv fn tab_pill(key: str, text: str, tab: EdTab, now: EdTab, showing: bool) -> Part {
+    let lit = showing && tab == now
+    .Pill { key: key.clone(), text: text.clone(), hint: "", kind: lit_if(lit), act: if lit { EdAct.TabClose } else { EdAct.Tab { tab } } }
+}
+
+/// The tab a clip shows: a drum clip has no key, whatever was left showing.
+pub fn ed_tab(s: State, drums: bool) -> EdTab { if drums && s.ed.tab is .Key { EdTab.Track } else { s.ed.tab } }
+
+/// The tabs: one row of controls shows at a time, and the lit tab folds it away again.
+/// A drum clip has no key.
+pub fn ed_tabs(tab: EdTab, drums: bool, showing: bool) -> Group {
+    let parts: Vec<Part> = [tab_pill("track", W_TAB_TRACK, .Track, tab, showing), tab_pill("grid", W_TAB_GRID, .Grid, tab, showing)]
+    if !drums { parts.push(tab_pill("key", W_TAB_KEY, .Key, tab, showing)) }
+    parts.push(tab_pill("move", W_TAB_MOVE, .Move, tab, showing))
+    parts.push(tab_pill("time", W_TAB_TIME, .Time, tab, showing))
+    parts.push(tab_pill("notes", W_TAB_NOTES, .Notes, tab, showing))
+    Group { key: "tabs", parts: move parts }
+}
+
+/// The step counts offered outright: whole bars and halves of the clip's step size.
+pub fn step_presets(size: stem.model.StepSize) -> [u64; 4] {
+    if size.is_triplet() { [6u64, 12, 24, 48] } else { [8u64, 16, 32, 64] }
+}
+
+/// The widest a scale's name is, in the face values are set in.
+priv fn scale_w(mut v: ui.View<Msg>) -> f32 {
+    let w: f32 = 0.0
+    for scale in stem.model.SCALES { w = std.f32.max(w, v.measure_text(scale.name(), ui.Font.sized(TYPE, MONO))) }
+    w + SP8
+}
+
+/// The controls of the tab that is showing, for the open clip. A control that would do
+/// nothing now is off.
+pub fn ed_groups(s: State, clip: stem.model.Id, c: stem.model.ClipRec, drums: bool, scale_w: f32) -> Vec<Group> {
+    let p = s.session.replica.project
+    let groups: Vec<Group> = []
+    match ed_tab(s, drums) {
+        // The track's strip is drawn by `strip`, not from parts.
+        .Track => {}
+        .Grid => {
+            let count = c.count()
+            let steps: Vec<Part> = [
+                .Label { text: W_STEPS },
+                .Round { key: "fewer", mark: W_SLOWER, name: W_FEWER_STEPS, on: count > stem.model.STEPS_LEAST, act: .StepsBy { by: -1 } },
+                .Value { text: "$count", w: VALUE_W },
+                .Round { key: "more", mark: W_FASTER, name: W_MORE_STEPS, on: count < stem.model.STEPS_MOST && ed_fits(p, clip, p.set_steps_edits(clip, count + 1)), act: .StepsBy { by: 1 } },
+                .Cap { text: W_KEY_FEWER },
+                .Cap { text: W_KEY_MORE },
+            ]
+            for n in step_presets(c.size) {
+                steps.push(.Pill { key: "to$n", text: "$n", hint: "", kind: lit_if(count == n), act: .Steps { to: n } })
+            }
+            groups.push(Group { key: "steps", parts: move steps })
+            let sizes: Vec<Part> = [.Label { text: W_STEP_SIZE }]
+            for i in 0..stem.model.STEP_SIZES.len() {
+                let size = stem.model.STEP_SIZES[i]
+                sizes.push(.Pill { key: "size$i", text: size.name(), hint: "", kind: if size == c.size { Press.Lit } else { on_off(ed_fits(p, clip, p.set_step_size_edits(clip, size))) }, act: .Size { size } })
+            }
+            groups.push(Group { key: "size", parts: move sizes })
+        }
+        .Key => {
+            groups.push(Group { key: "root", parts: [
+                .Label { text: W_ROOT },
+                .Round { key: "down", mark: W_SLOWER, name: W_ROOT_DOWN, on: true, act: .Root { by: -1 } },
+                .Value { text: stem.model.root_name(c.root), w: VALUE_W },
+                .Round { key: "up", mark: W_FASTER, name: W_ROOT_UP, on: true, act: .Root { by: 1 } },
+            ] })
+            groups.push(Group { key: "scale", parts: [
+                .Label { text: W_SCALE },
+                .Round { key: "prev", mark: W_PREV, name: W_SCALE_PREV, on: true, act: .Scale { by: -1 } },
+                .Value { text: c.scale.name(), w: scale_w },
+                .Round { key: "next", mark: W_NEXT, name: W_SCALE_NEXT, on: true, act: .Scale { by: 1 } },
+            ] })
+            // Where the home row starts, and the keys that move it.
+            groups.push(Group { key: "octave", parts: [
+                .Label { text: W_OCTAVE },
+                .Value { text: w_note(clip_key_pitch(c, .Synth, 0, s.octave) ?? SYNTH_LOW), w: VALUE_W },
+                .Cap { text: W_KEY_OCTAVE_DOWN },
+                .Cap { text: W_KEY_OCTAVE_UP },
+            ] })
+        }
+        .Move => {
+            let can = p.shift_edits(clip, 1).len() > 0
+            groups.push(Group { key: "shift", parts: [
+                .Label { text: W_SHIFT },
+                .Pill { key: "left", text: W_LEFT, hint: W_KEY_SHIFT_LEFT, kind: on_off(can), act: .Shift { by: -1 } },
+                .Pill { key: "right", text: W_RIGHT, hint: W_KEY_SHIFT_RIGHT, kind: on_off(can), act: .Shift { by: 1 } },
+            ] })
+            if !drums {
+                groups.push(Group { key: "transpose", parts: [
+                    .Label { text: W_TRANSPOSE },
+                    .Pill { key: "down", text: W_DOWN, hint: W_KEY_STEP_DOWN, kind: on_off(p.transpose_scale_edits(clip, -1, SYNTH_LOW, SYNTH_HIGH).len() > 0), act: .Transpose { by: -1, octave: false } },
+                    .Pill { key: "up", text: W_UP, hint: W_KEY_STEP_UP, kind: on_off(p.transpose_scale_edits(clip, 1, SYNTH_LOW, SYNTH_HIGH).len() > 0), act: .Transpose { by: 1, octave: false } },
+                ] })
+                groups.push(Group { key: "octave", parts: [
+                    .Label { text: W_BY_OCTAVE },
+                    .Pill { key: "down", text: W_DOWN, hint: W_KEY_OCTAVE_LOWER, kind: on_off(p.transpose_edits(clip, -12, SYNTH_LOW, SYNTH_HIGH).len() > 0), act: .Transpose { by: -1, octave: true } },
+                    .Pill { key: "up", text: W_UP, hint: W_KEY_OCTAVE_HIGHER, kind: on_off(p.transpose_edits(clip, 12, SYNTH_LOW, SYNTH_HIGH).len() > 0), act: .Transpose { by: 1, octave: true } },
+                ] })
+            }
+        }
+        .Time => {
+            groups.push(Group { key: "speed", parts: [
+                .Pill { key: "half", text: W_HALF_SPEED, hint: W_KEY_HALF_SPEED, kind: on_off(p.halve_speed_edits(clip).len() > 0 && ed_fits(p, clip, p.halve_speed_edits(clip))), act: .Speed { double: false } },
+                .Pill { key: "double", text: W_DOUBLE_SPEED, hint: W_KEY_DOUBLE_SPEED, kind: on_off(p.double_speed_edits(clip).len() > 0), act: .Speed { double: true } },
+            ] })
+            groups.push(Group { key: "length", parts: [
+                .Pill { key: "double", text: W_DOUBLE_CLIP, hint: W_KEY_DOUBLE_CLIP, kind: on_off(c.count() * 2 <= stem.model.STEPS_MOST && clip_fits(p, .Some(clip), stem.model.ClipRec { steps: (c.count() * 2).to_u8(), ..c })), act: .DoubleClip },
+            ] })
+            let off = p.off_grid(clip) > 0
+            groups.push(Group { key: "quantize", parts: [
+                .Label { text: W_QUANTIZE },
+                .Pill { key: "half", text: w_percent(50), hint: W_KEY_QUANTIZE_HALF, kind: on_off(off), act: .Quantize { strength: 50 } },
+                .Pill { key: "full", text: w_percent(100), hint: W_KEY_QUANTIZE, kind: on_off(off), act: .Quantize { strength: 100 } },
+            ] })
+        }
+        .Notes => {
+            let notes = picked_notes(s)
+            let any = notes.len() > 0
+            let chance: u64 = if any { notes[0].1.odds().to_u64() } else { 0 }
+            let strikes: u64 = if any { notes[0].1.strikes().to_u64() } else { 0 }
+            groups.push(Group { key: "chance", parts: [
+                .Label { text: W_CHANCE },
+                .Round { key: "down", mark: W_SLOWER, name: W_CHANCE_DOWN, on: any && chance > 1, act: .Chance { by: -1 } },
+                .Value { text: if any { w_percent(chance) } else { W_NO_VALUE }, w: VALUE_W },
+                .Round { key: "up", mark: W_FASTER, name: W_CHANCE_UP, on: any && chance < 100, act: .Chance { by: 1 } },
+                .Cap { text: W_KEY_CHANCE_DOWN },
+                .Cap { text: W_KEY_CHANCE_UP },
+            ] })
+            // The words on these are the keys that do the same.
+            let repeats: Vec<Part> = [.Label { text: W_REPEATS }]
+            for n in 1..stem.model.REPEATS_MOST.to_u64() + 1 {
+                repeats.push(.Pill { key: "r$n", text: "$n", hint: "", kind: if !any { Press.Off } else { lit_if(strikes == n) }, act: .Repeats { to: n } })
+            }
+            groups.push(Group { key: "repeats", parts: move repeats })
+            groups.push(Group { key: "pick", parts: [
+                .Pill { key: "all", text: W_SELECT_ALL, hint: W_KEY_SELECT_ALL, kind: on_off(p.notes_inside(clip) > 0), act: .PickAll },
+                .Pill { key: "delete", text: W_DELETE_NOTES, hint: W_KEY_BACK, kind: if any { Press.Danger } else { Press.Off }, act: .DeletePicked },
+            ] })
+        }
+    }
+    groups
+}
+
+/// The width a key cap takes.
+priv fn cap_w(mut v: ui.View<Msg>, text: str) -> f32 { v.measure_text(text, ui.Font.sized(TYPE_CAP, MONO)) + 2.0 * SP4 + 2.0 * HAIR }
+
+priv fn part_w(mut v: ui.View<Msg>, part: Part) -> f32 {
+    match part {
+        Part.Label { text } => v.measure_text(std.text.upper(text), ui.Font.sized(TYPE_LEGEND, LABEL)),
+        Part.Cap { text } => cap_w(mut v, text),
+        Part.Value { w, .. } => w,
+        Part.Round { .. } => TOUCH,
+        Part.Pill { text, hint, .. } => {
+            let inside = v.measure_text(std.text.upper(text), ui.Font.sized(TYPE_LABEL, LABEL)) + (if hint.is_empty() { 0.0 } else { SP8 + cap_w(mut v, hint) })
+            std.f32.max(TOUCH, inside + 2.0 * SP12 + 2.0 * HAIR)
+        }
+    }
+}
+
+/// The gap after a part: buttons of one control sit close, anything else a step apart.
+priv fn part_gap(a: Part, b: Part) -> f32 {
+    let close = (a is Part.Pill { .. } && b is Part.Pill { .. }) || (a is Part.Cap { .. } && b is Part.Cap { .. })
+    if close { SP4 } else { SP8 }
+}
+
+pub fn group_w(mut v: ui.View<Msg>, g: Group) -> f32 {
+    let w: f32 = 0.0
+    for i in 0..g.parts.len() {
+        w += part_w(mut v, g.parts[i])
+        if i > 0 { w += part_gap(g.parts[i - 1], g.parts[i]) }
+    }
+    w
+}
+
+/// How many of `widths` go on each row of `avail`, in order, `gap` apart. A row always
+/// takes at least one.
+pub fn pack_rows(widths: Vec<f32>, avail: f32, gap: f32) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    let n: u64 = 0
+    let used: f32 = 0.0
+    for w in widths {
+        let more = if n == 0 { w } else { used + gap + w }
+        if n > 0 && more > avail {
+            rows.push(n)
+            n = 1
+            used = w
+        } else {
+            n += 1
+            used = more
+        }
+    }
+    if n > 0 { rows.push(n) }
+    rows
+}
+
+/// A capsule button of the editor: at least `TOUCH` wide, its word in the middle.
+priv fn ed_pill(mut v: ui.View<Msg>, key: str, text: str, hint: str, kind: Press, act: EdAct) {
+    let g = v.open_row(key, ui.Box { w: .Hug, h: .Fixed(TOUCH), min_w: TOUCH, gap: SP8, align: .Center, justify: .Center, style: press_style(mut v, kind, SP12) })
+    if !(kind is .Off) { v.on_click(Msg.Ed { act }) }
+    v.text("t", std.text.upper(text), press_text(mut v, kind))
+    if !hint.is_empty() { cap(mut v, "k", hint) }
+    v.end(move g)
+}
+
+priv fn ed_group(mut v: ui.View<Msg>, g: Group) {
+    let row = v.open_row(g.key, ui.Box { w: .Hug, align: .Center })
+    for i in 0..g.parts.len() {
+        if i > 0 { v.spacer("s$i", .Fixed(part_gap(g.parts[i - 1], g.parts[i])), .Fixed(HAIR)) }
+        match g.parts[i] {
+            Part.Label { text } => label(mut v, "l$i", text, MUTED, TYPE_LEGEND),
+            Part.Cap { text } => cap(mut v, "c$i", text),
+            Part.Value { text, w } => v.text_box("v$i", text, .Fixed(w), .Hug, num_style(mut v, PHOSPHOR, TYPE, .Center)),
+            Part.Round { key, mark, name, on, act } => round(mut v, key, MARK_TEXT, mark, name, on_off(on), Msg.Ed { act }),
+            Part.Pill { key, text, hint, kind, act } => ed_pill(mut v, key, text, hint, kind, act),
+        }
+    }
+    v.end(move row)
+}
+
+/// Where the row of controls is in the tree, for tests: its `n`th line, then a group's
+/// key, then a control's.
+pub fn ed_bar_node() -> ui.Id { main_node().child("editor-wrap").child("editor").child("bar") }
+
+/// Where the clip's own row is: its name, Duplicate, the tabs, Delete clip.
+pub fn ed_head_node() -> ui.Id { main_node().child("editor-wrap").child("editor").child("title") }
+
+/// The clip's own row: its name and the arrows that move from clip to clip, Duplicate,
+/// the tabs, and Delete clip at the far edge. In a pane too narrow, the tabs take a row.
+priv fn ed_head(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, title: str, drums: bool, w: f32) {
+    let tabs = ed_tabs(ed_tab(s, drums), drums, s.ed.open)
+    let name = std.text.upper(title)
+    let fixed = INSET + v.measure_text(name, ui.Font.sized(TYPE_LABEL, LABEL)) + SP12
+        + cap_w(mut v, W_KEY_LEFT) + SP4 + cap_w(mut v, W_KEY_RIGHT) + SP12
+        + part_w(mut v, .Pill { key: "", text: W_DUPLICATE, hint: W_KEY_DUPLICATE, kind: .Plain, act: .PickAll }) + SP12
+        + part_w(mut v, .Pill { key: "", text: W_DELETE_CLIP, hint: "", kind: .Plain, act: .PickAll })
+    let one_row = fixed + SP12 + group_w(mut v, tabs) <= w - 2.0 * EDGE
+    v.row("title", ui.Box { gap: SP12, align: .Center, pad: ui.Insets { left: INSET, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        label(mut v, "what", title, TEXT, TYPE_LABEL)
+        // The arrows that move from clip to clip.
+        v.row("keys", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
+            cap(mut v, "left", W_KEY_LEFT)
+            cap(mut v, "right", W_KEY_RIGHT)
+        }
+        // What you do to a clip often sits by its name; deleting it sits at the far edge.
+        pill(mut v, "dup", W_DUPLICATE, .Some(W_KEY_DUPLICATE), .Plain, Msg.Duplicate)
+        v.space()
+        if one_row { ed_group(mut v, tabs) }
+        pill(mut v, "del", W_DELETE_CLIP, .None, .Danger, Msg.DeleteClip { id: clip })
+    }
+    if !one_row {
+        v.row("tabs-row", ui.Box { align: .Center, pad: ui.Insets { left: INSET, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v => ed_group(mut v, tabs) }
+    }
+}
+
+/// The row of controls for the tab that is showing, on as many lines as the pane needs.
+priv fn ed_bar(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, c: stem.model.ClipRec, drums: bool, w: f32) {
+    let groups = ed_groups(s, clip, c, drums, scale_w(mut v))
+    let widths: Vec<f32> = []
+    for g in groups { widths.push(group_w(mut v, g)) }
+    let rows = pack_rows(widths, w - 2.0 * EDGE - INSET, SP16)
+    v.col("bar", ui.Box { gap: SP8 }) { mut v =>
+        let at: u64 = 0
+        for r in 0..rows.len() {
+            v.row_ix(r, ui.Box { gap: SP16, align: .Center, pad: ui.Insets { left: INSET, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                for i in at..at + rows[r] { ed_group(mut v, groups[i]) }
+            }
+            at += rows[r]
+        }
+    }
+}

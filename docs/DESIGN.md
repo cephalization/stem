@@ -112,7 +112,7 @@ editor pane). `timeline`, `editor` and everything under them take their width as
 argument, so beside the ledger they lay out narrower: under `STRIP_W` (`DRUM_STRIP_W` for
 drums) the strip's faders drop to a second row, under `PATCH_W` the sounds take a row too,
 under `FOOT_W` capture goes below the Add buttons, and under `TOP_W` the capture pips are
-left out. The face stays the full width of the window. The window opens 1240 by 888: wide
+left out. The face stays the full width of the window. The window opens 1240 by 896: wide
 enough for the face in one row with two other people here, tall enough for all fifteen
 synth rows beside the ledger.
 
@@ -190,9 +190,25 @@ from `TOP_W` (1120) plus the width of the people's lamps; under that, people and
 connection take a second row.
 
 **Rows, top to bottom.** Face; bar ruler and channels; Add drums, Add synth and capture; a
-hairline; the pane: track strip (swatch, name, patch, faders, Delete track at the far edge),
-clip row (title, Duplicate, Octave, Delete clip at the far edge), beat ruler, the grid, the
-status line.
+hairline; the pane: clip row (title, Duplicate, the tabs, Delete clip at the far edge), the
+lit tab's row, beat ruler, the grid, the status line.
+
+**Editor.** The clip row's tabs are Track, Grid, Key (synth only), Move, Time, Notes. One
+is lit and its row shows under them; a press on the lit tab folds the row away and gives
+the grid the height. Track is the track strip (swatch, name, patch, faders, Delete track at
+the far edge). The others are rows of groups: a legend, then round buttons around a value
+(`VALUE_W`), or pills, with key caps where a key does the same. Groups are `SP16` apart
+and are packed onto as many lines as the pane needs (`pack_rows`); `ui` has no wrapping
+row, so each group is measured first. A control that would do nothing is disabled. The
+grid has a column per step: `CELLS_LEAST` (16) columns' width at least, cells no narrower
+than `CELL_MIN`, then pages, turned by ‹ › in the ruler's gutter (the ruler is `TOUCH`
+tall then). Holes are `HOLE_D`, and `HOLE_SMALL_D` in cells under `HOLE_FROM_W`
+(`HOLE_DRUM_FROM_W` for drums). A note off the grid is drawn off the middle of its cell
+with the empty hole behind it; a note under 100% chance is an outlined hole filled from
+the bottom; repeats are `REP_W` by `REP_H` marks under the hole; a selected note has the
+ink ring. The status line's far end says what a drag is setting, how many notes are
+selected, and how many lie past the clip's end. As built: `docs/SEQUENCER.md`, "Built on
+`s2-editor`".
 
 **States.**
 
@@ -249,23 +265,35 @@ Bindings that exist, and so are printed:
 | ⌫ (ledger) | Undo the selected line, or bring it back | In Undo and Bring back |
 | / | Caret to the ask box | Left of the ask box |
 | return (ask box) | Send | In Ask, in the wide column |
-| esc | Close settings; else close the open line; else back to the instrument. From a field, back to the instrument | In Done |
+| esc | Close settings; else let go of selected notes; else close the open line; else back to the instrument. From a field, back to the instrument | In Done |
 | ⌘, | Settings | Under Settings |
 | ⌘D | Duplicate the open clip | In Duplicate |
 | ← → | Previous, next clip of the track | Beside the clip's title |
 | ⌘← ⌘→ | Move the selected clip a bar (⇧: a beat) | In the ruler's gutter, beside Move |
 | ⌘↑ ⌘↓ | Move it to the next track of its kind | Not printed |
-| ⌥⌘← ⌥⌘→ | One step shorter, longer (⇧: four) | In the ruler's gutter, beside Length |
+| ⌥⌘← ⌥⌘→ | One step shorter, longer (⇧: four) | In the ruler's gutter, beside Length; beside Steps (Grid) |
+| ⌥← ⌥→ | Shift the clip's notes a step | In Left and Right (Move) |
+| ⌥↓ ⌥↑ | Transpose a note of the scale | In Down and Up (Move) |
+| ⇧⌥↓ ⇧⌥↑ | Transpose an octave | In Down and Up, By octave (Move) |
+| ⌘[ ⌘] | Half speed, double speed | In Half speed and Double speed (Time) |
+| ⇧⌘D | Double the clip | In Double clip (Time) |
+| ⌘U / ⇧⌘U | Quantize 100% / 50% | In 100% and 50% (Time) |
+| ⌘A | Select every note of the clip | In Select all (Notes) |
+| , . | Select the note before, after | Not printed |
+| - = | Chance of the selected notes down, up | Beside Chance (Notes) |
+| 1 2 3 4 | Repeats of the selected notes | They are the Repeats pills' words |
+| ⌫ | Delete the selected notes | In Delete (Notes) |
+| ⇧← ⇧→ | Previous, next page of steps | Not printed |
 | ⌘⌫ | Delete the selected clip | Not printed (Delete clip is the editor's button) |
 | ↑ ↓ | Previous, next track | Beside the track's name |
 | A S D F G H J K L ; ' | Play the selected track | Beside each row of the grid |
-| Z / X | Octave down, up (synth) | Beside Octave |
+| Z / X | Octave down, up (synth) | Beside Octave (Key) |
 | return | Connect, from the server field | Under Connect |
 
 Return in the name field finishes the rename; nothing is printed for it.
 
 Suggested for the controls that have no key yet (not built; letters are taken):
-`1` to `9` select a track; `-` and `=` tempo down and up; `[` and `]` swing; `\` click;
+⌥`1` to ⌥`9` select a track (the digits and `-` `=` are the editor's); `[` and `]` tempo down and up; `\` click;
 return keeps 1 bar, ⇧return 2, ⌥return 4; ⇧⌘⌫ deletes the track; ⌘T adds a
 synth, ⇧⌘T drums; ⌥M and ⌥S mute and solo the selected track.
 
@@ -296,7 +324,15 @@ ask box would have undone the song. ⌘, is the one `View.key` left.
 - **Hover or a cursor for part of a node.** A lane is one node, so a clip has no hover
   look and its right edge no resize cursor.
 - **Text on a canvas.** There is none; a clip carries no name.
-- Horizontal scrolling (vertical only), as before.
+- Horizontal scrolling (vertical only), as before. A clip with more steps than fit is paged.
+- **Putting a scroll where you want it.** A scroll's position cannot be set or read from
+  `update` or `draw`. The grid cannot open on a clip's notes by scrolling, so it opens
+  folded down to them, and its node is named anew for each clip opened so it starts at
+  the top.
+- **A row that wraps.** There is none: the editor's control groups are measured and
+  packed into lines by hand.
+- **A partly filled disc.** A chance is a square level inside a round box with
+  `clip_children`; it was not tried as an arc.
 - **Struck-through text.** There is none. An undone ledger line has a hairline laid over
   its words, as long as the words are (they are monospaced).
 - **A secret field.** There is none. The API key field is an ordinary field whose ink is

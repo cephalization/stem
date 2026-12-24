@@ -295,7 +295,89 @@ kept clip is sixteenths and starts on a bar line; Keep 1, 2, 4 bars are 16, 32, 
 - A lane takes a touch drag, so the track list scrolls only by its heads.
 - No hover look per clip and no resize cursor: the lane is one node.
 - The starter and demo songs are still one-bar clips.
-- `w_clip_title` (the editor's title, `BASS · BAR 5`) does not say the beat.
 - Only tests and `STEM_SHOW` screenshots have driven this. No real click, drag or key, not
   on two machines, and nobody has listened to a kept phrase.
 
+
+## Built on `s2-editor` (2026-12-23)
+
+The step editor for any clip. Code: `app/editor.blood` (drawing), `app/editor_bar.blood`
+(the tabs and their controls), `app/editor_update.blood` (what they do), `app/keys.blood`
+(home row and the editor's keys), tests in `app/editor_tests.blood`. Layout, keys and
+tokens: `docs/DESIGN.md`.
+
+**The pane.** Top to bottom: the clip's row (its name as the ledger names it, `BASS BAR 2
+BEAT 3`; Duplicate; six tabs; Delete clip), what the lit tab shows, the beat ruler, the
+grid, the status line. One tab shows at a time, and pressing the lit tab folds its row
+away. Track is the strip that was always there (name, sound, faders, Delete track) and is
+what shows first. Nothing but a press on a tab changes the tab.
+
+| Tab | Controls | Keys |
+|---|---|---|
+| Grid | Steps − value +, four counts (8 16 32 64; 6 12 24 48 for triplets); Size 1/8 1/16 1/32 1/8T 1/16T | ⌥⌘← ⌥⌘→ (⇧: four), the timeline's |
+| Key (synth) | Root − +, Scale ‹ ›, Octave readout | Z X |
+| Move | Shift Left Right; Transpose Down Up; By octave Down Up | ⌥← ⌥→; ⌥↓ ⌥↑; ⇧⌥↓ ⇧⌥↑ |
+| Time | Half speed, Double speed; Double clip; Quantize 50% 100% | ⌘[ ⌘]; ⇧⌘D; ⇧⌘U ⌘U |
+| Notes | Chance − value +; Repeats 1 2 3 4; Select all, Delete | - =; 1 2 3 4; ⌘A, ⌫ |
+
+Every key works whatever tab shows. Also: `,` and `.` select the note before and after
+the selected one (and turn to its page), ⇧← ⇧→ turn the page of steps, esc lets go of the
+selected notes before it does anything else.
+
+**Rules chosen.**
+
+- Step count: the one rule is the timeline's `stretch`. A clip grows only as far as the
+  next clip on its track. Step size, Half speed and Double clip do nothing (and are off)
+  when the clip would then lie over another or pass the song's end (`ed_fits`).
+- Columns: one per step. Under 16 steps the cells keep the width 16 would have and the
+  grid stops short. Past 16 they narrow, to `CELL_MIN` (18 points; the hole is 12 points
+  from 22 down). Past that the grid is paged by whole bars (whole beats in a narrow pane):
+  beside the ledger in the default window 32 steps fit, so 64 steps are two pages. ‹ and ›
+  with `33–64 of 64` stand in the ruler's gutter.
+- Beats: the ruler numbers beats within the bar, the bar's first in ink; holes are shaded
+  by beat. A beat is 2 eighths, 4 sixteenths, 8 thirty-seconds, 3 eighth triplets, 6
+  sixteenth triplets.
+- Notes past the end of a shortened clip are not drawn. The status line says
+  `3 notes past end`. Lengthening the clip brings them back.
+- Off the grid: a note belongs to the step nearest its start (`note_head`), half way going
+  later. Its disc is drawn left or right of the hole's place by its share of half a step
+  (at least 2 points), with the empty hole showing behind it. A press on that cell finds
+  it: a press removes it, a drag sets length or velocity and leaves its timing. A press on
+  an empty hole makes a note on the grid. Quantize is off when `off_grid` is 0.
+- Rows: the clip's scale between A1 and G4, plus any other pitch that holds a note (its
+  name faint, with `Outside scale`); the root's rows in ink. More than 15 rows (seven-note
+  scales and Chromatic) open folded: rows above the highest note plus two semitones are
+  left out and `Higher notes` at the top brings back an octave at a time. With no notes
+  the fold is at the home row's top key, and Z and X refold a folded grid to the keys.
+  The rest scrolls. Drums keep the kit's nine rows.
+- Home row: the clip's scale upward from its root in the octave Z and X choose
+  (`clip_key_pitch`). With no clip open it is A minor pentatonic as before. A played note
+  is put on the open clip's scale by `clip_pitch`; `editor_pitch` (A minor pentatonic) is
+  what Keep still calls for a new clip.
+- Selected notes: a press on a row's name selects that row's notes, a press on a step in
+  the ruler that step's, and again lets go. A note just made or dragged is the selection.
+  While the Notes tab shows, a press in the grid selects or lets go of one note instead of
+  making or removing, and a press on an empty hole lets go of all.
+- Chance: tens, and 1 below 10. A note under 100% is an outlined hole filled from the
+  bottom as far as its chance. Repeats: a mark under the hole for each strike.
+- A drum hit is half a step long, too short to hear struck twice. Setting repeats above 1
+  on a hit shorter than a step makes it one step long; back at 1, a hit exactly a step
+  long goes back to half a step.
+- Ledger lines are the script package's for the same action (`app/words_ledger.blood`
+  calls `stem.script.line_*`), naming the clip: `Shifted right 1 step · Bass bar 1`,
+  `Set 20 steps · Bass bar 1`. Chance and repeats are `Changed 2 notes · Bass bar 1`, as
+  `song.changeNotes` writes. A test runs each tool both ways and compares the lines.
+
+**Not done.**
+
+- Step size has no key. The page keys (⇧← ⇧→), `,` `.` and esc are not printed.
+- No shift-press to add to a selection outside the Notes tab, and no drag to select.
+- A selection of notes with different chances or repeats shows the first note's.
+- The grid cannot be scrolled to a note: `ui` has no call for it. Folding is what puts
+  the notes in view when a clip opens.
+- Deleting selected notes writes the ledger's own line (`Removed 2 notes`), not a tool's.
+- The face's Key readout is still fixed text. Keep makes new clips in A minor pentatonic.
+- Presets do not show which counts would not fit before the next clip; the press grows
+  the clip as far as it can.
+- Only tests and `STEM_SHOW` screenshots have driven this: no real click or key, nothing
+  listened to, not on two machines, not on the phone (it links).

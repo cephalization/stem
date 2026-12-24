@@ -112,55 +112,39 @@ pub fn words_duplicated(track: str, start: u64, to_start: u64) -> str { "Duplica
 /// where the first clip it landed in starts.
 pub fn words_kept(count: u64, track: str, start: u64) -> str { "Kept ${words_notes(count)} · ${words_clip(track, start)}" }
 
-// The lines of the note tools (`stem.model` `*_edits`). `track` is the clip's track. A
-// tool is one line however many notes it touched; whoever runs one sets the line.
+// The lines of the note tools (`stem.model` `*_edits`). `at` is the clip, as `words_clip`
+// names it. A tool is one line however many notes it touched; whoever runs one sets the
+// line. Each is the script package's line for the same action, so a person's line and the
+// agent's read the same (`editor_tests.blood` holds them to it).
 
-/// `Quantized 6 notes · Bass`. `count` is how many notes moved.
-pub fn words_quantized(count: u64, track: str) -> str { "Quantized ${words_notes(count)} · $track" }
+/// `Quantized 6 notes · Bass bar 1`. `count` is how many notes moved.
+pub fn words_quantized(count: u64, at: str) -> str { stem.script.line_quantized(count, at) }
 
-/// `Shifted left · Bass`, `Shifted right · Bass`.
-pub fn words_shifted(left: bool, track: str) -> str { if left { "Shifted left · $track" } else { "Shifted right · $track" } }
+/// `Shifted left 1 step · Bass bar 1`, `Shifted right 2 steps · Bass bar 1`.
+pub fn words_shifted(steps: i64, at: str) -> str { stem.script.line_shifted(steps, at) }
 
 /// The pattern made twice as fast, or half as fast.
-pub fn words_doubled_speed(track: str) -> str { "Doubled speed · $track" }
-pub fn words_halved_speed(track: str) -> str { "Halved speed · $track" }
+pub fn words_doubled_speed(at: str) -> str { stem.script.line_doubled_speed(at) }
+pub fn words_halved_speed(at: str) -> str { stem.script.line_halved_speed(at) }
 
 /// The clip made twice as long, its pattern repeated.
-pub fn words_doubled_clip(track: str) -> str { "Doubled clip · $track" }
+pub fn words_doubled_clip(at: str) -> str { stem.script.line_doubled_clip(at) }
 
-/// `2 semitones`, `1 semitone`.
-pub fn words_semitones(count: u64) -> str { if count == 1 { "1 semitone" } else { "$count semitones" } }
+/// `Transposed up 2 semitones · Bass bar 1`, `Transposed down 1 semitone · Bass bar 1`.
+pub fn words_transposed(semitones: i64, at: str) -> str { stem.script.line_transposed(semitones, at) }
 
-/// `2 scale steps`, `1 scale step`.
-pub fn words_scale_steps(count: u64) -> str { if count == 1 { "1 scale step" } else { "$count scale steps" } }
+/// `Transposed up 2 scale steps · Bass bar 1`.
+pub fn words_transposed_scale(degrees: i64, at: str) -> str { stem.script.line_transposed_scale(degrees, at) }
 
-/// `Transposed up 2 semitones · Bass`, `Transposed down 1 semitone · Bass`.
-pub fn words_transposed(semitones: i64, track: str) -> str {
-    if semitones < 0 { "Transposed down ${words_semitones((0 - semitones).to_u64())} · $track" } else { "Transposed up ${words_semitones(semitones.to_u64())} · $track" }
-}
+/// `Set step size 1/8T · Bass bar 1`. (The step count's line is `words_resized`.)
+pub fn words_set_step_size(size: stem.model.StepSize, at: str) -> str { stem.script.line_step_size(size, at) }
 
-/// `Transposed up 2 scale steps · Bass`. With no steps, the notes were only put in the
-/// scale: `Moved into scale · Bass`.
-pub fn words_transposed_scale(degrees: i64, track: str) -> str {
-    if degrees == 0 { "Moved into scale · $track" }
-    else if degrees < 0 { "Transposed down ${words_scale_steps((0 - degrees).to_u64())} · $track" }
-    else { "Transposed up ${words_scale_steps(degrees.to_u64())} · $track" }
-}
+/// `Set key D major · Bass bar 1`.
+pub fn words_set_key(scale: stem.model.Scale, root: u8, at: str) -> str { stem.script.line_key(scale, root, at) }
 
-/// `Set 32 steps · Bass`, `Set 1 step · Bass`.
-pub fn words_set_steps(steps: u64, track: str) -> str { if steps == 1 { "Set 1 step · $track" } else { "Set $steps steps · $track" } }
-
-/// `Set step size 1/8T · Bass`.
-pub fn words_set_step_size(size: stem.model.StepSize, track: str) -> str { "Set step size ${size.name()} · $track" }
-
-/// `Set key D major · Bass`.
-pub fn words_set_key(scale: stem.model.Scale, root: u8, track: str) -> str { "Set key ${stem.model.key_name(scale, root)} · $track" }
-
-/// `Set chance 50% · Bass`.
-pub fn words_set_chance(percent: u64, track: str) -> str { "Set chance $percent% · $track" }
-
-/// `Set repeats 3 · Bass`.
-pub fn words_set_repeats(repeats: u64, track: str) -> str { "Set repeats $repeats · $track" }
+/// Chance or repeats set on notes: `Changed 2 notes · Bass bar 1`, as a script's
+/// `changeNotes` writes it.
+pub fn words_notes_changed(count: u64, at: str) -> str { stem.script.line_notes_changed(count, at) }
 
 /// The line for an action that did several unlike things: `Made 4 changes`.
 pub fn words_several(count: u64) -> str { "Made $count changes" }

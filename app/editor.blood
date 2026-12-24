@@ -1,105 +1,276 @@
 namespace stem
 
-// The step editor's drawing: the lower pane. Its messages are handled in
-// `editor_update.blood`; the shared pieces (`label`, `cap`, `pill`, `ruler_col`) are in
-// `view.blood`, and the selected track's strip above the grid is in `strip.blood`.
-
-/// A minor pentatonic over three octaves, highest first: every cell sounds fine with every other.
-priv const SYNTH_ROWS: [u8; 15] = [67, 64, 62, 60, 57, 55, 52, 50, 48, 45, 43, 40, 38, 36, 33]
+// The step editor's drawing: the lower pane. Top to bottom: the open clip's row (its
+// name, Duplicate, the tabs, Delete clip); what the lit tab shows; the beat ruler; the grid. Its messages are handled in
+// `editor_update.blood`; its controls are in `editor_bar.blood`; the shared pieces
+// (`label`, `cap`, `pill`, `round`) are in `view.blood`, and the selected track's strip
+// above the grid is in `strip.blood`.
 
 /// The width of the editor's row labels: the track header's, so step 1 starts where bar 1
 /// does, except in a pane too narrow to spare it.
 priv fn label_w(w: f32) -> f32 { if w >= NARROW_W { HEAD_W } else { LABEL_W } }
 
-/// The beats of the bar over the step grid, and the playhead's mark while it is in this bar.
-priv fn step_ruler(s: State, mut v: ui.View<Msg>, clip_bar: u64, w: f32) {
-    let now_step = (s.tick % BAR) / STEP
-    let here = s.playing && s.tick / BAR == clip_bar
-    v.row("beats", ui.Box { h: .Fixed(RULER_H), gap: GAP }) { mut v =>
-        v.spacer("gutter", .Fixed(label_w(w)), .Fixed(RULER_H))
+/// The width the steps have in a pane `w` wide.
+pub fn grid_w(w: f32) -> f32 { std.f32.max(w - 2.0 * EDGE - label_w(w) - GAP, 1.0) }
+
+/// Steps in a beat of a clip, and in the groups its grid is shaded in: a beat, except
+/// that thirty-seconds and sixteenth triplets group by the half beat (in fours, in threes).
+pub fn beat_steps(c: stem.model.ClipRec) -> u64 { stem.model.PPQ / c.step() }
+
+pub fn group_steps(c: stem.model.ClipRec) -> u64 {
+    match c.size {
+        .ThirtySecond => 4,
+        .SixteenthTriplet => 3,
+        _ => beat_steps(c),
+    }
+}
+
+/// How many steps of a clip show at once in `grid` points: all of them if a cell can be
+/// at least `CELL_MIN` wide, else a page of whole bars (of whole beats, in a pane too
+/// narrow for a bar).
+pub fn page_steps(c: stem.model.ClipRec, grid: f32) -> u64 {
+    let fit = std.num.max(std.f32.floor(grid / CELL_MIN).to_u64(), 1u64)
+    let count = c.count()
+    if count <= fit { return count }
+    let beat = beat_steps(c)
+    let bar = 4 * beat
+    if fit >= bar { fit / bar * bar } else if fit >= beat { fit / beat * beat } else { fit }
+}
+
+/// How the steps of the open clip are laid across the pane.
+@derive(Copy)
+pub struct Geo {
+    /// Steps in the clip, in a page, and on the page showing; the first step showing.
+    pub count: u64
+    pub page: u64
+    pub shown: u64
+    pub first: u64
+    /// Cells the width is shared between: the steps showing, and blanks after them.
+    pub slots: u64
+    pub cell_w: f32
+}
+
+pub fn Geo.paged(g: Geo) -> bool { g.page < g.count }
+
+pub fn editor_geo(s: State, clip: stem.model.Id, c: stem.model.ClipRec, w: f32) -> Geo {
+    let count = c.count()
+    let page = page_steps(c, grid_w(w))
+    let last = (count - 1) / page * page
+    let first = if s.ed.clip == .Some(clip) { std.num.min(s.ed.first / page * page, last) } else { 0 }
+    let shown = std.num.min(page, count - first)
+    let slots = if page < count { page } else { std.num.max(count, CELLS_LEAST) }
+    Geo { count, page, shown, first, slots, cell_w: grid_w(w) / slots.to_f32() }
+}
+
+/// How many steps of the open clip show at once in a pane `w` wide: what a page key turns
+/// by. 0 with no clip open.
+pub fn editor_cols(s: State, w: f32) -> u64 {
+    let .Some(clip) = s.selected else { return 0 }
+    let .Some(c) = s.session.replica.project.live_clip(clip) else { return 0 }
+    page_steps(c, grid_w(w))
+}
+
+/// The hole a cell of this width holds.
+priv fn hole_d(drums: bool, cell_w: f32) -> f32 {
+    if drums && cell_w >= HOLE_DRUM_FROM_W { HOLE_DRUM_D } else if cell_w >= HOLE_FROM_W { HOLE_D } else { HOLE_SMALL_D }
+}
+
+/// The step the playhead is in, while it is inside the clip.
+priv fn now_step(s: State, c: stem.model.ClipRec) -> Option<u64> {
+    if s.playing && s.tick >= c.start && s.tick < c.end() { .Some((s.tick - c.start) / c.step()) } else { .None }
+}
+
+/// The buttons that turn the pages of a clip with more steps than fit, and which steps show.
+priv fn page_turner(mut v: ui.View<Msg>, geo: Geo) {
+    round(mut v, "prev", MARK_TEXT, W_PREV, W_PAGE_PREV, if geo.first > 0 { Press.Plain } else { Press.Off }, Msg.Ed { act: .Page { by: -1, cols: geo.page } })
+    v.text_box("page", w_page(geo.first + 1, geo.first + geo.shown, geo.count), .Fill, .Hug, num_style(mut v, PHOSPHOR, TYPE_TINY, .Center))
+    round(mut v, "next", MARK_TEXT, W_NEXT, W_PAGE_NEXT, if geo.first + geo.shown < geo.count { Press.Plain } else { Press.Off }, Msg.Ed { act: .Page { by: 1, cols: geo.page } })
+}
+
+/// The beats over the step grid, numbered within their bar (a bar's first in ink), and
+/// the playhead's mark while it is in this clip. A press on a step selects its notes.
+/// The page buttons stand in its gutter when the clip has more steps than fit.
+priv fn step_ruler(s: State, mut v: ui.View<Msg>, c: stem.model.ClipRec, geo: Geo, w: f32) {
+    let now = now_step(s, c)
+    let beat = beat_steps(c)
+    let wide = w >= NARROW_W
+    if geo.paged() && !wide {
+        v.row("pages", ui.Box { align: .Center, gap: SP8 }) { mut v => page_turner(mut v, geo) }
+    }
+    let in_gutter = geo.paged() && wide
+    let h: f32 = if in_gutter { TOUCH } else { RULER_H }
+    v.row("beats", ui.Box { h: .Fixed(h), gap: GAP }) { mut v =>
+        v.row("gutter", ui.Box { w: .Fixed(label_w(w)), h: .Fixed(h), align: .Center, gap: SP4 }) { mut v =>
+            if in_gutter { page_turner(mut v, geo) }
+        }
         v.row("steps", ui.Box { h: .Fill }) { mut v =>
-            for step in 0..16 {
-                let mark: Option<u32> = if here && step == now_step { .Some(ACCENT) } else { .None }
-                let number: Option<str> = if step % 4 == 0 { .Some(PIP_KEYS[step / 4 + 1]) } else { .None }
-                ruler_col(mut v, step, number, mark ?? MUTED, mark, PANEL)
+            for i in 0..geo.slots {
+                if i >= geo.shown {
+                    v.spacer("blank$i", .Fill, .Fixed(HAIR))
+                    continue
+                }
+                let step = geo.first + i
+                let here = now == .Some(step)
+                let ink = if here { ACCENT } else if step % (4 * beat) == 0 { TEXT } else { MUTED }
+                v.col_ix(step, ui.Box { h: .Fill, justify: .End, style: v.style(ui.Style { bg: .Some(rgb(PANEL)), hover_bg: .Some(rgb(RAISED)) }) }) { mut v =>
+                    v.on_click(Msg.Ed { act: .PickStep { step } })
+                    v.row("r", ui.Box { h: .Fixed(RULER_H - RING), align: .Center, pad: ui.Insets.xy(if geo.cell_w >= HOLE_FROM_W { SP4 } else { RING }, 0.0) }) { mut v =>
+                        if step % beat == 0 { v.text("n", PIP_KEYS[(step / beat) % 4 + 1], type_style(mut v, ink, TYPE_TINY, MONO)) }
+                    }
+                    v.rect("now", ui.Box { h: .Fixed(RING), style: fill_style(mut v, if here { ACCENT } else { PANEL }) })
+                }
             }
         }
     }
 }
 
-/// One row of the perforated grid: its name, the key that plays it, and sixteen holes. A
-/// note is a filled hole; a long note is a slot from its first hole to its last.
-priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, track: stem.model.Id, clip_bar: u64, hue: u32, kind: stem.model.TrackKind, pitch: u8, name: str, w: f32) {
-    let now_step = (s.tick % BAR) / STEP
-    let here = s.playing && s.tick / BAR == clip_bar
-    let drums = kind is .Drums
-    let d: f32 = if drums { HOLE_DRUM_D } else { HOLE_D }
-    // The key that plays this row, lit while it is down.
-    let sounding = s.held.find_index { h => h.track == track && h.pitch == pitch } is .Some(_)
-    // Rows share the height the editor has, between their shortest and `TOUCH`.
-    v.row_ix(ix, ui.Box { h: .Fill, min_h: if drums { DRUM_STEP_MIN } else { STEP_MIN }, max_h: TOUCH, gap: GAP, align: .Center }) { mut v =>
-        v.row("label", ui.Box { w: .Fixed(label_w(w)), align: .Center, pad: ui.Insets.xy(INSET, 0.0) }) { mut v =>
-            v.text("t", name, type_style(mut v, if sounding { TEXT } else { MUTED }, TYPE, MONO))
-            v.space()
-            if key_cap(kind, pitch, s.octave) is .Some(k) { cap(mut v, "key", k) }
+/// What a row of the grid is: its pitch and name, the key that plays it, whether it is
+/// the clip's root, and whether it is outside the clip's scale (shown because it holds a note).
+priv struct RowSpec { pitch: u8, name: str, key: Option<str>, root: bool = false, outside: bool = false }
+
+/// One cell: a round hole in its middle, the whole cell what you press.
+///
+/// A note is a filled hole. It stands off the middle by how early (left) or late (right)
+/// it is, with the empty hole of the grid still showing behind it. A note that does not
+/// play every time is filled from the bottom only as far as its chance. A note struck
+/// more than once has a mark under it for each strike. A long note is a slot from its
+/// first hole to its last. A selected note wears a ring of ink.
+priv fn step_cell(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, c: stem.model.ClipRec, pitch: u8, step: u64, cell: Cell, geo: Geo, d: f32, hue: u32, here: bool) {
+    let rest = rgb(if (step / group_steps(c)) % 2 == 0 { HOLE } else { HOLE_ALT })
+    let lift = if here { NOW } else { 0.0 }
+    // How hard a note plays is how solid it is.
+    let note = ui.Color.over_srgb(ui.Color.over_srgb(rgb(HOLE), rgb(hue), vel_alpha(cell.vel)), rgb(TEXT), lift)
+    let empty = ui.Color.over_srgb(rest, rgb(TEXT), lift)
+    let fill = if cell.on { note } else { empty }
+    let over = ui.Color.over_srgb(fill, rgb(TEXT), HOVER)
+    let down = ui.Color.over_srgb(fill, rgb(TEXT), PRESSED)
+    // A hole someone else just changed wears their colour as an outline that fades.
+    let glow = glow_at(s, clip, pitch, step)
+    let head = cell.on && cell.first
+    let partly = head && cell.chance < 100
+    let ring: Option<ui.Color> = match glow {
+        .Some((who, left)) => .Some(ui.Color.from_rgb(person_hue(who), left)),
+        .None => if head && cell.picked { .Some(rgb(TEXT)) } else if partly { .Some(rgb(hue)) } else { .None },
+    }
+    let ring_w: f32 = if glow is .Some(_) || (head && cell.picked) { RING } else if partly { HAIR } else { 0.0 }
+    // A note that plays only some of the time is an empty hole with its chance filled in.
+    let ground = if partly { empty } else { fill }
+    let hole = v.style(ui.Style {
+        corners: .Circle,
+        bg: .Some(ground),
+        hover_bg: .Some(ui.Color.over_srgb(ground, rgb(TEXT), HOVER)),
+        pressed_bg: .Some(ui.Color.over_srgb(ground, rgb(TEXT), PRESSED)),
+        inherit_hover: true,
+        border_w: ring_w,
+        border: ring,
+        clip_children: partly,
+    })
+    let joins_left = cell.on && !cell.first
+    let joins_right = cell.on && !cell.last
+    // Where the note's hole starts in the cell: the middle, moved by how far off the grid
+    // the note is, as a share of half a step, and always enough to be seen.
+    let room = std.f32.max((geo.cell_w - d) / 2.0, 0.0)
+    let lead: f32 = if head && cell.off != 0 {
+        let share = cell.off.to_f32() / (c.step().to_f32() / 2.0)
+        let by = std.f32.clamp(share * room, 0.0 - room, room)
+        let seen = if by < 0.0 { std.f32.min(by, 0.0 - std.f32.min(OFF_LEAST, room)) } else { std.f32.max(by, std.f32.min(OFF_LEAST, room)) }
+        room + seen
+    } else { room }
+    let first = geo.first
+    let last = geo.first + geo.shown - 1
+    v.stack_ix(step, ui.Box { h: .Fill }) { mut v =>
+        // A press makes or removes a note; dragged sideways it sets how long the note is,
+        // and up or down how hard it plays. The cell under the pointer is counted from the
+        // one pressed, whose width is one step.
+        v.on_drag { ev =>
+            let over = step.to_i64() + std.f32.floor((ev.x - ev.rect.x) / std.f32.max(ev.rect.w, 1.0)).to_i64()
+            let to = std.num.clamp(over, first.to_i64(), last.to_i64()).to_u64()
+            let up = std.f32.round(ev.start_y - ev.y).to_i32()
+            let cancel = ev.kind is .Cancel
+            .Some(Msg.StepDrag { clip, pitch, step, to, up, done: cancel || ev.kind is .End, cancel })
         }
-        // A cell is its share of the row, edge to edge: the hole sits in the middle of
-        // it, and the whole cell is what you press.
-        let cells = row_cells(s, clip, pitch)
-        v.row("cells", ui.Box { h: .Fill }) { mut v =>
-            for step in 0..16 {
-                let c = cells[step]
-                let rest = rgb(if (step / 4) % 2 == 0 { HOLE } else { HOLE_ALT })
-                // How hard a note plays is how solid it is.
-                let base = if c.on { ui.Color.over_srgb(rgb(HOLE), rgb(hue), vel_alpha(c.vel)) } else { rest }
-                let fill = if here && step == now_step { ui.Color.over_srgb(base, rgb(TEXT), NOW) } else { base }
-                let over = ui.Color.over_srgb(fill, rgb(TEXT), HOVER)
-                let down = ui.Color.over_srgb(fill, rgb(TEXT), PRESSED)
-                // A hole someone else just changed wears their colour as an outline that fades.
-                let glow = glow_at(s, clip, pitch, step)
-                let hole = v.style(ui.Style {
-                    corners: .Circle,
-                    bg: .Some(fill),
-                    hover_bg: .Some(over),
-                    pressed_bg: .Some(down),
-                    inherit_hover: true,
-                    border_w: if glow is .Some(_) { RING } else { 0.0 },
-                    border: match glow {
-                        .Some((who, left)) => .Some(ui.Color.from_rgb(person_hue(who), left)),
-                        .None => .None,
-                    },
-                })
-                let joins_left = c.on && !c.first
-                let joins_right = c.on && !c.last
-                v.stack_ix(step, ui.Box { h: .Fill }) { mut v =>
-                    // A press makes or removes a note; dragged sideways it sets how long the
-                    // note is, and up or down how hard it plays. The cell under the pointer is
-                    // counted from the one pressed, whose width is one step.
-                    v.on_drag { ev =>
-                        let over = step.to_i64() + std.f32.floor((ev.x - ev.rect.x) / std.f32.max(ev.rect.w, 1.0)).to_i64()
-                        let to = std.num.clamp(over, 0i64, 15i64).to_u64()
-                        let up = std.f32.round(ev.start_y - ev.y).to_i32()
-                        let cancel = ev.kind is .Cancel
-                        .Some(Msg.StepDrag { clip, pitch, step, to, up, done: cancel || ev.kind is .End, cancel })
+        // Behind a note that is off the grid, the grid's own hole.
+        if head && cell.off != 0 && !joins_right {
+            v.row("grid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.rect("hole", ui.Box { w: .Fixed(d), h: .Fixed(d), style: v.style(ui.Style { corners: .Circle, bg: .Some(empty) }) })
+            }
+        }
+        // Where a long note carries on into the next cell or from the one before, a plain
+        // bar as tall as a hole runs to that edge (plain shapes abut without a seam). The
+        // hole at each end of the note lies over the end of the bar and rounds it.
+        if joins_left || joins_right {
+            let bar = v.style(ui.Style { bg: .Some(fill), inherit_hover: true, hover_bg: .Some(over), pressed_bg: .Some(down) })
+            v.row("under", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                if !joins_left { v.spacer("lead", .Fixed(lead + d / 2.0), .Fixed(HAIR)) }
+                v.rect("bar", ui.Box { h: .Fixed(d), style: bar })
+                if !joins_right { v.spacer("tail", .Fill, .Fixed(HAIR)) }
+            }
+        }
+        if head {
+            v.row("top", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.spacer("lead", .Fixed(lead), .Fixed(HAIR))
+                if partly {
+                    let level = std.f32.round(d * cell.chance.to_f32() / 100.0)
+                    v.col("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), justify: .End, style: hole }) { mut v =>
+                        v.rect("level", ui.Box { h: .Fixed(std.f32.max(level, HAIR)), style: v.style(ui.Style { bg: .Some(note), inherit_hover: true, hover_bg: .Some(ui.Color.over_srgb(note, rgb(TEXT), HOVER)) }) })
                     }
-                    // Where a long note carries on into the next cell or from the one
-                    // before, a plain bar as tall as a hole runs from the middle of the
-                    // cell to that edge (plain shapes abut without a seam). The hole at
-                    // each end of the note lies over the end of the bar and rounds it.
-                    if joins_left || joins_right {
-                        let bar = v.style(ui.Style { bg: .Some(fill), inherit_hover: true, hover_bg: .Some(over), pressed_bg: .Some(down) })
-                        v.row("under", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                            if !joins_left { v.spacer("lead", .Fill, .Fixed(HAIR)) }
-                            v.rect("bar", ui.Box { h: .Fixed(d), style: bar })
-                            if !joins_right { v.spacer("tail", .Fill, .Fixed(HAIR)) }
-                        }
-                    }
-                    if !(joins_left && joins_right) {
-                        v.row("top", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                            v.rect("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), style: hole })
+                } else {
+                    v.rect("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), style: hole })
+                }
+            }
+            // One mark for each time the note is struck, under its hole.
+            if cell.repeats > 1 {
+                let mark_w: f32 = if d >= HOLE_D { REP_W } else { REP_W - HAIR }
+                let marks = fill_style(mut v, hue)
+                v.row("reps", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                    v.spacer("lead", .Fixed(lead), .Fixed(HAIR))
+                    v.col("c", ui.Box { w: .Fixed(d), align: .Center, gap: HAIR }) { mut v =>
+                        // As much above the hole as below it, so the hole keeps the middle.
+                        v.spacer("above", .Fixed(d), .Fixed(REP_H))
+                        v.spacer("hole", .Fixed(d), .Fixed(d))
+                        v.row("marks", ui.Box { w: .Hug, h: .Fixed(REP_H), gap: HAIR }) { mut v =>
+                            for i in 0..cell.repeats.to_u64() { v.rect("m$i", ui.Box { w: .Fixed(mark_w), h: .Fixed(REP_H), style: marks }) }
                         }
                     }
                 }
+            }
+        } else if !(joins_left && joins_right) {
+            v.row("top", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.rect("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), style: hole })
+            }
+        }
+    }
+}
+
+/// One row of the perforated grid: its name, the key that plays it, and a hole for each
+/// step showing. A press on its name selects its notes.
+priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, c: stem.model.ClipRec, hue: u32, drums: bool, row: RowSpec, notes: Vec<(stem.model.Id, stem.model.NoteRec)>, geo: Geo, w: f32) {
+    let now = now_step(s, c)
+    let d = hole_d(drums, geo.cell_w)
+    let pitch = row.pitch
+    // The key that plays this row, lit while it is down.
+    let sounding = s.held.find_index { h => h.track == c.track && h.pitch == pitch } is .Some(_)
+    let ink = if sounding { TEXT } else if row.outside { FAINT } else if row.root { TEXT } else { MUTED }
+    // Rows share the height the editor has, between their shortest and `TOUCH`.
+    v.row_ix(ix, ui.Box { h: .Fill, min_h: if drums { DRUM_STEP_MIN } else { STEP_MIN }, max_h: TOUCH, gap: GAP, align: .Center }) { mut v =>
+        v.row("label", ui.Box { w: .Fixed(label_w(w)), h: .Fill, gap: SP8, align: .Center, pad: ui.Insets.xy(INSET, 0.0), style: v.style(ui.Style { hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(blend(RAISED, TEXT, PRESSED)) }) }) { mut v =>
+            v.on_click(Msg.Ed { act: .PickRow { pitch } })
+            v.text("t", row.name, type_style(mut v, ink, TYPE, MONO))
+            if row.outside && w >= NARROW_W { label(mut v, "out", W_OUTSIDE, FAINT, TYPE_LEGEND) }
+            v.space()
+            if row.key is .Some(k) { cap(mut v, "key", k) }
+        }
+        // A cell is its share of the row, edge to edge: the hole sits in the middle of
+        // it, and the whole cell is what you press.
+        let cells = row_cells_in(s, c, drums, notes, pitch, geo.first, geo.shown)
+        v.row("cells", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..geo.slots {
+                if i >= geo.shown {
+                    v.spacer("blank$i", .Fill, .Fixed(HAIR))
+                    continue
+                }
+                let step = geo.first + i
+                step_cell(s, mut v, clip, c, pitch, step, cells[i], geo, d, hue, now == .Some(step))
             }
         }
     }
@@ -116,65 +287,86 @@ pub fn drum_rows() -> Vec<(u8, str)> {
     rows
 }
 
+/// The name of the grid's node. It changes each time one open clip gives way to another:
+/// `ui` cannot be told where a scroll should sit, and a node it has not seen before
+/// starts at its top.
+pub fn grid_key(s: State) -> str { if s.ed.turns == 0 { "grid" } else { "grid${s.ed.turns}" } }
+
+/// Where the grid's rows are in the tree, for tests.
+pub fn rows_node(s: State) -> ui.Id { main_node().child("editor-wrap").child("editor").child(grid_key(s)).child("rows") }
+
 /// What the pane holds above its footer.
 priv fn editor_body(s: State, mut v: ui.View<Msg>, w: f32) {
     let p = s.session.replica.project
-    strip(s, mut v, w)
     let .Some(clip) = s.selected else {
+        strip(s, mut v, w)
         v.col("empty", ui.Box { h: .Fill, pad: ui.Insets.xy(INSET, SP12) }) { mut v =>
             label(mut v, "hint", W_NO_CLIP, MUTED, TYPE_LABEL)
         }
         return
     }
-    let .Some(c) = p.clips.get_view(clip) else { return }
-    let .Some(t) = p.tracks.get_view(c.rec.track) else { return }
-    let hue = track_hue(c.rec.track)
-    let clip_bar = c.rec.start / BAR
-    let track = c.rec.track
-    v.col("grid", ui.Box { h: .Fill }) { mut v =>
-        v.row("title", ui.Box { gap: SP12, align: .Center, pad: ui.Insets { left: INSET, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
-            label(mut v, "what", w_clip_title(t.rec.name, clip_bar + 1), TEXT, TYPE_LABEL)
-            // The arrows that move from clip to clip.
-            v.row("keys", ui.Box { w: .Hug, gap: SP4, align: .Center }) { mut v =>
-                cap(mut v, "left", W_KEY_LEFT)
-                cap(mut v, "right", W_KEY_RIGHT)
-            }
-            // What you do to a clip often sits by its name; deleting it sits at the far edge.
-            pill(mut v, "dup", W_DUPLICATE, .Some(W_KEY_DUPLICATE), .Plain, Msg.Duplicate)
-            // While a note is held, what the drag is setting.
-            let reading: Option<str> = match s.note_drag {
-                .Some(d) => match d.grip {
-                    .Velocity => .Some(w_velocity(d.now.vel)),
-                    .Length => .Some(w_length(d.now.len / STEP)),
-                    .Undecided => .None,
-                },
-                .None => .None,
-            }
-            if move reading is .Some(text) { v.text("reading", text, type_style(mut v, PHOSPHOR, TYPE, MONO)) }
-            v.space()
-            // Where the home row starts on a synth, and the keys that move it.
-            if t.rec.kind is .Synth {
-                v.row("octave", ui.Box { w: .Hug, gap: SP8, align: .Center }) { mut v =>
-                    label(mut v, "l", W_OCTAVE, MUTED, TYPE_LEGEND)
-                    v.text("v", w_note(key_pitch(.Synth, 0, s.octave) ?? SYNTH_LOW), type_style(mut v, PHOSPHOR, TYPE, MONO))
-                    cap(mut v, "down", W_KEY_OCTAVE_DOWN)
-                    cap(mut v, "up", W_KEY_OCTAVE_UP)
-                }
-            }
-            pill(mut v, "del", W_DELETE_CLIP, .None, .Danger, Msg.DeleteClip { id: clip })
-        }
-        step_ruler(s, mut v, clip_bar, w)
+    let .Some(found) = p.clips.get_view(clip) else { return }
+    let c = found.rec
+    let .Some(t) = p.tracks.get_view(c.track) else { return }
+    let hue = track_hue(c.track)
+    let drums = t.rec.kind is .Drums
+    let geo = editor_geo(s, clip, c, w)
+    let notes = editor_notes(s, clip)
+    // The clip's row and its tabs; then what the lit tab shows: the track's strip, or a
+    // row of controls for the clip.
+    ed_head(s, mut v, clip, w_clip_title(t.rec.name, c.start), drums, w)
+    if s.ed.open {
+        if ed_tab(s, drums) is .Track { strip(s, mut v, w) } else { ed_bar(s, mut v, clip, c, drums, w) }
+    }
+    v.col(grid_key(s), ui.Box { h: .Fill }) { mut v =>
+        step_ruler(s, mut v, c, geo, w)
         // The rows take the height that is left; when their shortest do not fit, they scroll.
         v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
-            match t.rec.kind {
-                .Drums => {
-                    let rows = drum_rows()
-                    for i in 0..rows.len() { step_row(s, mut v, i, clip, track, clip_bar, hue, .Drums, rows[i].0, rows[i].1, w) }
+            if drums {
+                let rows = drum_rows()
+                for i in 0..rows.len() {
+                    let row = RowSpec { pitch: rows[i].0, name: rows[i].1.clone(), key: clip_key_cap(c, .Drums, rows[i].0, s.octave) }
+                    step_row(s, mut v, i, clip, c, hue, true, row, notes, geo, w)
                 }
-                .Synth => for i in 0..SYNTH_ROWS.len() { step_row(s, mut v, i, clip, track, clip_bar, hue, .Synth, SYNTH_ROWS[i], w_note(SYNTH_ROWS[i]), w) },
+            } else {
+                let (rows, folded) = shown_rows(s, clip, c, notes)
+                // The rows folded away above: a press brings an octave of them back.
+                if folded > 0 {
+                    v.row("above", ui.Box { h: .Fill, min_h: STEP_MIN, max_h: TOUCH, align: .Center, pad: ui.Insets.xy(INSET, 0.0), style: v.style(ui.Style { bg: .Some(rgb(PANEL)), hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(blend(RAISED, TEXT, PRESSED)) }) }) { mut v =>
+                        v.on_click(Msg.Ed { act: .RowsUp })
+                        label(mut v, "t", W_HIGHER, MUTED, TYPE_LEGEND)
+                    }
+                }
+                for i in 0..rows.len() {
+                    let pitch = rows[i]
+                    let row = RowSpec {
+                        pitch, name: w_note(pitch), key: clip_key_cap(c, .Synth, pitch, s.octave),
+                        root: pitch % 12 == c.key(), outside: !stem.model.scale_has(c.scale, c.root, pitch),
+                    }
+                    step_row(s, mut v, i, clip, c, hue, false, row, notes, geo, w)
+                }
             }
         }
     }
+}
+
+/// What the status line says at its far end about the open clip: what a drag is setting
+/// while a note is held; else how many notes are selected, and how many are kept past the
+/// clip's end.
+pub fn editor_status(s: State) -> (str, bool) {
+    let .Some(clip) = s.selected else { return ("", false) }
+    let p = s.session.replica.project
+    let .Some(c) = p.live_clip(clip) else { return ("", false) }
+    if s.note_drag is .Some(d) {
+        if d.grip is .Velocity { return (w_velocity(d.now.vel), true) }
+        if d.grip is .Length { return (w_length((d.now.len + c.step() - 1) / c.step()), true) }
+    }
+    let picked = picked_notes(s).len()
+    let past = notes_past_end(p, clip)
+    if picked > 0 && past > 0 { ("${w_selected(picked)} · ${w_past_end(past)}", false) }
+    else if picked > 0 { (w_selected(picked), false) }
+    else if past > 0 { (w_past_end(past), false) }
+    else { ("", false) }
 }
 
 /// The lower pane: the selected track's strip, the open clip's steps, and the footer. It
@@ -184,6 +376,10 @@ priv fn editor(s: State, mut v: ui.View<Msg>, w: f32) {
     v.rect("rule", ui.Box { h: .Fixed(HAIR), style: fill_style(mut v, LINE) })
     v.col("editor-wrap", ui.Box { h: .Fill, gap: SP8, pad: ui.Insets { left: EDGE, top: SP8, right: EDGE, bottom: SP8, specified: true }, style: fill_style(mut v, PANEL) }) { mut v =>
         v.col("editor", ui.Box { h: .Fill, gap: SP8 }) { mut v => editor_body(s, mut v, w) }
-        footer(s, mut v)
+        v.row("foot", ui.Box { gap: SP8, align: .Center }) { mut v =>
+            footer(s, mut v)
+            let (text, lit) = editor_status(s)
+            if !text.is_empty() { v.text("clip", text, type_style(mut v, if lit { PHOSPHOR } else { MUTED }, TYPE, MONO)) }
+        }
     }
 }

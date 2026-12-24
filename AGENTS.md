@@ -285,6 +285,20 @@ Things that have already cost time here:
 - A `Map.get_view` result is a `view T`; to keep a plain number from it, write `e + 0`
   or copy it out in a `match` with a typed `let`.
 
+- `ui` cannot place or read a scroll's position. A node it has not seen starts at the top,
+  so `app/editor.blood` names the grid's node anew for each clip opened.
+- A Cmd, Option or Ctrl chord reaches `on_input` as `Key` with the unshifted character
+  (⇧⌘] is `]`); a plain character arrives as `Text`. Host `mods` bits: 1 Cmd, 2 Shift,
+  4 Option, 8 Ctrl; arrows are 63232 to 63235 (up, down, left, right).
+- A bare `.None` in an `if` used as a `match` subject has no type: bind it to a typed
+  `let` first. A `str` parameter stored in a struct or state needs `.clone()` (or `move`).
+- In a headless test a state changed behind `update`'s back is not redrawn by
+  `Scene.step_with` enough for a control that was off to hear a press: send a tick.
+- A clip may not lie over another on its track (`clip_fits`, `app/timeline_update.blood`).
+  Anything that lengthens a clip checks it; the step count goes through `stretch`.
+- A person's ledger line and a script's for the same action must read the same: write the
+  line in `script/words.blood` and call it from `app/words_ledger.blood`.
+
 ## Rules of the codebase
 
 - The audio thread never allocates, locks for long, or runs script code. `engine` has a

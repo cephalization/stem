@@ -125,8 +125,9 @@ pub const W_OCTAVE: str = "Octave"
 pub const W_NO_CLIP: str = "No clip open"
 pub const W_NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
-/// The open clip: its track and its bar.
-pub fn w_clip_title(track: str, bar: u64) -> str { "$track · bar $bar" }
+/// The open clip, named as the ledger names it: `Bass bar 2`, `Bass bar 2 beat 3`.
+/// `start` is the tick it starts at.
+pub fn w_clip_title(track: str, start: u64) -> str { words_clip(track, start) }
 
 pub fn w_note(pitch: u8) -> str { "${W_NOTE_NAMES[(pitch % 12).to_u64()]}${pitch / 12 - 1}" }
 
@@ -161,3 +162,80 @@ pub fn w_already_kept(track: str) -> str { "Notes already on $track" }
 
 /// A ledger line: what happened, then where. `start` is the tick the clip starts at.
 pub fn w_kept(count: u64, track: str, start: u64) -> str { "Kept ${w_notes(count)} · ${words_clip(track, start)}" }
+
+// s2-editor: the step editor's tabs, their controls, and what it says about the open clip.
+pub const W_TAB_TRACK: str = "Track"
+pub const W_TAB_GRID: str = "Grid"
+pub const W_TAB_KEY: str = "Key"
+pub const W_TAB_MOVE: str = "Move"
+pub const W_TAB_TIME: str = "Time"
+pub const W_TAB_NOTES: str = "Notes"
+pub const W_STEPS: str = "Steps"
+pub const W_STEP_SIZE: str = "Size"
+pub const W_ROOT: str = "Root"
+pub const W_SCALE: str = "Scale"
+pub const W_SHIFT: str = "Shift"
+pub const W_LEFT: str = "Left"
+pub const W_RIGHT: str = "Right"
+pub const W_TRANSPOSE: str = "Transpose"
+pub const W_BY_OCTAVE: str = "By octave"
+pub const W_DOWN: str = "Down"
+pub const W_UP: str = "Up"
+pub const W_HALF_SPEED: str = "Half speed"
+pub const W_DOUBLE_SPEED: str = "Double speed"
+pub const W_DOUBLE_CLIP: str = "Double clip"
+pub const W_QUANTIZE: str = "Quantize"
+pub const W_CHANCE: str = "Chance"
+pub const W_REPEATS: str = "Repeats"
+pub const W_SELECT_ALL: str = "Select all"
+pub const W_DELETE_NOTES: str = "Delete"
+/// The row at the top of a folded grid: press it for the rows above.
+pub const W_HIGHER: str = "Higher notes"
+/// Beside a row that holds a note and is not in the clip's scale.
+pub const W_OUTSIDE: str = "Outside scale"
+/// The marks on the buttons that go back and on through a list.
+pub const W_PREV: str = "‹"
+pub const W_NEXT: str = "›"
+/// A chance with nothing selected.
+pub const W_NO_VALUE: str = "–"
+// What a screen reader calls the buttons that carry only a mark.
+pub const W_FEWER_STEPS: str = "Fewer steps"
+pub const W_MORE_STEPS: str = "More steps"
+pub const W_ROOT_DOWN: str = "Root down"
+pub const W_ROOT_UP: str = "Root up"
+pub const W_SCALE_PREV: str = "Previous scale"
+pub const W_SCALE_NEXT: str = "Next scale"
+pub const W_CHANCE_DOWN: str = "Less chance"
+pub const W_CHANCE_UP: str = "More chance"
+pub const W_PAGE_PREV: str = "Earlier steps"
+pub const W_PAGE_NEXT: str = "Later steps"
+// Keys.
+/// The step count's keys are the timeline's (`timeline_key`).
+pub const W_KEY_FEWER: str = "⌥⌘←"
+pub const W_KEY_MORE: str = "⌥⌘→"
+pub const W_KEY_SHIFT_LEFT: str = "⌥←"
+pub const W_KEY_SHIFT_RIGHT: str = "⌥→"
+pub const W_KEY_STEP_DOWN: str = "⌥↓"
+pub const W_KEY_STEP_UP: str = "⌥↑"
+pub const W_KEY_OCTAVE_LOWER: str = "⇧⌥↓"
+pub const W_KEY_OCTAVE_HIGHER: str = "⇧⌥↑"
+pub const W_KEY_HALF_SPEED: str = "⌘["
+pub const W_KEY_DOUBLE_SPEED: str = "⌘]"
+pub const W_KEY_DOUBLE_CLIP: str = "⇧⌘D"
+pub const W_KEY_QUANTIZE_HALF: str = "⇧⌘U"
+pub const W_KEY_QUANTIZE: str = "⌘U"
+pub const W_KEY_CHANCE_DOWN: str = "-"
+pub const W_KEY_CHANCE_UP: str = "="
+pub const W_KEY_SELECT_ALL: str = "⌘A"
+
+/// `50%`.
+pub fn w_percent(value: u64) -> str { "$value%" }
+
+/// The steps on the page showing: `17–32 of 64`.
+pub fn w_page(first: u64, last: u64, count: u64) -> str { "$first–$last of $count" }
+
+/// Notes kept past the end of a clip that was made shorter: `3 notes past end`.
+pub fn w_past_end(count: u64) -> str { "${w_notes(count)} past end" }
+
+/// `2 notes selected`.
+pub fn w_selected(count: u64) -> str { "${w_notes(count)} selected" }

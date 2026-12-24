@@ -2,6 +2,10 @@ namespace stem
 
 // What the step editor does to the project: the messages `update` (`state.blood`) hands
 // it, and what its drawing (`editor.blood`) reads. `State` and `Msg` are in `state.blood`.
+//
+// A clip's grid is `count` steps of its step size. A note need not start on it: the cell
+// a note is drawn in is the step nearest its start (`note_head`), and it is drawn off
+// centre by how early or late it is.
 
 /// What a press on a note is doing to it. It is not known until the pointer moves.
 @derive(Copy, Eq)
@@ -28,26 +32,124 @@ pub const VEL_DRAG: i32 = 120
 /// Points the pointer moves before a press on a note becomes a velocity drag.
 pub const DRAG_SLOP: i32 = 5
 
-/// The live note at `pitch` and `step` in `clip`.
+/// The rows of controls in the editor's head. One shows at a time: the track's strip
+/// (its name, sound and faders), or controls for the open clip. On `Notes`, a press in
+/// the grid selects a note instead of making or removing one.
+@derive(Copy, Eq)
+pub enum EdTab { Track, Grid, Key, Move, Time, Notes }
+
+/// Something asked of the step editor, by a control or a key. All of it is about the open clip.
+@derive(Copy, Eq)
+pub enum EdAct {
+    /// Shows a tab's row of controls; `TabClose` folds the row away.
+    Tab { tab: EdTab },
+    TabClose,
+    /// The step count: set outright, or changed by so many.
+    Steps { to: u64 },
+    StepsBy { by: i64 },
+    Size { size: stem.model.StepSize },
+    /// The next root or scale along (`by` 1) or back (-1), wrapping.
+    Root { by: i64 },
+    Scale { by: i64 },
+    /// Turns to the next or the previous page of steps. `cols` is how many a page holds.
+    Page { by: i64, cols: u64 },
+    /// Shows an octave more of the rows folded away above the grid.
+    RowsUp,
+    Shift { by: i64 },
+    Speed { double: bool },
+    DoubleClip,
+    /// Up or down a note of the clip's scale, or an octave.
+    Transpose { by: i64, octave: bool },
+    Quantize { strength: u32 },
+    /// Selects the notes of a row or of a step; again, lets go of them.
+    PickRow { pitch: u8 },
+    PickStep { step: u64 },
+    PickAll,
+    /// Selects the note after (or before) the selected one, in time, and turns to its page.
+    PickNext { by: i64, cols: u64 },
+    /// The chance of the selected notes, a notch down or up; how many times they are struck.
+    Chance { by: i64 },
+    Repeats { to: u64 },
+    DeletePicked,
+}
+
+/// What the editor remembers about the clip that is open. None of it is shared or saved.
+pub struct Ed {
+    pub tab: EdTab = .Track
+    /// Whether the tab's row of controls shows: pressing the lit tab folds it away.
+    pub open: bool = true
+    /// The first step of the page showing.
+    pub first: u64 = 0
+    /// The highest pitch the grid opens on: rows above it are folded away, except any that
+    /// holds a note. 127 folds nothing.
+    pub top: u8 = 127
+    /// The selected notes.
+    pub picked: Vec<stem.model.Id> = []
+    /// The clip all of this is about, and the octave the keys sat in when last looked at.
+    pub clip: Option<stem.model.Id> = .None
+    pub octave: u8 = 1
+    /// How many times one open clip has given way to another. The grid's node is named
+    /// after it, so a newly opened clip starts scrolled to its top.
+    pub turns: u64 = 0
+}
+
+/// A grid with more rows than this opens folded down to its notes.
+pub const ROWS_OPEN: u64 = 15
+/// Semitones of room left above the highest note when a grid opens folded.
+pub const ROWS_HEADROOM: u8 = 2
+
+/// The step a note is drawn at: the one nearest its start, a note halfway going later, and
+/// the last step for a note that would round to the clip's end. `.None` for a note that
+/// starts at or past the end: it is kept, and not played.
+pub fn note_head(r: stem.model.NoteRec, c: stem.model.ClipRec) -> Option<u64> {
+    if r.start >= c.len() { return .None }
+    let stp = c.step()
+    .Some(std.num.min((r.start + stp / 2) / stp, c.count() - 1))
+}
+
+/// The last step a note covers. A drum hit covers only the step it is drawn at.
+pub fn note_last(r: stem.model.NoteRec, c: stem.model.ClipRec, drums: bool) -> Option<u64> {
+    let .Some(head) = note_head(r, c) else { return .None }
+    if drums { return .Some(head) }
+    let end = (r.start + std.num.max(r.len, 1) - 1) / c.step()
+    .Some(std.num.max(head, std.num.min(end, c.count() - 1)))
+}
+
+/// How far from the grid a note starts, in ticks: negative is early, positive late.
+pub fn note_offset(r: stem.model.NoteRec, c: stem.model.ClipRec) -> i64 {
+    match note_head(r, c) {
+        .Some(head) => r.start.to_i64() - (head * c.step()).to_i64(),
+        .None => 0,
+    }
+}
+
+/// The live note of `pitch` that starts exactly on step `step` of `clip`.
 pub fn note_at(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u64) -> Option<stem.model.Id> {
+    let stp = match p.clips.get_view(clip) {
+        .Some(c) => c.rec.step(),
+        .None => STEP,
+    }
     for id in p.notes.keys_view() {
         if p.notes.get_view(id) is .Some(s) {
-            if !s.rec.deleted && s.rec.clip == clip && s.rec.pitch == pitch && s.rec.start == step * STEP { return .Some(id) }
+            if !s.rec.deleted && s.rec.clip == clip && s.rec.pitch == pitch && s.rec.start == step * stp { return .Some(id) }
         }
     }
     .None
 }
 
-/// The live note that sounds over cell `step` of `pitch` in `clip`: one that starts there,
-/// or a longer one that began earlier and is still held. The latest to start, if several.
+/// The live note that is drawn over cell `step` of `pitch` in `clip`: one whose step that
+/// is, or a longer one that began earlier and is still held. The latest to start, if several.
 pub fn note_over(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u64) -> Option<stem.model.Id> {
+    let .Some(c) = p.clips.get_view(clip) else { return .None }
+    let drums = kind_of(p, c.rec.track) is .Drums
     let found: Option<(u64, stem.model.Id)> = .None
-    let at = step * STEP
     for id in p.notes.keys_view() {
         if p.notes.get_view(id) is .Some(s) {
             let r = s.rec
             if r.deleted || r.clip != clip || r.pitch != pitch { continue }
-            if r.start / STEP == step || (r.start <= at && at < r.start + r.len) {
+            let .Some(head) = note_head(r, c.rec) else { continue }
+            let last = note_last(r, c.rec, drums) ?? head
+            if head <= step && step <= last {
                 let later = match found {
                     .Some(f) => r.start > f.0 || (r.start == f.0 && id < f.1),
                     .None => true,
@@ -62,13 +164,14 @@ pub fn note_over(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u6
     }
 }
 
-/// The note a press on an empty cell makes: a 16th on a synth, a hit on drums.
+/// The note a press on an empty cell makes: on the grid, a step long on a synth, half a
+/// step (a hit) on drums.
 priv fn new_note(p: stem.model.Project, clip: stem.model.Id, pitch: u8, step: u64) -> stem.model.NoteRec {
-    let drums = match p.clips.get_view(clip) {
-        .Some(c) => kind_of(p, c.rec.track) is .Drums,
-        .None => false,
+    let (stp, drums) = match p.clips.get_view(clip) {
+        .Some(c) => (c.rec.step(), kind_of(p, c.rec.track) is .Drums),
+        .None => (STEP, false),
     }
-    stem.model.NoteRec { clip, pitch, vel: KEY_VEL, start: step * STEP, len: if drums { STEP / 2 } else { STEP } }
+    stem.model.NoteRec { clip, pitch, vel: KEY_VEL, start: step * stp, len: if drums { stp / 2 } else { stp } }
 }
 
 /// Sounds a note for a moment, to hear what was just placed or changed.
@@ -86,7 +189,8 @@ priv fn send_note(mut s: State, d: NoteDrag, player: std.sync.Mutex<stem.engine.
 }
 
 /// Ends a press or drag on a note. With `cancel`, the note goes back to how it was and
-/// nothing is left to undo; otherwise everything the gesture did is one undo step.
+/// nothing is left to undo; otherwise everything the gesture did is one undo step, and the
+/// note it made or changed is the selected one.
 priv fn end_note_drag(mut s: State, cancel: bool, player: std.sync.Mutex<stem.engine.Player>) {
     let .Some(held) = s.note_drag else { return }
     s.note_drag = .None
@@ -103,9 +207,30 @@ priv fn end_note_drag(mut s: State, cancel: bool, player: std.sync.Mutex<stem.en
     if d.now != d.before {
         s.pending.push(stem.model.Change { before: .Note { id: d.id, rec: d.before }, after: .Note { id: d.id, rec: d.now } })
     }
+    s.ed.picked.clear()
+    if !d.now.deleted { s.ed.picked.push(d.id) }
+}
+
+/// Whether a press in the grid selects: while the Notes controls show.
+pub fn picking(s: State) -> bool { s.ed.tab is .Notes && s.ed.open }
+
+/// A press in the grid while the Notes controls show: it selects the note under it, or
+/// lets go of it, and a press on an empty cell lets go of them all. Nothing is changed.
+priv fn pick_at(mut s: State, clip: stem.model.Id, pitch: u8, step: u64) {
+    match note_over(s.session.replica.project, clip, pitch, step) {
+        .Some(id) => {
+            if s.ed.picked.contains(id) { s.ed.picked.retain { x => x != id } } else { s.ed.picked.push(id) }
+        }
+        .None => s.ed.picked.clear(),
+    }
 }
 
 priv fn step_drag(mut s: State, clip: stem.model.Id, pitch: u8, step: u64, to: u64, up: i32, done: bool, cancel: bool, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>) {
+    if picking(s) && s.selected == .Some(clip) {
+        end_note_drag(mut s, false, player)
+        if done && !cancel { pick_at(mut s, clip, pitch, step) }
+        return
+    }
     let going = match s.note_drag {
         .Some(d) => d.clip == clip && d.pitch == pitch && d.step == step,
         .None => false,
@@ -113,9 +238,9 @@ priv fn step_drag(mut s: State, clip: stem.model.Id, pitch: u8, step: u64, to: u
     if !going {
         // A press: any gesture whose end was never heard is over.
         end_note_drag(mut s, false, player)
-        if cancel || step >= 16 { return }
+        if cancel { return }
         let .Some(c) = s.session.replica.project.clips.get_view(clip) else { return }
-        if c.rec.deleted || !c.rec.is_plain() { return }
+        if c.rec.deleted || step >= c.rec.count() { return }
         let track = c.rec.track
         let start: Option<NoteDrag> = match note_over(s.session.replica.project, clip, pitch, step) {
             .Some(id) => match s.session.replica.project.notes.get_view(id) {
@@ -139,7 +264,8 @@ priv fn step_drag(mut s: State, clip: stem.model.Id, pitch: u8, step: u64, to: u
         return
     }
     let .Some(home) = s.session.replica.project.clips.get_view(clip) else { return }
-    let track = home.rec.track
+    let c = home.rec
+    let track = c.track
     let synth = kind_of(s.session.replica.project, track) is .Synth
     let made = was.before.deleted
     // Which way the pointer first goes says what the drag is for. A drum hit has no length.
@@ -150,9 +276,11 @@ priv fn step_drag(mut s: State, clip: stem.model.Id, pitch: u8, step: u64, to: u
     }
     let next = match grip {
         .Length => if synth {
-            let first = was.now.start / STEP
-            let last = std.num.min(std.num.max(to, first), 15)
-            stem.model.NoteRec { len: (last + 1 - first) * STEP, ..was.now }
+            // The note runs from where it starts to the end of the cell under the pointer.
+            let first = note_head(was.now, c) ?? step
+            let last = std.num.min(std.num.max(to, first), c.count() - 1)
+            let end = (last + 1) * c.step()
+            stem.model.NoteRec { len: if end > was.now.start { end - was.now.start } else { c.step() }, ..was.now }
         } else { was.now },
         .Velocity => {
             let vel = clamp_i32(was.before.vel.to_i32() + up * 127 / VEL_DRAG, 1, 127)
@@ -172,34 +300,75 @@ priv fn step_drag(mut s: State, clip: stem.model.Id, pitch: u8, step: u64, to: u
 }
 
 /// One cell of an editor row, for drawing: whether a note sounds there, how hard, and
-/// whether the note starts or ends in this cell (a long note is drawn as one bar).
+/// whether the note starts or ends in this cell (a long note is drawn as one bar). For
+/// the cell a note starts in: how far off the grid it is in ticks (negative is early),
+/// its chance and repeats, and whether it is selected.
 @derive(Copy, Eq)
-pub struct Cell { pub on: bool = false, pub vel: u8 = 0, pub first: bool = false, pub last: bool = false }
+pub struct Cell {
+    pub on: bool = false
+    pub vel: u8 = 0
+    pub first: bool = false
+    pub last: bool = false
+    pub off: i64 = 0
+    pub chance: u8 = 100
+    pub repeats: u8 = 1
+    pub picked: bool = false
+}
 
-/// The sixteen cells of `pitch` in `clip`. A note being dragged shows where the hand has it.
-pub fn row_cells(s: State, clip: stem.model.Id, pitch: u8) -> [Cell; 16] {
-    let cells: [Cell; 16] = [Cell {}; 16]
-    let p = s.session.replica.project
-    for id in p.notes.keys_view() {
-        if p.notes.get_view(id) is .Some(n) {
-            let r = match s.note_drag {
-                .Some(d) => if d.id == id { d.now } else { n.rec },
-                .None => n.rec,
+/// The open clip's live notes, in time order, each as the hand has it if it is being dragged.
+pub fn editor_notes(s: State, clip: stem.model.Id) -> Vec<(stem.model.Id, stem.model.NoteRec)> {
+    let out: Vec<(stem.model.Id, stem.model.NoteRec)> = []
+    for n in s.session.replica.project.clip_notes(clip) {
+        let r = match s.note_drag {
+            .Some(d) => if d.id == n.0 { d.now } else { n.1 },
+            .None => n.1,
+        }
+        if !r.deleted { out.push((n.0, r)) }
+    }
+    out
+}
+
+/// `n` cells of `pitch` from step `from`, given the clip's notes (`editor_notes`). Where
+/// two notes share a cell, the later to start shows.
+pub fn row_cells_in(s: State, c: stem.model.ClipRec, drums: bool, notes: Vec<(stem.model.Id, stem.model.NoteRec)>, pitch: u8, from: u64, n: u64) -> Vec<Cell> {
+    let cells = Vec.filled<Cell>(n, Cell {})
+    for note in notes {
+        let r = note.1
+        if r.pitch != pitch { continue }
+        let .Some(head) = note_head(r, c) else { continue }
+        let last = note_last(r, c, drums) ?? head
+        let picked = s.ed.picked.contains(note.0)
+        for at in head..last + 1 {
+            if at < from || at >= from + n { continue }
+            cells[at - from] = Cell {
+                on: true, vel: r.vel, first: at == head, last: at == last,
+                off: if at == head { note_offset(r, c) } else { 0 },
+                chance: r.odds(), repeats: r.strikes(), picked,
             }
-            if r.deleted || r.clip != clip || r.pitch != pitch { continue }
-            let first = r.start / STEP
-            if first >= 16 { continue }
-            let last = std.num.min((r.start + std.num.max(r.len, 1) - 1) / STEP, 15)
-            for c in first..last + 1 { cells[c] = Cell { on: true, vel: r.vel, first: c == first, last: c == last } }
         }
     }
     cells
 }
 
+/// The first sixteen cells of `pitch` in `clip`.
+pub fn row_cells(s: State, clip: stem.model.Id, pitch: u8) -> [Cell; 16] {
+    let cells: [Cell; 16] = [Cell {}; 16]
+    let p = s.session.replica.project
+    let .Some(c) = p.clips.get_view(clip) else { return cells }
+    let row = row_cells_in(s, c.rec, kind_of(p, c.rec.track) is .Drums, editor_notes(s, clip), pitch, 0, 16)
+    for i in 0..16 { cells[i] = row[i] }
+    cells
+}
+
 /// The outline a cell is wearing: who changed it, and how much of the glow is left (1 to 0).
+/// A glow is kept by sixteenth; it shows on the step of the clip nearest that sixteenth.
 pub fn glow_at(s: State, clip: stem.model.Id, pitch: u8, step: u64) -> Option<(u32, f32)> {
+    let stp = match s.session.replica.project.clips.get_view(clip) {
+        .Some(c) => c.rec.step(),
+        .None => STEP,
+    }
     for g in s.glows {
-        if g.clip == clip && g.pitch == pitch && g.step == step && g.until > s.frames {
+        if g.clip == clip && g.pitch == pitch && g.until > s.frames && (g.step * STEP + stp / 2) / stp == step {
             return .Some((g.client, (g.until - s.frames).to_f32() / GLOW_FRAMES.to_f32()))
         }
     }
@@ -209,8 +378,7 @@ pub fn glow_at(s: State, clip: stem.model.Id, pitch: u8, step: u64) -> Option<(u
 /// A press on a cell: removes the note over it, or puts one there if it is empty.
 priv fn toggle_step(mut s: State, clip: stem.model.Id, pitch: u8, step: u64, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>) {
     let .Some(c) = s.session.replica.project.clips.get_view(clip) else { return }
-    // This editor works sixteen sixteenths: any other clip is shown and not changed.
-    if !c.rec.is_plain() { return }
+    if c.rec.deleted || step >= c.rec.count() { return }
     let track = c.rec.track
     match note_over(s.session.replica.project, clip, pitch, step) {
         .Some(id) => {
@@ -228,4 +396,315 @@ priv fn toggle_step(mut s: State, clip: stem.model.Id, pitch: u8, step: u64, mut
         }
     }
     resync(s, player)
+}
+
+// Rows.
+
+/// Every row a synth clip's editor has, highest first: its scale from `SYNTH_LOW` to
+/// `SYNTH_HIGH`, and any other pitch that holds a note inside the clip.
+pub fn clip_rows(c: stem.model.ClipRec, notes: Vec<(stem.model.Id, stem.model.NoteRec)>) -> Vec<u8> {
+    let rows = c.pitches(SYNTH_LOW, SYNTH_HIGH)
+    for n in notes {
+        if n.1.start < c.len() && !rows.contains(n.1.pitch) { rows.push(n.1.pitch) }
+    }
+    rows.sort_by { a, b => b.cmp(a) }
+    rows
+}
+
+/// The highest pitch of a note inside the clip.
+priv fn highest_note(c: stem.model.ClipRec, notes: Vec<(stem.model.Id, stem.model.NoteRec)>) -> Option<u8> {
+    let top: Option<u8> = .None
+    for n in notes {
+        if n.1.start >= c.len() { continue }
+        let higher = match top {
+            .Some(t) => n.1.pitch > t,
+            .None => true,
+        }
+        if higher { top = .Some(n.1.pitch) }
+    }
+    top
+}
+
+/// The rows the editor shows of a synth clip, highest first, and how many are folded away
+/// above them. No row that holds a note is ever folded.
+pub fn shown_rows(s: State, clip: stem.model.Id, c: stem.model.ClipRec, notes: Vec<(stem.model.Id, stem.model.NoteRec)>) -> (Vec<u8>, u64) {
+    let all = clip_rows(c, notes)
+    let fold: u8 = if s.ed.clip == .Some(clip) { s.ed.top } else { 127 }
+    let top = std.num.max(fold, highest_note(c, notes) ?? 0)
+    let rows: Vec<u8> = []
+    for p in all { if p <= top { rows.push(p) } }
+    let folded = all.len() - rows.len()
+    (rows, folded)
+}
+
+/// The highest pitch a home-row key plays in clip `c` with the keys in `octave`.
+priv fn keys_top(c: stem.model.ClipRec, octave: u8) -> Option<u8> {
+    let top: Option<u8> = .None
+    for i in 0..PLAY_KEYS.len() {
+        if scale_key_pitch(c.scale, c.root, i, octave) is .Some(p) { top = .Some(p) }
+    }
+    top
+}
+
+/// Where a clip's grid opens: whole, if it has few enough rows; else folded down to a
+/// little above its highest note, or to the keys if it has no notes.
+priv fn open_top(s: State) -> u8 {
+    let .Some(clip) = s.selected else { return 127 }
+    let .Some(c) = s.session.replica.project.live_clip(clip) else { return 127 }
+    if kind_of(s.session.replica.project, c.track) is .Drums { return 127 }
+    let notes = s.session.replica.project.clip_notes(clip)
+    if clip_rows(c, notes).len() <= ROWS_OPEN { return 127 }
+    match highest_note(c, notes) {
+        .Some(h) => std.num.min(h, 127 - ROWS_HEADROOM) + ROWS_HEADROOM,
+        .None => keys_top(c, s.octave) ?? 127,
+    }
+}
+
+/// Brings what the editor remembers in line with the clip that is open now. `update`
+/// calls it after every message.
+priv fn ed_settle(mut s: State) {
+    if s.selected != s.ed.clip {
+        if s.selected is .Some(_) && s.ed.clip is .Some(_) { s.ed.turns += 1 }
+        s.ed.clip = s.selected
+        s.ed.first = 0
+        s.ed.picked.clear()
+        s.ed.octave = s.octave
+        s.ed.top = open_top(s)
+        // A drum clip has no key to set.
+        if s.ed.tab is .Key {
+            if s.selected is .Some(clip) {
+                if s.session.replica.project.live_clip(clip) is .Some(c) {
+                    if kind_of(s.session.replica.project, c.track) is .Drums { s.ed.tab = .Track }
+                }
+            }
+        }
+    }
+    if s.octave != s.ed.octave {
+        let .Some(c) = keys_clip(s) else {
+            s.ed.octave = s.octave
+            return
+        }
+        // An octave the scale has no keys in is not one to sit in.
+        if keys_top(c, s.octave) is .None && s.octave > s.ed.octave {
+            s.octave = s.ed.octave
+            return
+        }
+        s.ed.octave = s.octave
+        // A folded grid follows the keys.
+        if s.ed.top < 127 { s.ed.top = keys_top(c, s.octave) ?? s.ed.top }
+    }
+}
+
+// Selected notes.
+
+/// The selected notes that are still live notes of the open clip, in time order.
+pub fn picked_notes(s: State) -> Vec<(stem.model.Id, stem.model.NoteRec)> {
+    let out: Vec<(stem.model.Id, stem.model.NoteRec)> = []
+    let .Some(clip) = s.selected else { return out }
+    if s.ed.picked.len() == 0 { return out }
+    for n in s.session.replica.project.clip_notes(clip) {
+        if s.ed.picked.contains(n.0) { out.push(n) }
+    }
+    out
+}
+
+/// How many live notes of `clip` start at or past its end: kept, not played, not shown.
+pub fn notes_past_end(p: stem.model.Project, clip: stem.model.Id) -> u64 {
+    let total = p.clip_notes(clip).len()
+    let inside = p.notes_inside(clip)
+    if total > inside { total - inside } else { 0 }
+}
+
+/// Selects `ids`; if they are exactly what is selected already, lets go of them.
+priv fn pick(mut s: State, move ids: Vec<stem.model.Id>) {
+    let same = ids.len() == s.ed.picked.len() && ids.len() > 0
+    if same {
+        let all = true
+        for id in ids { if !s.ed.picked.contains(id) { all = false } }
+        if all {
+            s.ed.picked.clear()
+            return
+        }
+    }
+    s.ed.picked = move ids
+}
+
+/// The chance a notch down or up from `now`: the tens, and 1 below 10.
+pub fn chance_notch(now: u64, by: i64) -> u64 {
+    if by < 0 {
+        if now <= 10 { 1 } else { (now - 1) / 10 * 10 }
+    } else {
+        if now < 10 { 10 } else { std.num.min(100u64, (now / 10 + 1) * 10) }
+    }
+}
+
+/// Makes a tool's edits as one line of the ledger. No edits, nothing happens.
+priv fn ed_tool(mut s: State, move bodies: Vec<stem.model.Body>, line: str, player: std.sync.Mutex<stem.engine.Player>) {
+    if bodies.len() == 0 { return }
+    edit_many(mut s, move bodies)
+    s.pending_line = line.clone()
+    resync(s, player)
+}
+
+/// Whether a tool's edits leave the clip where it fits: inside the song and over no other
+/// clip of its track. Edits that do not touch the clip's length always do.
+pub fn ed_fits(p: stem.model.Project, clip: stem.model.Id, bodies: Vec<stem.model.Body>) -> bool {
+    for b in bodies {
+        if b is .Clip { id, rec } {
+            if id == clip && !rec.deleted && !clip_fits(p, .Some(clip), rec) { return false }
+        }
+    }
+    true
+}
+
+/// A tool that may change the clip's length: nothing happens if the clip would no longer fit.
+priv fn ed_length_tool(mut s: State, clip: stem.model.Id, move bodies: Vec<stem.model.Body>, line: str, player: std.sync.Mutex<stem.engine.Player>) {
+    if !ed_fits(s.session.replica.project, clip, bodies) { return }
+    ed_tool(mut s, move bodies, line, player)
+}
+
+/// Does what a control or a key of the editor asked, to the open clip.
+priv fn ed_act(mut s: State, act: EdAct, player: std.sync.Mutex<stem.engine.Player>) {
+    let .Some(clip) = s.selected else { return }
+    let .Some(c) = s.session.replica.project.live_clip(clip) else { return }
+    // The clip, as every line of the ledger names it.
+    let name = words_clip(track_name(s.session.replica.project, c.track), c.start)
+    let drums = kind_of(s.session.replica.project, c.track) is .Drums
+    match act {
+        EdAct.Tab { tab } => {
+            s.ed.tab = tab
+            s.ed.open = true
+        }
+        EdAct.TabClose => s.ed.open = false,
+        // The step count is the timeline's to change (`stretch`): it stops a clip growing
+        // into the next one, and writes the line.
+        EdAct.Steps { to } => stretch(mut s, (to.to_i64() - c.count().to_i64()).to_i32(), player),
+        EdAct.StepsBy { by } => stretch(mut s, by.to_i32(), player),
+        EdAct.Size { size } => ed_length_tool(mut s, clip, s.session.replica.project.set_step_size_edits(clip, size), words_set_step_size(size, name), player),
+        EdAct.Root { by } => {
+            if drums { return }
+            let root = ((c.key().to_i64() + by) % 12 + 12) % 12
+            ed_tool(mut s, s.session.replica.project.set_scale_edits(clip, c.scale, root.to_u8()), words_set_key(c.scale, root.to_u8(), name), player)
+        }
+        EdAct.Scale { by } => {
+            if drums { return }
+            let n = stem.model.SCALES.len().to_i64()
+            let at: i64 = 0
+            for i in 0..stem.model.SCALES.len() { if stem.model.SCALES[i] == c.scale { at = i.to_i64() } }
+            let scale = stem.model.SCALES[(((at + by) % n + n) % n).to_u64()]
+            ed_tool(mut s, s.session.replica.project.set_scale_edits(clip, scale, c.key()), words_set_key(scale, c.key(), name), player)
+        }
+        EdAct.Page { by, cols } => {
+            if cols == 0 { return }
+            let last = (c.count() - 1) / cols
+            let at = std.num.min(s.ed.first / cols, last)
+            s.ed.first = std.num.clamp(at.to_i64() + by, 0i64, last.to_i64()).to_u64() * cols
+        }
+        EdAct.RowsUp => {
+            let top = std.num.max(s.ed.top, highest_note(c, s.session.replica.project.clip_notes(clip)) ?? 0)
+            s.ed.top = if top >= 127 - 12 { 127 } else { top + 12 }
+            if s.ed.top >= SYNTH_HIGH { s.ed.top = 127 }
+        }
+        EdAct.Shift { by } => ed_tool(mut s, s.session.replica.project.shift_edits(clip, by), words_shifted(by, name), player),
+        EdAct.Speed { double } => {
+            if double {
+                ed_length_tool(mut s, clip, s.session.replica.project.double_speed_edits(clip), words_doubled_speed(name), player)
+            } else {
+                ed_length_tool(mut s, clip, s.session.replica.project.halve_speed_edits(clip), words_halved_speed(name), player)
+            }
+        }
+        EdAct.DoubleClip => {
+            let bodies = s.session.replica.double_length_edits(clip)
+            ed_length_tool(mut s, clip, move bodies, words_doubled_clip(name), player)
+        }
+        EdAct.Transpose { by, octave } => {
+            if drums { return }
+            if octave {
+                ed_tool(mut s, s.session.replica.project.transpose_edits(clip, by * 12, SYNTH_LOW, SYNTH_HIGH), words_transposed(by * 12, name), player)
+            } else {
+                ed_tool(mut s, s.session.replica.project.transpose_scale_edits(clip, by, SYNTH_LOW, SYNTH_HIGH), words_transposed_scale(by, name), player)
+            }
+        }
+        EdAct.Quantize { strength } => {
+            let bodies = s.session.replica.project.quantize_edits(clip, strength)
+            let count = bodies.len()
+            ed_tool(mut s, move bodies, words_quantized(count, name), player)
+        }
+        EdAct.PickRow { pitch } => {
+            let ids: Vec<stem.model.Id> = []
+            for n in s.session.replica.project.clip_notes(clip) {
+                if n.1.pitch == pitch && note_head(n.1, c) is .Some(_) { ids.push(n.0) }
+            }
+            pick(mut s, move ids)
+        }
+        EdAct.PickStep { step } => {
+            let ids: Vec<stem.model.Id> = []
+            for n in s.session.replica.project.clip_notes(clip) {
+                if note_head(n.1, c) == .Some(step) { ids.push(n.0) }
+            }
+            pick(mut s, move ids)
+        }
+        EdAct.PickAll => {
+            let ids: Vec<stem.model.Id> = []
+            for n in s.session.replica.project.clip_notes(clip) {
+                if note_head(n.1, c) is .Some(_) { ids.push(n.0) }
+            }
+            s.ed.picked = move ids
+        }
+        EdAct.PickNext { by, cols } => {
+            let inside: Vec<(stem.model.Id, u64)> = []
+            for n in s.session.replica.project.clip_notes(clip) {
+                if note_head(n.1, c) is .Some(head) { inside.push((n.0, head)) }
+            }
+            if inside.len() == 0 { return }
+            // From the one selected note; with none or several, from the start or the end.
+            let at: Option<u64> = if s.ed.picked.len() == 1 { inside.find_index { n => n.0 == s.ed.picked[0] } } else { .None }
+            let n = inside.len()
+            let next = match at {
+                .Some(i) => if by < 0 { (i + n - 1) % n } else { (i + 1) % n },
+                .None => if by < 0 { n - 1 } else { 0 },
+            }
+            s.ed.picked = [inside[next].0]
+            if cols > 0 { s.ed.first = inside[next].1 / cols * cols }
+        }
+        EdAct.Chance { by } => {
+            let notes = picked_notes(s)
+            if notes.len() == 0 { return }
+            let to = chance_notch(notes[0].1.odds().to_u64(), by)
+            let bodies: Vec<stem.model.Body> = []
+            for n in notes {
+                for b in s.session.replica.project.set_chance_edits(n.0, to) { bodies.push(b.clone()) }
+            }
+            let count = bodies.len()
+            ed_tool(mut s, move bodies, words_notes_changed(count, name), player)
+        }
+        EdAct.Repeats { to } => {
+            let notes = picked_notes(s)
+            if notes.len() == 0 { return }
+            let n = std.num.clamp(to, 1u64, stem.model.REPEATS_MOST.to_u64())
+            let bodies: Vec<stem.model.Body> = []
+            for note in notes {
+                let was = note.1
+                // A drum hit is half a step long, too short to hear struck more than once:
+                // a repeated hit is given the whole step to be spread across, and a hit
+                // struck once again goes back to half.
+                let len = if !drums { was.len }
+                    else if n > 1 && was.len < c.step() { c.step() }
+                    else if n == 1 && was.strikes() > 1 && was.len == c.step() { c.step() / 2 }
+                    else { was.len }
+                let rec = stem.model.NoteRec { repeats: n.to_u8(), len, ..was }
+                if rec != was { bodies.push(.Note { id: note.0, rec }) }
+            }
+            let count = bodies.len()
+            ed_tool(mut s, move bodies, words_notes_changed(count, name), player)
+        }
+        EdAct.DeletePicked => {
+            let bodies: Vec<stem.model.Body> = []
+            for n in picked_notes(s) { bodies.push(.Note { id: n.0, rec: stem.model.NoteRec { deleted: true, ..n.1 } }) }
+            s.ed.picked.clear()
+            if bodies.len() == 0 { return }
+            edit_many(mut s, move bodies)
+            resync(s, player)
+        }
+    }
 }

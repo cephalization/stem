@@ -10,13 +10,12 @@ pub const KEY_OCTAVE_UP: u32 = 120
 /// Kit pieces under A S D F G H J K L: kick, snare, clap, hat, open hat, then rim, low tom,
 /// high tom and crash. Every piece in `stem.engine.DRUM_PITCHES` has a key.
 pub const DRUM_KEYS: [u8; 9] = [36, 38, 39, 42, 46, 37, 45, 50, 49]
-/// A minor pentatonic, as semitones above A.
-priv const PENTATONIC: [u8; 5] = [0, 3, 5, 7, 10]
-/// The lowest and highest pitches the synth editor shows. Keys never play outside them, so
-/// everything captured can be seen.
+/// The lowest and highest pitches the synth editor offers a row for. Keys never play
+/// outside them.
 pub const SYNTH_LOW: u8 = 33
 pub const SYNTH_HIGH: u8 = 67
-/// Octave positions for the synth keys: 0 starts at A1, 1 at A2, 2 at A3.
+/// Octave positions for the synth keys: 0 starts at the lowest root in range, 1 an octave
+/// above it, 2 two.
 pub const OCTAVES: u8 = 3
 
 /// Where a typed character sits on the home row.
@@ -27,18 +26,60 @@ pub fn key_index(ch: u32) -> Option<u64> {
     .None
 }
 
-/// The pitch the `ix`th home-row key plays on a track of this kind.
-pub fn key_pitch(kind: stem.model.TrackKind, ix: u64, octave: u8) -> Option<u8> {
+/// The pitch the `ix`th home-row key plays in a scale: the keys run up the scale from its
+/// root, starting at the lowest root in the editor's range plus `octave` octaves.
+pub fn scale_key_pitch(scale: stem.model.Scale, root: u8, ix: u64, octave: u8) -> Option<u8> {
+    if ix >= PLAY_KEYS.len() { return .None }
+    let degrees = scale.degrees()
+    let n = degrees.len()
+    // The lowest pitch of the root's class at or above `SYNTH_LOW`.
+    let base = SYNTH_LOW.to_u64() + ((root % 12).to_u64() + 12 - SYNTH_LOW.to_u64() % 12) % 12
+    let p = base + 12 * octave.to_u64() + 12 * (ix / n) + degrees[ix % n].to_u64()
+    if p <= SYNTH_HIGH.to_u64() { .Some(p.to_u8()) } else { .None }
+}
+
+/// The pitch the `ix`th home-row key plays on a track of this kind while `c` is the clip
+/// the keys follow: a piece of the kit, or a note of the clip's scale.
+pub fn clip_key_pitch(c: stem.model.ClipRec, kind: stem.model.TrackKind, ix: u64, octave: u8) -> Option<u8> {
     match kind {
         .Drums => if ix < DRUM_KEYS.len() { .Some(DRUM_KEYS[ix]) } else { .None },
-        .Synth => {
-            let p = SYNTH_LOW.to_u64() + 12 * octave.to_u64() + 12 * (ix / 5) + PENTATONIC[ix % 5].to_u64()
-            if ix < PLAY_KEYS.len() && p <= SYNTH_HIGH.to_u64() { .Some(p.to_u8()) } else { .None }
-        }
+        .Synth => scale_key_pitch(c.scale, c.root, ix, octave),
     }
 }
 
-/// The key cap that plays `pitch`, for the hint beside each editor row.
+/// The pitch the `ix`th home-row key plays with no clip open: the scale a new clip gets.
+pub fn key_pitch(kind: stem.model.TrackKind, ix: u64, octave: u8) -> Option<u8> {
+    match kind {
+        .Drums => if ix < DRUM_KEYS.len() { .Some(DRUM_KEYS[ix]) } else { .None },
+        .Synth => scale_key_pitch(.MinorPentatonic, stem.model.ROOT_USUAL, ix, octave),
+    }
+}
+
+/// The clip whose scale the home row plays: the open clip, when it is on the track the
+/// keys play.
+pub fn keys_clip(s: State) -> Option<stem.model.ClipRec> {
+    let .Some(clip) = s.selected else { return .None }
+    let .Some(c) = s.session.replica.project.live_clip(clip) else { return .None }
+    if s.armed == .Some(c.track) { .Some(c) } else { .None }
+}
+
+/// The pitch the `ix`th home-row key plays now.
+pub fn play_pitch(s: State, kind: stem.model.TrackKind, ix: u64) -> Option<u8> {
+    match keys_clip(s) {
+        .Some(c) => clip_key_pitch(c, kind, ix, s.octave),
+        .None => key_pitch(kind, ix, s.octave),
+    }
+}
+
+/// The key cap that plays `pitch` in clip `c`, for the hint beside each editor row.
+pub fn clip_key_cap(c: stem.model.ClipRec, kind: stem.model.TrackKind, pitch: u8, octave: u8) -> Option<str> {
+    for i in 0..PLAY_KEYS.len() {
+        if clip_key_pitch(c, kind, i, octave) is .Some(p) { if p == pitch { return .Some(KEY_CAPS[i]) } }
+    }
+    .None
+}
+
+/// The key cap that plays `pitch` with no clip open.
 pub fn key_cap(kind: stem.model.TrackKind, pitch: u8, octave: u8) -> Option<str> {
     for i in 0..PLAY_KEYS.len() {
         if key_pitch(kind, i, octave) is .Some(p) { if p == pitch { return .Some(KEY_CAPS[i]) } }
@@ -57,28 +98,69 @@ pub fn is_drum_pitch(pitch: u8) -> bool {
     false
 }
 
-/// The editor row a played pitch is kept on. A MIDI keyboard plays any pitch, but the
-/// synth editor shows A minor pentatonic from `SYNTH_LOW` to `SYNTH_HIGH`: anything else
-/// moves to the nearest note of that scale (the lower one when it is halfway), then by
-/// whole octaves into the editor's range. A pitch already on a row stays where it is.
-pub fn editor_pitch(kind: stem.model.TrackKind, pitch: u8) -> u8 {
-    if kind is .Drums { return pitch }
-    // Semitones above the A below.
-    let above = (pitch.to_u64() + 3) % 12
-    let base = pitch.to_i64() - above.to_i64()
-    let best: i64 = 0
-    let far: i64 = 99
-    for d in PENTATONIC {
-        let apart = std.i64.abs(above.to_i64() - d.to_i64())
-        if apart < far {
-            far = apart
-            best = d.to_i64()
-        }
-    }
-    // The A above is in the scale too.
-    if 12 - above.to_i64() < far { best = 12 }
-    let p = base + best
+/// `pitch` brought onto a row of a scale: the nearest note of the scale (the lower one
+/// when it is halfway), then by whole octaves into `SYNTH_LOW` to `SYNTH_HIGH`. A pitch
+/// already on a row stays where it is.
+pub fn scale_pitch(scale: stem.model.Scale, root: u8, pitch: u8) -> u8 {
+    let near = stem.model.nearest_scale_pitch(scale, root, pitch, 0, 127) ?? pitch
+    let p = near.to_i64()
     while p > SYNTH_HIGH.to_i64() { p -= 12 }
     while p < SYNTH_LOW.to_i64() { p += 12 }
     p.to_u8()
+}
+
+/// `pitch` brought onto a row of clip `c`'s scale. The editor shows a row for any pitch
+/// that holds a note, so nothing has to be moved to be seen: this is for whoever wants a
+/// played phrase kept in the clip's scale.
+pub fn clip_pitch(c: stem.model.ClipRec, kind: stem.model.TrackKind, pitch: u8) -> u8 {
+    if kind is .Drums { pitch } else { scale_pitch(c.scale, c.root, pitch) }
+}
+
+/// `pitch` brought onto a row of the scale a new clip gets.
+pub fn editor_pitch(kind: stem.model.TrackKind, pitch: u8) -> u8 {
+    if kind is .Drums { pitch } else { scale_pitch(.MinorPentatonic, stem.model.ROOT_USUAL, pitch) }
+}
+
+// The editor's keys. No command is a bare letter: the home row plays. `cols` is how many
+// steps the editor shows at once, which only its drawing knows.
+
+/// What a key that is no character, or a chord with Cmd or Option, asks of the editor.
+/// `.None` for a key that is not the editor's.
+pub fn editor_key(key: ui.KeyIn, mods: ui.Mods, cols: u64) -> Option<EdAct> {
+    if mods.ctrl { return .None }
+    let opt = mods.opt && !mods.cmd
+    let shift = mods.shift && !mods.cmd && !mods.opt
+    let bare = !mods.cmd && !mods.opt && !mods.shift
+    match key {
+        ui.KeyIn.Left => if opt && !mods.shift { .Some(.Shift { by: -1 }) } else if shift { .Some(.Page { by: -1, cols }) } else { .None },
+        ui.KeyIn.Right => if opt && !mods.shift { .Some(.Shift { by: 1 }) } else if shift { .Some(.Page { by: 1, cols }) } else { .None },
+        ui.KeyIn.Up => if opt { .Some(.Transpose { by: 1, octave: mods.shift }) } else { .None },
+        ui.KeyIn.Down => if opt { .Some(.Transpose { by: -1, octave: mods.shift }) } else { .None },
+        ui.KeyIn.Backspace => if bare { .Some(.DeletePicked) } else { .None },
+        ui.KeyIn.Delete => if bare { .Some(.DeletePicked) } else { .None },
+        ui.KeyIn.Char { ch } => {
+            if !mods.cmd || mods.opt { return .None }
+            let c = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+            // u, a, d, and the brackets (with Shift some hosts name the shifted character).
+            if c == 117 { .Some(.Quantize { strength: if mods.shift { 50 } else { 100 } }) }
+            else if c == 97 && !mods.shift { .Some(.PickAll) }
+            else if c == 100 && mods.shift { .Some(.DoubleClip) }
+            else if c == 91 || c == 123 { .Some(.Speed { double: false }) }
+            else if c == 93 || c == 125 { .Some(.Speed { double: true }) }
+            else { .None }
+        }
+        _ => .None,
+    }
+}
+
+/// What a typed character asks of the editor: comma and full stop walk the notes, minus
+/// and equals set chance, 1 to 4 set repeats. (The step count is the timeline's ⌥⌘ with
+/// left and right: `timeline_key`.)
+pub fn editor_char(ch: u32, cols: u64) -> Option<EdAct> {
+    if ch == 44 { .Some(.PickNext { by: -1, cols }) }
+    else if ch == 46 { .Some(.PickNext { by: 1, cols }) }
+    else if ch == 45 { .Some(.Chance { by: -1 }) }
+    else if ch == 61 { .Some(.Chance { by: 1 }) }
+    else if ch >= 49 && ch <= 52 { .Some(.Repeats { to: (ch - 48).to_u64() }) }
+    else { .None }
 }

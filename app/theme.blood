@@ -43,7 +43,7 @@ pub const PERSON_HUES: [u32; 4] = [0xff7ab8, 0x7fb8ff, 0x5fe3c0, 0xd0a0ff]
 
 /// The window as it opens.
 pub const WINDOW_W: f32 = 1240.0
-pub const WINDOW_H: f32 = 888.0
+pub const WINDOW_H: f32 = 896.0
 /// The ledger column, left of the timeline and the editor, in a window at least
 /// `SIDE_FROM_W` wide. A narrower window shows one or the other, the whole width of it:
 /// see `side_w` in `view.blood`.
@@ -403,3 +403,22 @@ pub fn secret_style(mut v: ui.View<Msg>, id: ui.Id) -> ui.StyleId {
 
 /// A small square with barely rounded corners: the agent's mark. A person's is `disc_style`.
 pub fn square_style(mut v: ui.View<Msg>, color: u32) -> ui.StyleId { v.style(ui.Style { radius: CLIP_RADIUS, bg: .Some(rgb(color)) }) }
+
+// s2-editor: the step grid at any step count.
+/// The narrowest a step's cell gets. A clip with more steps than fit at this width is
+/// shown a page at a time.
+pub const CELL_MIN: f32 = 18.0
+/// A grid never spreads fewer cells than this across its width, so a short clip looks short.
+pub const CELLS_LEAST: u64 = 16
+/// A hole in a cell too narrow for `HOLE_D` or `HOLE_DRUM_D`; the narrowest cell that
+/// still takes each of those.
+pub const HOLE_SMALL_D: f32 = 12.0
+pub const HOLE_FROM_W: f32 = 22.0
+pub const HOLE_DRUM_FROM_W: f32 = 28.0
+/// The marks under a note that is struck more than once: one for each strike.
+pub const REP_W: f32 = 3.0
+pub const REP_H: f32 = 2.0
+/// The least a note off the grid is drawn off centre, so it is seen to be.
+pub const OFF_LEAST: f32 = 2.0
+/// A number in a row of the editor's controls: two digits, a percent, a note name.
+pub const VALUE_W: f32 = 36.0
