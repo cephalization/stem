@@ -73,10 +73,10 @@ pub enum Fact {
     Muted { track: str, on: bool },
     /// A fader moved to `value`, in the mix record's own units.
     Level { track: str, knob: Knob, value: i32 },
-    /// `bar` counts from 1 and is where the clip now is.
-    Clip { did: ClipDid, track: str, bar: u64, id: stem.model.Id, on: stem.model.Id },
-    /// Notes of one clip.
-    Notes { did: Did, count: u64, track: str, bar: u64, clip: stem.model.Id, on: stem.model.Id },
+    /// `at` is the tick at which the clip now starts.
+    Clip { did: ClipDid, track: str, at: u64, id: stem.model.Id, on: stem.model.Id },
+    /// Notes of one clip, which starts at tick `at`.
+    Notes { did: Did, count: u64, track: str, at: u64, clip: stem.model.Id, on: stem.model.Id },
 }
 
 priv fn ledger_track_name(p: stem.model.Project, track: stem.model.Id) -> str {
@@ -124,18 +124,18 @@ priv fn mix_facts(track: str, was: stem.model.MixRec, now: stem.model.MixRec, mu
 
 priv fn count_notes(mut out: Vec<Fact>, p: stem.model.Project, did: Did, clip: stem.model.Id) {
     for f in mut out {
-        if f is .Notes { did: d, count, track, bar, clip: c, on } {
+        if f is .Notes { did: d, count, track, at, clip: c, on } {
             if d == did && c == clip {
-                f = .Notes { did, count: count + 1, track: track.clone(), bar, clip, on }
+                f = .Notes { did, count: count + 1, track: track.clone(), at, clip, on }
                 return
             }
         }
     }
-    let (on, bar) = match p.clips.get_view(clip) {
-        .Some(c) => (c.rec.track, c.rec.start / BAR + 1),
-        .None => (stem.model.SETTINGS, 1u64),
+    let (on, at) = match p.clips.get_view(clip) {
+        .Some(c) => (c.rec.track, c.rec.start),
+        .None => (stem.model.SETTINGS, 0u64),
     }
-    out.push(.Notes { did, count: 1, track: ledger_track_name(p, on), bar, clip, on })
+    out.push(.Notes { did, count: 1, track: ledger_track_name(p, on), at, clip, on })
 }
 
 /// What a list of changes amounts to, one fact for each thing a person would count as one:
@@ -164,7 +164,7 @@ pub fn ledger_facts(p: stem.model.Project, changes: Vec<stem.model.Change>) -> V
                         else if was != rec { .Some(.Changed) }
                         else { .None }
                     if did is .Some(d) {
-                        out.push(.Clip { did: d, track: ledger_track_name(p, rec.track), bar: rec.start / BAR + 1, id, on: rec.track })
+                        out.push(.Clip { did: d, track: ledger_track_name(p, rec.track), at: rec.start, id, on: rec.track })
                     }
                 }
             }

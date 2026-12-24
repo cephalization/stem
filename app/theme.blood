@@ -150,6 +150,21 @@ pub const PRESSED: f32 = 0.16
 pub const NOW: f32 = 0.28
 /// How strong the dark note ticks are on a clip's colour.
 pub const TICK: f32 = 0.7
+/// The timeline's lanes. A selection ring stands `RING` clear of its clip, so a lane keeps
+/// `LANE_LEAD` before bar 1 and every clip gives up `CLIP_TRIM` at its right end: the ring
+/// of one clip never lies over the next.
+pub const LANE_LEAD: f32 = 2.0 * RING
+pub const CLIP_TRIM: f32 = 2.0 * RING
+/// How much of a clip's right end takes hold of its edge, to change its length; and how
+/// far the pointer goes before a press on a clip is a drag.
+pub const CLIP_GRIP: f32 = SP16
+pub const CLIP_SLOP: f32 = SP4
+/// How strong a beat's rule is beside a bar's, and the narrowest beat that gets one.
+pub const BEAT_RULE: f32 = 0.5
+pub const BEAT_MIN: f32 = SP12
+/// How much of its colour shows in the part of a clip that is not heard, and in the place
+/// a clip being dragged came from.
+pub const UNHEARD: f32 = 0.3
 /// The marks in the capture strip that show which sixteenths of the last bar hold a note.
 pub const PIP_W: f32 = 3.0
 pub const PIP_GAP: f32 = 2.0

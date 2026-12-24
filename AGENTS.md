@@ -197,6 +197,18 @@ Things that have already cost time here:
   its own thread (`agent_loop`) and comes back on a tick, the way MIDI does.
 - The wire protocol has a version (`stem.wire.VERSION`, sent in `Hello`). Bump it when a
   message changes; a server hangs up on any other number, so rebuild every machine together.
+- `v.on_input` goes after the node it listens on (it attaches to the node just closed),
+  unlike `on_click` and `on_drag`. Its event has the pointer relative to that node, the
+  node's rect and the modifiers; a Down that replies `.Send` keeps the pointer until Up.
+  `on_drag` reports no modifiers. `app/timeline.blood` (`lane_reply`) is the example.
+- A headless pointer is `ui.engine.HostEvent { kind: EV_DOWN | EV_MOVE | EV_UP, mods, a, b }`
+  with `a`, `b` the position times 16 and `mods` the host's bits: cmd 1, shift 2, opt 4,
+  ctrl 8 (not `ui.tokens.MOD_*`). Call `route_event_with` in the test itself: a helper
+  that takes the closures is refused (`block_expand`).
+- `.Some(x)` or `.None` inside a tuple literal does not infer; bind it to a typed `let`
+  first. `match f { .. } {` with a trailing closure does not parse; bind the call first.
+- The session scratchpad is shared by every agent of a session: keep your files in a
+  folder of your own there, or another agent's script of the same name replaces yours.
 - New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
 - The repo root is itself a package (the desktop app, sources in `app/`, namespace `stem`),
   listed as `"."` in `workspace.blood`. That is what makes a bare `blood build` work at the

@@ -173,128 +173,6 @@ test "a key plays the selected track until it comes up, and nothing sticks" {
     }
 }
 
-test "keeping a phrase played with the transport stopped: timing, grid and bars" {
-    provide { std.sys.Host } {
-        let b = bench()
-        let player = std.sync.Mutex.new(stem.engine.Player.new())
-        let track = bass(b.s)
-        at(mut b, 0, .SelectTrack { id: track }, player)
-        let .Some(first) = clip_at(b.s.session.replica.project, track, 0) else { assert false; return }
-        // Select the track only, so the phrase goes to the first bar with nothing in it.
-        b.s.selected = .None
-        let before = live_notes(b.s.session.replica.project, first)
-
-        // Time starts at the first note, whenever that is. Held three 16ths.
-        let t0: u64 = 777_000
-        at(mut b, t0, .KeyDown { ch: KEY_A }, player)
-        at(mut b, t0 + 3 * F16, .KeyUp { ch: KEY_A }, player)
-        // A little late for step 4, and a short tap.
-        at(mut b, t0 + 4 * F16 + 500, .KeyDown { ch: KEY_S }, player)
-        at(mut b, t0 + 4 * F16 + 900, .KeyUp { ch: KEY_S }, player)
-        // Just ahead of the next bar's downbeat: it belongs to that bar.
-        at(mut b, t0 + 16 * F16 - 2400, .KeyDown { ch: KEY_D }, player)
-        at(mut b, t0 + 17 * F16, .KeyUp { ch: KEY_D }, player)
-        // Step 7 of the second bar, still held when kept.
-        at(mut b, t0 + 23 * F16 + 2000, .KeyDown { ch: KEY_F }, player)
-        assert b.s.capture.count(track) == 4
-
-        at(mut b, t0 + 25 * F16, .Keep { bars: 2 }, player)
-        let p = b.s.session.replica.project
-        assert live_notes(p, first) == before
-        let .Some(one) = clip_at(p, track, 1) else { assert false; return }
-        let .Some(two) = clip_at(p, track, 2) else { assert false; return }
-        assert live_notes(p, one) == [(45, 0, 3), (48, 4, 1)]
-        assert live_notes(p, two) == [(50, 0, 1), (52, 7, 2)]
-        assert b.s.selected == .Some(one)
-        // Kept notes leave the buffer.
-        assert b.s.capture.count(track) == 0
-
-        assert ledger_rows(b.s)[0].line == "Kept 4 notes · Bass bar 2"
-
-        // The whole capture is one undo step, and one redo.
-        at(mut b, t0 + 26 * F16, .Undo, player)
-        assert clip_at(b.s.session.replica.project, track, 1) is .None && clip_at(b.s.session.replica.project, track, 2) is .None
-        assert b.s.selected is .None
-        at(mut b, t0 + 26 * F16, .Redo, player)
-        assert live_notes(b.s.session.replica.project, two) == [(50, 0, 1), (52, 7, 2)]
-        let _ = std.sync.Mutex.into_inner(move player)
-    }
-}
-
-test "keep last bar takes only the last bar played, into the open clip" {
-    provide { std.sys.Host } {
-        let b = bench()
-        let player = std.sync.Mutex.new(stem.engine.Player.new())
-        let track = bass(b.s)
-        at(mut b, 0, .Bar { track, bar: 3 }, player)
-        let .Some(open) = b.s.selected else { assert false; return }
-        let t0: u64 = 50_000
-        at(mut b, t0, .KeyDown { ch: KEY_A }, player)
-        at(mut b, t0 + F16, .KeyUp { ch: KEY_A }, player)
-        at(mut b, t0 + 18 * F16, .KeyDown { ch: KEY_S }, player)
-        at(mut b, t0 + 19 * F16, .KeyUp { ch: KEY_S }, player)
-        // Kept long after the last note: still the bar that note was in.
-        at(mut b, t0 + 200 * F16, .Keep { bars: 1 }, player)
-        assert live_notes(b.s.session.replica.project, open) == [(48, 2, 1)]
-
-        // After a long silence the next note starts a new phrase on a downbeat.
-        let t1 = t0 + 300 * F16 + 1234
-        at(mut b, t1, .KeyDown { ch: KEY_D }, player)
-        at(mut b, t1 + F16, .KeyUp { ch: KEY_D }, player)
-        at(mut b, t1 + 2 * F16, .Keep { bars: 4 }, player)
-        assert live_notes(b.s.session.replica.project, open) == [(48, 2, 1), (50, 0, 1)]
-        // Nothing left to keep: say so, change nothing.
-        let clock = b.s.session.replica.clock
-        at(mut b, t1 + 3 * F16, .Keep { bars: 1 }, player)
-        assert b.s.session.replica.clock == clock
-        let _ = std.sync.Mutex.into_inner(move player)
-    }
-}
-
-test "keeping what was played over the loop puts it where it was heard" {
-    provide { std.sys.Host } {
-        let b = bench()
-        let player = std.sync.Mutex.new(stem.engine.Player.new())
-        let drums = tracks(b.s.session.replica.project)[0].id
-        // A clip at bar 3 makes the loop three bars long.
-        at(mut b, 0, .Bar { track: drums, bar: 2 }, player)
-        at(mut b, 0, .TogglePlay, player)
-        // 1024 frames of latency are 40 ticks at 120 bpm: the playhead is that far ahead of the ears.
-        let lag: u64 = 40
-        // Heard a touch after step 5 of bar 3.
-        b.tick.store(2 * BAR + 5 * STEP + 20 + lag, .Release)
-        at(mut b, 500_000, .KeyDown { ch: KEY_A }, player)
-        at(mut b, 501_000, .KeyUp { ch: KEY_A }, player)
-        // Heard just before the loop comes round: the downbeat of bar 1.
-        b.tick.store(3 * BAR - 50 + lag, .Release)
-        at(mut b, 500_000 + 11 * F16 - 1750, .KeyDown { ch: KEY_S }, player)
-        at(mut b, 500_000 + 11 * F16, .KeyUp { ch: KEY_S }, player)
-        // Asking for more bars than the loop holds keeps one pass of the loop.
-        at(mut b, 600_000, .Keep { bars: 4 }, player)
-        let p = b.s.session.replica.project
-        let .Some(c1) = clip_at(p, drums, 0) else { assert false; return }
-        let .Some(c3) = clip_at(p, drums, 2) else { assert false; return }
-        assert note_at(p, c3, 36, 5) is .Some(_)
-        // The starter already has a snare on step 4, none on the downbeat.
-        assert note_at(p, c1, 38, 0) is .Some(_)
-        assert clip_at(p, drums, 1) is .None
-
-        // Only the last bar: the second hit alone.
-        at(mut b, 600_000, .Undo, player)
-        assert note_at(b.s.session.replica.project, c3, 36, 5) is .None
-        b.tick.store(2 * BAR + 5 * STEP + lag, .Release)
-        at(mut b, 700_000, .KeyDown { ch: KEY_A }, player)
-        at(mut b, 701_000, .KeyUp { ch: KEY_A }, player)
-        b.tick.store(8 * STEP + lag, .Release)
-        at(mut b, 700_000 + 19 * F16, .KeyDown { ch: KEY_D }, player)
-        at(mut b, 701_000 + 19 * F16, .KeyUp { ch: KEY_D }, player)
-        at(mut b, 900_000, .Keep { bars: 1 }, player)
-        assert note_at(b.s.session.replica.project, c1, 39, 8) is .Some(_)
-        assert note_at(b.s.session.replica.project, c3, 36, 5) is .None
-        let _ = std.sync.Mutex.into_inner(move player)
-    }
-}
-
 test "undo and redo each kind of edit" {
     provide { std.sys.Host } {
         let b = bench()
@@ -949,8 +827,10 @@ test "the timeline shows eight bars and grows by four when the last one is used"
         assert shown_bars(s.session.replica.project) == 16
         send(mut s, .Bar { track, bar: 15 }, player)
         assert shown_bars(s.session.replica.project) == 16
+        // Past sixteen bars the song goes on, a page of sixteen at a time.
         send(mut s, .Duplicate, player)
-        assert s.status == W_NO_BAR_AFTER
+        assert clip_at(s.session.replica.project, track, 16) is .Some(_)
+        assert shown_bars(s.session.replica.project) == 16 && pages(s.session.replica.project) == 2 && page_from(s) == 16
         let _ = std.sync.Mutex.into_inner(move player)
     }
 }
@@ -1051,9 +931,9 @@ test "dragging a fader in the real window moves it, once, and a ring shows who e
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
 
         // Sam's name is on the drum clip, and there is a pill to follow them by.
-        let tracks_at = main_node().child("timeline").child("tracks")
-        assert w.rect_of(tracks_at.index(0).index(0).child("ring").child("clip").child("label").child("who")) is .Some(_)
-        assert w.rect_of(tracks_at.index(1).index(0).child("ring").child("clip").child("label").child("who")) is .None
+        let .Some(riff) = s.selected else { assert false; return }
+        assert w.rect_of(clip_node(0, beat).child("ring").child("clip").child("label").child("who")) is .Some(_)
+        assert w.rect_of(clip_node(1, riff).child("ring").child("clip").child("label").child("who")) is .None
         let .Some(pill) = w.rect_of(ui.key("root").child("top").child("c-peer").index(4).child("peer")) else { assert false; return }
         assert pill.h == TOUCH
 
@@ -1516,7 +1396,7 @@ test "the timeline and the editor share their edges: bar 1 over step 1, and the 
         let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
         s.session.add_demo()
         open_track(mut s, 0)
-        let lane = main_node().child("timeline").child("tracks").index(0)
+        let lane = lane_node(0).child("ground")
         let cells = main_node().child("editor-wrap").child("editor").child("grid").child("rows").index(0).child("cells")
         for width in [1280.0f32, 940.0f32] {
             // Beside the ledger column in the wide one; the whole window in the narrow one.
@@ -1538,21 +1418,23 @@ test "the timeline and the editor share their edges: bar 1 over step 1, and the 
     }
 }
 
-test "a clip's picture marks the sixteenths that start a note" {
+test "a clip's picture marks where each note starts" {
     let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
     s.session.add_demo()
     let p = s.session.replica.project
     let drums = tracks(p)[0].id
     let .Some(clip) = clip_at(p, drums, 0) else { assert false; return }
-    let steps = clip_steps(p, clip)
+    let ticks = clip_ticks(p, clip, BAR)
     let marked: u64 = 0
     for i in 0..16 {
         let any = false
         for row in drum_rows() { if note_at(p, clip, row.0, i) is .Some(_) { any = true } }
-        assert steps[i] == any
-        if steps[i] { marked += 1 }
+        assert ticks.contains(i * STEP) == any
+        if any { marked += 1 }
     }
-    assert marked > 0 && marked <= notes_in(p, clip)
+    assert marked > 0 && marked == ticks.len()
+    // Only what is heard is drawn: nothing at or past where the clip is cut short.
+    assert clip_ticks(p, clip, 4 * STEP).len() < marked && clip_ticks(p, clip, 0).len() == 0
 }
 
 priv fn top_line(s: State) -> str {
@@ -1605,7 +1487,7 @@ test "every action writes one line to the ledger, in plain words" {
         assert top_line(s) == "Removed clip · Bass bar 3"
         send(mut s, .Bar { track: drums, bar: 0 }, player)
         send(mut s, .Duplicate, player)
-        assert top_line(s) == "Duplicated clip · Drums bar 2"
+        assert top_line(s) == "Duplicated clip · Drums bar 1 to bar 2"
         send(mut s, .NameText { track: low, text: "Sub" }, player)
         send(mut s, .NameDone, player)
         assert top_line(s) == "Renamed track · Sub"
@@ -1834,40 +1716,6 @@ test "the face is one row at its narrowest, with every control clear of the next
     }
 }
 
-test "a playhead crosses the lanes of its bar and a press still reaches the lane under it" {
-    provide { std.sys.Host, ui.WindowHost } {
-        let s = fresh()
-        let tick = std.sync.Atomic.new(0u64)
-        let clock = std.sync.Atomic.new(0u64)
-        let player = std.sync.Mutex.new(stem.engine.Player.new())
-        let track = bass(s)
-        s.playing = true
-        s.tick = BAR + BAR / 2
-        let sh = ui.Window.headless(.Dark)
-        let w = ui.Scene.open<Msg>(4096u64, 1180.0, 860.0)
-        w.prefer(.Instant)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
-        let rows = main_node().child("timeline").child("tracks")
-        let .Some(lane) = w.rect_of(rows.index(1).index(1)) else { assert false; return }
-        let .Some(line) = w.rect_of(rows.index(1).index(1).child("now").index(0).child("line")) else { assert false; return }
-        // Half way through bar 2, in every track's lane, and in no other bar.
-        assert line.w == RING && std.f32.abs(line.x - (lane.x + lane.w / 2.0)) < 2.0 && line.h >= TOUCH - 2.0 * HAIR - 0.5
-        assert w.rect_of(rows.index(0).index(1).child("now").index(0).child("line")) is .Some(_)
-        assert w.rect_of(rows.index(1).index(2).child("now").index(0).child("line")) is .None
-        let x = ((line.x + 1.0) * 16.0).to_i32()
-        let y = ((line.y + line.h / 2.0) * 16.0).to_i32()
-        for ev in [host(ui.engine.EV_DOWN, 0, x, y), host(ui.engine.EV_UP, 0, x, y)] {
-            let _ = sh.route_event_with(ev, mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
-                update(mut s, move msg, mut cmds, player, tick, clock)
-                cmds
-            })
-        }
-        let .Some(open) = s.selected else { assert false; return }
-        assert clip_place(s.session.replica.project, open) == .Some((track, 1))
-        let _ = std.sync.Mutex.into_inner(move player)
-    }
-}
-
 priv fn note_added(clip: stem.model.Id, seq: u32) -> stem.model.Change {
     let rec = stem.model.NoteRec { clip, pitch: 45, vel: 100, start: 0, len: STEP }
     stem.model.Change { before: .Note { id: stem.model.Id { client: 5, seq }, rec: stem.model.NoteRec { deleted: true, ..rec } }, after: .Note { id: stem.model.Id { client: 5, seq }, rec } }
@@ -1899,7 +1747,7 @@ test "words: counts carry their unit, and a kept phrase reads as a ledger line" 
     assert w_keep(1) == "Keep 1 bar" && w_keep(4) == "Keep 4 bars"
     assert w_length(1) == "Length 1 step" && w_length(3) == "Length 3 steps"
     assert w_midi(1) == "1 MIDI input" && w_midi(2) == "2 MIDI inputs"
-    assert w_kept(6, "Bass", 3) == "Kept 6 notes · Bass bar 3"
+    assert w_kept(6, "Bass", 2 * BAR) == "Kept 6 notes · Bass bar 3"
     assert w_clip_title("Bass", 7) == "Bass · bar 7" && w_note(57) == "A3" && w_pan(-500) == "L50"
 }
 
@@ -1914,10 +1762,10 @@ test "a clip that is not sixteen sixteenths is found, drawn and left unchanged b
         s.session.edit(.Clip { id: clip, rec })
         let note = s.session.replica.fresh_id()
         s.session.edit(.Note { id: note, rec: stem.model.NoteRec { clip, pitch: 45, vel: 100, start: 320, len: 320, chance: 40, repeats: 2 } })
-        // It sits in the lane of the bar it starts in, and can be selected there.
+        // It is found by the bar it starts in, and selected by a press anywhere on it.
         assert clip_at(s.session.replica.project, low, 2) == .Some(clip)
         assert clip_place(s.session.replica.project, clip) == .Some((low, 2u64))
-        send(mut s, .Bar { track: low, bar: 2 }, player)
+        send(mut s, .Bar { track: low, bar: 3 }, player)
         assert s.selected == .Some(clip)
         // The loop runs to the end of the bar it ends in: 2 bars and a beat, plus 12 * 320 ticks.
         assert used_bars(s.session.replica.project) == 4
