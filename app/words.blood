@@ -67,8 +67,8 @@ pub const W_KEY_BACK: str = "⌫"
 pub const W_KEY_ASK: str = "/"
 pub const W_KEY_SETTINGS: str = "⌘,"
 // The timeline's keys, for the selected clip.
-pub const W_KEY_MOVE_CLIP: str = "⌥←→"
-pub const W_KEY_STRETCH_CLIP: str = "⌘←→"
+pub const W_KEY_MOVE_CLIP: str = "⌘←→"
+pub const W_KEY_STRETCH_CLIP: str = "⌥⌘←→"
 pub const W_KEY_DELETE_CLIP: str = "⌘⌫"
 
 // The timeline.

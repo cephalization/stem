@@ -209,3 +209,93 @@ the notes' places on the grid stay; only at the ends of the size range does the 
   past its end are carried by copies, moves and the tools, and otherwise left alone.
 - `stem-cli show` lists each track's clips; `note TRACK PITCH STEP [CLIP]` counts steps
   on the clip's own grid.
+
+## Built on `s3-timeline` (2026-12-23)
+
+Code: `app/timeline.blood` (drawing), `app/timeline_update.blood` (everything a pointer or
+key does to a clip, and Keep), `app/capture.blood` (what was played), tests in
+`app/timeline_tests.blood`. Steps for screenshots are in `app/show.blood`.
+
+**Drawing.** A lane is one strip per track, ruled at each bar and, when a beat is at least
+`BEAT_MIN` wide, at each beat. A clip is a rectangle from its start to its end with its
+notes ticked where they start. `ui` has no free positioning, so the lane is a `stack` and
+each clip is a row of it that begins with a spacer as wide as the clip is far along. The
+lane starts `LANE_LEAD` (4) inside the track head and every clip is drawn `CLIP_TRIM` (4)
+short at the right, so a selection ring never lies over a neighbour.
+
+- *Choice:* the part of a clip that is not heard (`Project.heard_ends`) is a thin strip at
+  `UNHEARD` strength along the top of the lane, from where the later clip starts to the
+  clip's true end. Notes there are not ticked.
+- *Choice:* the song may be 64 bars (`SONG_BARS`). The timeline shows 8, 12 or 16 bars,
+  whichever leaves room after the last clip; past 16 it is paged, 16 bars a page, with
+  `‹` `›` and `Bars 17–32` above the ruler. Selecting a clip turns to its page. There is
+  no zoom. `stem.script.BARS` is still 16: a script cannot yet place a clip past bar 16.
+
+**Pointer.** One `on_input` handler per lane turns the pointer into a tick and sends
+`Msg.Lane`; `update` decides what was pressed.
+
+- A press on an empty place makes a clip there when let go: sixteen sixteenths, or fewer
+  if another clip starts sooner. It starts on the bar line at or before the pointer, or on
+  the beat with Shift; if a clip already covers that, straight after it.
+- A press on a clip selects and opens it. Dragging it moves it; dragging its last
+  `CLIP_GRIP` (16 points) changes its step count on its own step size.
+- A move snaps to the bar, or the beat with Shift held (read at each pointer event, so it
+  can be pressed mid-drag). Dragged over another lane, it goes to that track if it is the
+  same kind (drums or synth) and has room, else it stays on its own.
+- *Choice:* a clip never lands on another. A move settles on the nearest free place on
+  the snap grid, the earlier one on a tie. A resize grows only as far as the next clip.
+- While held, the clip is drawn where it will land and a dim shape marks where it was.
+  Nothing is written until it is let go, so other people see only the result. The drag is
+  `State.clip_drag`; any other message ends it without writing.
+- Each move or resize is one ledger line: `Moved clip · Bass bar 1 to bar 5`,
+  `Moved clip · Bass bar 8 to Pad bar 9`, `Set 32 steps · Bass bar 1` (the script
+  package's lines, `stem.script.line_clip_moved` and `line_steps`).
+
+**Keys** (`timeline_key`; all act on the selected clip).
+
+| Key | Does |
+|---|---|
+| ← → ↑ ↓ | Select the previous or next clip of the track; the nearest clip on the track above or below |
+| ⌘← ⌘→ | Move a bar; past a clip in the way to the next free place |
+| ⇧⌘← ⇧⌘→ | Move a beat |
+| ⌘↑ ⌘↓ | Move to the next track of its kind, at the nearest free place |
+| ⌥⌘← ⌥⌘→ | One step shorter, longer |
+| ⇧⌥⌘← ⇧⌥⌘→ | Four steps shorter, longer |
+| ⌘D | Duplicate: straight after itself, else after the first later clip that leaves room |
+| ⌘⌫ | Delete |
+
+Option alone with the arrows is the editor's (`s2-editor`), which is why these use ⌘.
+The editor's `[` `]` also change the step count; one of the two could go.
+
+**Keep.** Notes keep the time and length they were played with; nothing is quantized. A
+kept clip is sixteenths and starts on a bar line; Keep 1, 2, 4 bars are 16, 32, 64 steps.
+
+- Which bar a note is in: the bar of its nearest sixteenth, so a note a little ahead of a
+  downbeat belongs to the bar it leads into. It keeps its true position if that is inside
+  the kept bars, else it sits on the downbeat. A note is at least `KEEP_LEN_LEAST` (60
+  ticks) long; a drum hit is half a sixteenth.
+- Stopped: time starts at the first note after a silence. The phrase goes into the open
+  clip, from its start, if that clip is on the selected track and at least as long as what
+  is kept. Otherwise it is one new clip at the first free place at or after the open
+  clip's bar (bar 1 if none is open).
+- Playing: notes land where they were heard. If those bars are free, they are one new
+  clip there. If not, each note goes into the clip that sounds where it was played, and a
+  bar with no clip gets a new one-bar clip (shorter if another clip starts sooner).
+  *This differs from "the next free place":* overdubbing a loop would otherwise put the
+  phrase somewhere it was not played.
+- A clip with no notes counts as free and is deleted by the clip that takes its place.
+- Status and ledger line: `Kept 4 notes · Bass bar 2`. `Nothing played on Bass`.
+  `No room on Bass. Delete a clip.`
+- The loop is `Project.song_end` rounded up to a bar, as before; a longer song is heard
+  as soon as the clip is made.
+
+**Not done.**
+
+- Touch has no Shift: on the phone a drag snaps to the bar only. There is no snap control.
+- A lane takes a touch drag, so the track list scrolls only by its heads.
+- No hover look per clip and no resize cursor: the lane is one node.
+- The starter and demo songs are still one-bar clips.
+- `w_clip_title` (the editor's title, `BASS · BAR 5`) does not say the beat.
+- Only tests and `STEM_SHOW` screenshots have driven this. No real click, drag or key, not
+  on two machines, and nobody has listened to a kept phrase.
+

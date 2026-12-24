@@ -1487,7 +1487,7 @@ test "every action writes one line to the ledger, in plain words" {
         assert top_line(s) == "Removed clip · Bass bar 3"
         send(mut s, .Bar { track: drums, bar: 0 }, player)
         send(mut s, .Duplicate, player)
-        assert top_line(s) == "Duplicated clip · Drums bar 2"
+        assert top_line(s) == "Duplicated clip · Drums bar 1 to bar 2"
         send(mut s, .NameText { track: low, text: "Sub" }, player)
         send(mut s, .NameDone, player)
         assert top_line(s) == "Renamed track · Sub"

@@ -116,6 +116,16 @@ left out. The face stays the full width of the window. The window opens 1240 by 
 enough for the face in one row with two other people here, tall enough for all fifteen
 synth rows beside the ledger.
 
+**Timeline.** Top to bottom: the pager (only when the song is longer than a page), the
+ruler, the tracks, then Add and capture. A track is its head (`HEAD_W`) and its lane. The
+lane is one strip, ruled at bars and beats; clips are rectangles from start to end, `TOUCH`
+tall, drawn `CLIP_TRIM` short so a ring has room. The selected clip has the ink ring, a
+clip someone else has open their colour, the ledger's selected line its own ring. An
+unheard part is a strip `MINI_H` tall at `UNHEARD` strength along the lane's top. A held
+clip is drawn where it will land, with a `DISABLED` shape where it was; a press on an
+empty place shows the clip it will make. With a clip selected, the ruler's gutter prints
+`MOVE ⌘←→` and `LENGTH ⌥⌘←→`. Rules as built: `docs/SEQUENCER.md`, "Built on `s3-timeline`".
+
 **Narrow windows.** Under `SIDE_FROM_W` (1100) there is no room for both, so the window is
 paged: it shows the ledger or the instrument, the whole width, whichever has the keys. Tab
 turns the page, and so does a Ledger button that the face gains there. `/` turns to the
@@ -243,6 +253,10 @@ Bindings that exist, and so are printed:
 | ⌘, | Settings | Under Settings |
 | ⌘D | Duplicate the open clip | In Duplicate |
 | ← → | Previous, next clip of the track | Beside the clip's title |
+| ⌘← ⌘→ | Move the selected clip a bar (⇧: a beat) | In the ruler's gutter, beside Move |
+| ⌘↑ ⌘↓ | Move it to the next track of its kind | Not printed |
+| ⌥⌘← ⌥⌘→ | One step shorter, longer (⇧: four) | In the ruler's gutter, beside Length |
+| ⌘⌫ | Delete the selected clip | Not printed (Delete clip is the editor's button) |
 | ↑ ↓ | Previous, next track | Beside the track's name |
 | A S D F G H J K L ; ' | Play the selected track | Beside each row of the grid |
 | Z / X | Octave down, up (synth) | Beside Octave |
@@ -252,7 +266,7 @@ Return in the name field finishes the rename; nothing is printed for it.
 
 Suggested for the controls that have no key yet (not built; letters are taken):
 `1` to `9` select a track; `-` and `=` tempo down and up; `[` and `]` swing; `\` click;
-return keeps 1 bar, ⇧return 2, ⌥return 4; ⌘⌫ deletes the clip, ⇧⌘⌫ the track; ⌘T adds a
+return keeps 1 bar, ⇧return 2, ⌥return 4; ⇧⌘⌫ deletes the track; ⌘T adds a
 synth, ⇧⌘T drums; ⌥M and ⌥S mute and solo the selected track.
 
 Commands are bound in `draw`'s `on_input` on the root (`page_key` in `app/view.blood`), not
@@ -275,7 +289,13 @@ ask box would have undone the song. ⌘, is the one `View.key` left.
   holes have fixed sizes and do not grow when rows grow in a tall window.
 - **Gradients on pressables.** A two-stop gradient exists; it was not tried with hover and
   pressed fills, so button caps are flat.
-- **Free positioning.** There is none. A playhead is a spacer and a line laid over each lane.
+- **Free positioning.** There is none. A playhead is a spacer and a line laid over each
+  lane, and so is every clip: a row of the lane's stack that starts with a spacer.
+- **A drag that knows the modifiers.** `on_drag` does not report them, so the lanes use
+  `on_input`, which does, and keep the drag in `State.clip_drag`.
+- **Hover or a cursor for part of a node.** A lane is one node, so a clip has no hover
+  look and its right edge no resize cursor.
+- **Text on a canvas.** There is none; a clip carries no name.
 - Horizontal scrolling (vertical only), as before.
 - **Struck-through text.** There is none. An undone ledger line has a hairline laid over
   its words, as long as the words are (they are monospaced).

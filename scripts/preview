@@ -73,6 +73,18 @@ if [ "$built" = pass ]; then
         rm -rf "$run/home"
         shot main-900 "900 by 700: the instrument's page" STEM_HOME="$run/home" STEM_SIZE=900x700 STEM_NAME=tony STEM_OPEN=1 STEM_AGENT_STUB="$stub/script.txt" "STEM_SHOW=tempo;ask=$asked"
         rm -rf "$run/home"
+        # The timeline (the steps are in app/show.blood): clips of many lengths and starts,
+        # a drag held where it will land, a press on an empty place, a kept phrase.
+        shot lanes "Timeline: a triplet clip, half a bar from beat 3, four bars; on Pad, two clips cut short" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=lanes"
+        rm -rf "$run/home"
+        shot drag "A clip held mid-drag: it shows where it will land, bar 4, not under the pointer in bar 5" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=lanes;press=1@2;pull=1@70"
+        rm -rf "$run/home"
+        shot press "A press on an empty place, held: the clip it will make" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=lanes;press=1@52"
+        rm -rf "$run/home"
+        shot kept "Keep 2 bars: a phrase played off the grid, in a new clip at bar 9" STEM_HOME="$run/home" STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=played;keep=2"
+        rm -rf "$run/home"
+        shot lanes-900 "900 by 700: the same timeline" STEM_HOME="$run/home" STEM_SIZE=900x700 STEM_NAME=tony STEM_OPEN=1 "STEM_SHOW=lanes"
+        rm -rf "$run/home"
         SHOT_WAIT=2
     fi
     # PREVIEW_IOS=1 also builds the phone app, runs it in the simulator and adds its screen.

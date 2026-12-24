@@ -163,7 +163,7 @@ priv fn clip_box(s: State, mut v: ui.View<Msg>, g: Span, id: stem.model.Id, rec:
     if a >= b { return }
     let x0 = lane_x(g, a)
     let wide = std.f32.max(lane_x(g, b) - x0 - GAP - CLIP_TRIM, RING)
-    let heard = if heard_end >= rec.end() { wide } else { std.f32.clamp(lane_x(g, std.num.max(heard_end, a)) - x0 - GAP, 0.0, wide) }
+    let heard = if heard_end >= rec.end() { wide } else { std.f32.clamp(lane_x(g, std.num.max(heard_end, a)) - x0 - GAP - CLIP_TRIM, 0.0, wide) }
     // What the selected line of the ledger changed is ringed in its maker's colour.
     // Otherwise your selection rings the clip in ink, and anyone else's in their colour.
     let picked = s.selected is .Some(sel) && sel == id
@@ -235,7 +235,7 @@ priv fn clip_tail(mut v: ui.View<Msg>, g: Span, id: stem.model.Id, rec: stem.mod
     if a >= b { return }
     let x0 = lane_x(g, a)
     let wide = std.f32.max(lane_x(g, b) - x0 - GAP - CLIP_TRIM, RING)
-    let heard = std.f32.clamp(lane_x(g, std.num.max(heard_end, a)) - x0 - GAP, 0.0, wide)
+    let heard = std.f32.clamp(lane_x(g, std.num.max(heard_end, a)) - x0 - GAP - CLIP_TRIM, 0.0, wide)
     if wide - heard < HAIR { return }
     v.row_at("t", clip_key(id), ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 2.0 * RING) }) { mut v =>
         v.spacer("lead", .Fixed(x0 + GAP + LANE_LEAD + heard), .Fixed(HAIR))

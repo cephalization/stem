@@ -15,8 +15,19 @@ Add it under the milestone it blocks.
   `s1-model`") has the calls, the rules chosen for what was open, and what is left.
 - S2. `s2-editor`: unclaimed. Steps and step size controls, off-grid notes, 12 notes and
   scales, chance and repeats, the tools and their keys.
-- S3. `s3-timeline`: unclaimed. Free clip placement, snapping, overlap; Keep with the
-  player's timing.
+- S3. `s3-timeline`: done on the branch, 2026-12-23, not merged. Lanes with clips as long
+  as their steps, anywhere; press to make, drag to move and resize, keys; Keep with the
+  player's timing. `docs/SEQUENCER.md` ("Built on `s3-timeline`") has the rules as built.
+  Checked by tests and `STEM_SHOW` screenshots only. Known after S3:
+  - The timeline's keys are ⌘ with the arrows because the editor has Option with them.
+    Length is on ⌥⌘←→ here and on `[` `]` in the editor: one could go.
+  - The song may be 64 bars in the app (paged, 16 a page); `stem.script.BARS` is still 16.
+  - Keep over a playing loop puts notes where they were heard, into the clips already
+    there if those bars are taken, not into a new clip at the next free place. Tony's to
+    confirm.
+  - No snap control and no beat snap by touch (Shift is the only way).
+  - The editor's title (`w_clip_title`) names the bar and not the beat.
+  - Starter and demo songs are still one-bar clips.
 - S4. `s4-script`: done on the branch, 2026-12-23, not merged. The `song` API, the song as
   text in the agent's prompt, the change lines and `stem-cli` speak of clips with a start,
   steps, a step size and a key; notes take fractional steps, chance and repeats; the note
@@ -30,7 +41,7 @@ Add it under the milestone it blocks.
   - A clip may start in bars 1 to 16 (`stem.script.BARS`, the app's `BARS`); if the
     timeline grows, change them together.
   - The change lines name a clip `Bass bar 2`, or `Bass bar 2 beat 3` off the bar line.
-    The tools' lines in `app/words_ledger.blood` name only the track; the two should agree.
+    Since S3 the app's ledger words call `stem.script.clip_name`, so the two agree.
   - A drum hit written with repeats and no length lasts one step; without repeats, half a
     sixteenth, as the app's hits do. A hit the app made needs a length before repeats on
     it can be heard apart.
@@ -42,6 +53,7 @@ Known after S1, for whoever takes the next three:
 - Until S2 the editor shows a clip that is not sixteen sixteenths on the sixteenth grid
   and ignores presses in it. Until S3 a clip shows only in the lane of the bar it starts
   in, however long it is, and a press on a lane it runs over makes a new clip that cuts it.
+  (S3 is built: see above.)
 - Nothing in the app runs the note tools yet, so nothing writes their ledger lines.
 - The rules chosen for what the spec left open (overlap, the dice, swing on triplets,
   quantize collisions, tools that cannot be done whole) are Tony's to confirm.

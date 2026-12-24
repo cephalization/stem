@@ -1,0 +1,773 @@
+namespace stem
+
+// The timeline with free clips: placing, moving, resizing, the keys, and Keep with the
+// player's timing. The helpers (`fresh`, `send`, `bench`, `at`, `host`, `laid_out`) are in
+// `app_tests.blood`.
+
+priv fn lane_msg(track: stem.model.Id, phase: LanePhase, tick: u64, rows: i32, beat: bool) -> Msg {
+    Msg.Lane { track, phase, tick, rows, grip: STEP, slop: STEP / 2, beat }
+}
+
+priv fn rec_of(s: State, clip: stem.model.Id) -> stem.model.ClipRec {
+    s.session.replica.project.live_clip(clip) ?? stem.model.ClipRec { track: clip, start: 999_999 }
+}
+
+/// Each live note of `clip` as pitch, start and length in ticks.
+priv fn tick_notes(p: stem.model.Project, clip: stem.model.Id) -> Vec<(u8, u64, u64)> {
+    let out: Vec<(u8, u64, u64)> = []
+    for n in p.clip_notes(clip) { out.push((n.1.pitch, n.1.start, n.1.len)) }
+    out
+}
+
+priv fn put_clip(mut s: State, track: stem.model.Id, start: u64, steps: u8, size: stem.model.StepSize) -> stem.model.Id {
+    let id = s.session.replica.fresh_id()
+    s.session.edit(.Clip { id, rec: stem.model.ClipRec { track, start, steps, size } })
+    id
+}
+
+test "a clip is named by its bar, and by its beat when it starts off the bar line" {
+    assert words_clip("Bass", 6 * BAR) == "Bass bar 7"
+    assert words_clip("Bass", 6 * BAR + 2 * BEAT) == "Bass bar 7 beat 3"
+    assert words_clip("Bass", BAR + BEAT + BEAT / 2) == "Bass bar 2 beat 2.5"
+    // The same words the script package writes.
+    assert words_clip("Pad", 3 * BAR + BEAT) == stem.script.clip_name("Pad", 3 * BAR + BEAT)
+    assert words_moved("Bass", 0, "Bass", 4 * BAR) == "Moved clip · Bass bar 1 to bar 5"
+    assert words_moved("Bass", 0, "Pad", BAR + BEAT) == "Moved clip · Bass bar 1 to Pad bar 2 beat 2"
+    assert words_resized(32, "Bass", 0) == "Set 32 steps · Bass bar 1" && words_resized(1, "Bass", BAR) == "Set 1 step · Bass bar 2"
+    assert words_duplicated("Bass", 0, 2 * BAR + BEAT) == "Duplicated clip · Bass bar 1 to bar 3 beat 2"
+    assert w_kept(4, "Bass", BAR + 2 * BEAT) == "Kept 4 notes · Bass bar 2 beat 3"
+    assert w_bars(17, 32) == "Bars 17–32" && w_no_room("Bass") == "No room on Bass. Delete a clip."
+}
+
+test "a press on an empty place makes a clip there: a bar, or what fits before the next clip" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        let lines = s.session.replica.project.ledger.len()
+        // Somewhere in bar 3: nothing is made until the pointer is let go.
+        send(mut s, lane_msg(low, .Down, 2 * BAR + 700, 0, false), player)
+        assert s.clip_drag is .Some(d) && d.lands && d.now.start == 2 * BAR && d.now.steps == 16
+        assert lane_clips(s.session.replica.project, low).len() == 1
+        send(mut s, lane_msg(low, .Up, 2 * BAR + 700, 0, false), player)
+        let .Some(made) = s.selected else { assert false; return }
+        assert rec_of(s, made).start == 2 * BAR && rec_of(s, made).count() == 16 && rec_of(s, made).is_plain()
+        assert s.clip_drag is .None && s.armed == .Some(low)
+        assert s.session.replica.project.ledger.len() == lines + 1 && top_line(s) == "Added clip · Bass bar 3"
+
+        // With Shift it starts on the beat, and stops short of the clip after it.
+        send(mut s, lane_msg(low, .Down, BAR + 2 * BEAT + 100, 0, true), player)
+        send(mut s, lane_msg(low, .Up, BAR + 2 * BEAT + 100, 0, true), player)
+        let .Some(short) = s.selected else { assert false; return }
+        assert short != made && rec_of(s, short).start == BAR + 2 * BEAT && rec_of(s, short).count() == 8
+        assert top_line(s) == "Added clip · Bass bar 2 beat 3"
+        // The place before it starts on the bar line and ends where it starts.
+        send(mut s, lane_msg(low, .Down, BAR + 10, 0, false), player)
+        send(mut s, lane_msg(low, .Up, BAR + 10, 0, false), player)
+        let .Some(gap) = s.selected else { assert false; return }
+        assert rec_of(s, gap).start == BAR && rec_of(s, gap).count() == 8
+        // A press on a clip selects it and makes nothing.
+        let count = lane_clips(s.session.replica.project, low).len()
+        send(mut s, lane_msg(low, .Down, 2 * BAR + 5, 0, false), player)
+        send(mut s, lane_msg(low, .Up, 2 * BAR + 5, 0, false), player)
+        assert s.selected == .Some(made) && lane_clips(s.session.replica.project, low).len() == count
+        // A press let go by something else (the window lost the pointer) makes nothing.
+        send(mut s, lane_msg(low, .Down, 5 * BAR, 0, false), player)
+        send(mut s, lane_msg(low, .Cancel, 5 * BAR, 0, false), player)
+        assert s.clip_drag is .None && lane_clips(s.session.replica.project, low).len() == count
+        send(mut s, lane_msg(low, .Down, 5 * BAR, 0, false), player)
+        send(mut s, .TogglePlay, player)
+        assert s.clip_drag is .None && lane_clips(s.session.replica.project, low).len() == count
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a dragged clip snaps to the bar, or the beat with Shift, and is written once when let go" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 0) else { assert false; return }
+        let clock = s.session.replica.clock
+        let lines = s.session.replica.project.ledger.len()
+        send(mut s, lane_msg(low, .Down, 300, 0, false), player)
+        assert s.selected == .Some(riff)
+        // A few ticks is still a press.
+        send(mut s, lane_msg(low, .Move, 300 + STEP / 4, 0, false), player)
+        assert s.clip_drag is .Some(d) && !d.moved
+        // Two and a bit bars along: it will land on bar 3. Nothing is written yet.
+        send(mut s, lane_msg(low, .Move, 300 + 2 * BAR + 500, 0, false), player)
+        assert s.clip_drag is .Some(d) && d.moved && d.now.start == 2 * BAR
+        assert clip_shown(s, riff, rec_of(s, riff)).start == 2 * BAR
+        assert rec_of(s, riff).start == 0 && s.session.replica.clock == clock
+        // With Shift, the nearest beat.
+        send(mut s, lane_msg(low, .Move, 300 + 2 * BAR + 500, 0, true), player)
+        assert s.clip_drag is .Some(d) && d.now.start == 2 * BAR + BEAT
+        send(mut s, lane_msg(low, .Up, 300 + 2 * BAR + 500, 0, true), player)
+        assert rec_of(s, riff).start == 2 * BAR + BEAT && s.clip_drag is .None
+        assert s.session.replica.project.ledger.len() == lines + 1
+        assert top_line(s) == "Moved clip · Bass bar 1 to bar 3 beat 2"
+        // Its notes went with it, and one undo puts it back.
+        assert notes_in(s.session.replica.project, riff) == 6
+        send(mut s, .Undo, player)
+        assert rec_of(s, riff).start == 0
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a clip never lands over another: it settles on the nearest free place" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 0) else { assert false; return }
+        // Four bars from bar 5, and one bar at bar 3.
+        let long = put_clip(mut s, low, 4 * BAR, 64, .Sixteenth)
+        let mid = put_clip(mut s, low, 2 * BAR, 16, .Sixteenth)
+        let p = s.session.replica.project
+        assert !clip_fits(p, .Some(riff), stem.model.ClipRec { start: 5 * BAR, ..rec_of(s, riff) })
+        assert nearest_free(p, .Some(riff), rec_of(s, riff), 5 * BAR, BAR) == .Some(3 * BAR)
+        assert nearest_free(p, .Some(riff), rec_of(s, riff), 7 * BAR, BAR) == .Some(8 * BAR)
+        assert nearest_free(p, .Some(riff), rec_of(s, riff), 2 * BAR, BAR) == .Some(BAR)
+        // Dropped in the middle of the long clip, it lands in the bar before it.
+        send(mut s, lane_msg(low, .Down, 100, 0, false), player)
+        send(mut s, lane_msg(low, .Move, 100 + 5 * BAR, 0, false), player)
+        assert s.clip_drag is .Some(d) && d.now.start == 3 * BAR
+        send(mut s, lane_msg(low, .Up, 100 + 5 * BAR, 0, false), player)
+        assert rec_of(s, riff).start == 3 * BAR
+        assert !s.session.replica.project.overlaps(riff, rec_of(s, riff))
+        // The long clip has nowhere to go but where it is, or past everything.
+        send(mut s, lane_msg(low, .Down, 5 * BAR, 0, false), player)
+        send(mut s, lane_msg(low, .Move, 4 * BAR, 0, false), player)
+        send(mut s, lane_msg(low, .Up, 4 * BAR, 0, false), player)
+        assert rec_of(s, long).start == 4 * BAR && rec_of(s, mid).start == 2 * BAR
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a clip dragged to another lane goes to a track of its kind and no other" {
+    provide { std.sys.Host } {
+        let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
+        s.session.add_demo()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let rows = tracks(s.session.replica.project)
+        let (drums, low, pad) = (rows[0].id, rows[1].id, rows[2].id)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 7) else { assert false; return }
+        // Down a lane and a bar on: the pad's bar 9 is free.
+        send(mut s, lane_msg(low, .Down, 7 * BAR + 100, 0, false), player)
+        send(mut s, lane_msg(low, .Move, 8 * BAR + 100, 1, false), player)
+        assert s.clip_drag is .Some(d) && d.now.track == pad && d.now.start == 8 * BAR
+        send(mut s, lane_msg(low, .Up, 8 * BAR + 100, 1, false), player)
+        assert rec_of(s, riff).track == pad && rec_of(s, riff).start == 8 * BAR && s.armed == .Some(pad)
+        assert top_line(s) == "Moved clip · Bass bar 8 to Pad bar 9"
+        // Up two lanes are the drums: it stays on its own track.
+        send(mut s, lane_msg(pad, .Down, 8 * BAR + 100, 0, false), player)
+        send(mut s, lane_msg(pad, .Move, 9 * BAR + 100, -2, false), player)
+        assert s.clip_drag is .Some(d) && d.now.track == pad && d.now.start == 9 * BAR
+        send(mut s, lane_msg(pad, .Up, 9 * BAR + 100, -2, false), player)
+        assert rec_of(s, riff).track == pad && rec_of(s, riff).start == 9 * BAR
+        assert lane_clips(s.session.replica.project, drums).len() == 8
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "dragging a clip's right edge changes its steps, up to the next clip" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 0) else { assert false; return }
+        let _ = put_clip(mut s, low, 2 * BAR, 16, .Sixteenth)
+        let lines = s.session.replica.project.ledger.len()
+        // The last sixteenth of the clip is its edge.
+        send(mut s, lane_msg(low, .Down, BAR - 100, 0, false), player)
+        assert s.clip_drag is .Some(d) && d.grip is .Edge
+        send(mut s, lane_msg(low, .Move, BAR - 100 + 6 * STEP + 20, 0, false), player)
+        assert s.clip_drag is .Some(d) && d.now.count() == 22 && rec_of(s, riff).count() == 16
+        // Past the next clip: it stops where that one starts.
+        send(mut s, lane_msg(low, .Move, 4 * BAR, 0, false), player)
+        assert s.clip_drag is .Some(d) && d.now.count() == 32
+        send(mut s, lane_msg(low, .Up, 4 * BAR, 0, false), player)
+        assert rec_of(s, riff).count() == 32 && rec_of(s, riff).start == 0
+        assert s.session.replica.project.ledger.len() == lines + 1 && top_line(s) == "Set 32 steps · Bass bar 1"
+        // Shorter is always allowed, down to one step, and no note is lost.
+        send(mut s, lane_msg(low, .Down, 2 * BAR - 10, 0, false), player)
+        send(mut s, lane_msg(low, .Up, 0, 0, false), player)
+        assert rec_of(s, riff).count() == 1 && notes_in(s.session.replica.project, riff) == 6
+        // Anywhere else on a clip takes hold of all of it.
+        let .Some(other) = clip_at(s.session.replica.project, low, 2) else { assert false; return }
+        send(mut s, lane_msg(low, .Down, 2 * BAR + 2 * STEP, 0, false), player)
+        assert s.clip_drag is .Some(d) && d.grip is .Body && d.clip == .Some(other)
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "the timeline's keys: which they are, and what they send" {
+    let cmd = ui.Mods { cmd: true }
+    let len = ui.Mods { cmd: true, opt: true }
+    assert timeline_key(ui.KeyIn.Left, cmd) == .Some(Msg.NudgeClip { dir: .Left, beat: false })
+    assert timeline_key(ui.KeyIn.Right, ui.Mods { cmd: true, shift: true }) == .Some(Msg.NudgeClip { dir: .Right, beat: true })
+    assert timeline_key(ui.KeyIn.Up, cmd) == .Some(Msg.NudgeClip { dir: .Up, beat: false })
+    assert timeline_key(ui.KeyIn.Down, cmd) == .Some(Msg.NudgeClip { dir: .Down, beat: false })
+    assert timeline_key(ui.KeyIn.Right, len) == .Some(Msg.StretchClip { steps: 1 })
+    assert timeline_key(ui.KeyIn.Left, len) == .Some(Msg.StretchClip { steps: -1 })
+    assert timeline_key(ui.KeyIn.Right, ui.Mods { cmd: true, opt: true, shift: true }) == .Some(Msg.StretchClip { steps: 4 })
+    assert timeline_key(ui.KeyIn.Left, ui.Mods { cmd: true, opt: true, shift: true }) == .Some(Msg.StretchClip { steps: -4 })
+    assert timeline_key(ui.KeyIn.Backspace, cmd) == .Some(Msg.DeleteSelected)
+    // The plain arrows are the selection's, Option alone is the editor's, and no letter is a command.
+    assert timeline_key(ui.KeyIn.Left, ui.Mods {}) is .None && timeline_key(ui.KeyIn.Backspace, ui.Mods {}) is .None
+    assert timeline_key(ui.KeyIn.Left, ui.Mods { opt: true }) is .None && timeline_key(ui.KeyIn.Up, ui.Mods { opt: true, shift: true }) is .None
+    assert timeline_key(ui.KeyIn.Left, ui.Mods { shift: true }) is .None && timeline_key(ui.KeyIn.Up, len) is .None
+    assert timeline_key(ui.KeyIn.Char { ch: 100 }, cmd) is .None && timeline_key(ui.KeyIn.Char { ch: 100 }, len) is .None
+    assert W_KEY_MOVE_CLIP == "⌘←→" && W_KEY_STRETCH_CLIP == "⌥⌘←→"
+}
+
+test "keys move the selected clip, change its length, duplicate it and delete it" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 0) else { assert false; return }
+        let wall = put_clip(mut s, low, 2 * BAR, 16, .Sixteenth)
+        send(mut s, .Bar { track: low, bar: 0 }, player)
+        assert s.selected == .Some(riff)
+        // Right a bar, then right again: bar 3 is taken, so it goes past it.
+        send(mut s, .NudgeClip { dir: .Right, beat: false }, player)
+        assert rec_of(s, riff).start == BAR && top_line(s) == "Moved clip · Bass bar 1 to bar 2"
+        send(mut s, .NudgeClip { dir: .Right, beat: false }, player)
+        assert rec_of(s, riff).start == 3 * BAR
+        // Left by a beat would lie over bar 3's clip: it goes to the nearest place before it.
+        send(mut s, .NudgeClip { dir: .Left, beat: true }, player)
+        assert rec_of(s, riff).start == BAR
+        send(mut s, .StretchClip { steps: -4 }, player)
+        assert rec_of(s, riff).count() == 12 && top_line(s) == "Set 12 steps · Bass bar 2"
+        // Three beats long, it has a beat of room. From off the bar line, left by a bar
+        // is the bar line before.
+        send(mut s, .NudgeClip { dir: .Right, beat: true }, player)
+        assert rec_of(s, riff).start == BAR + BEAT && top_line(s) == "Moved clip · Bass bar 2 to bar 2 beat 2"
+        send(mut s, .NudgeClip { dir: .Left, beat: false }, player)
+        assert rec_of(s, riff).start == BAR
+        // At the start of the song there is no further left.
+        send(mut s, .NudgeClip { dir: .Left, beat: false }, player)
+        assert rec_of(s, riff).start == 0
+        let stuck = s.session.replica.project.ledger.len()
+        send(mut s, .NudgeClip { dir: .Left, beat: false }, player)
+        assert rec_of(s, riff).start == 0 && s.session.replica.project.ledger.len() == stuck
+        // Longer by a step and by four, and never into the next clip.
+        send(mut s, .StretchClip { steps: 1 }, player)
+        send(mut s, .StretchClip { steps: 4 }, player)
+        assert rec_of(s, riff).count() == 17
+        for _ in 0..8 { send(mut s, .StretchClip { steps: 4 }, player) }
+        assert rec_of(s, riff).count() == 32 && rec_of(s, wall).start == 2 * BAR
+        let lines = s.session.replica.project.ledger.len()
+        send(mut s, .StretchClip { steps: 1 }, player)
+        assert rec_of(s, riff).count() == 32 && s.session.replica.project.ledger.len() == lines
+        for _ in 0..40 { send(mut s, .StretchClip { steps: -1 }, player) }
+        assert rec_of(s, riff).count() == 1
+
+        // A copy goes straight after the clip, or after whatever is in the way.
+        send(mut s, .StretchClip { steps: 4 }, player)
+        send(mut s, .StretchClip { steps: 4 }, player)
+        send(mut s, .StretchClip { steps: 4 }, player)
+        assert rec_of(s, riff).count() == 13
+        send(mut s, .Duplicate, player)
+        let .Some(copy) = s.selected else { assert false; return }
+        assert copy != riff && rec_of(s, copy).start == 13 * STEP && rec_of(s, copy).count() == 13
+        assert top_line(s) == "Duplicated clip · Bass bar 1 to bar 1 beat 4.25"
+        assert notes_in(s.session.replica.project, copy) == 6
+        // The next copy does not fit before bar 3: it goes after the clip there.
+        send(mut s, .Duplicate, player)
+        let .Some(third) = s.selected else { assert false; return }
+        assert rec_of(s, third).start == 3 * BAR
+
+        // Arrows go from clip to clip in the order they start.
+        send(mut s, .Arrow { dir: .Left }, player)
+        assert s.selected == .Some(wall)
+        send(mut s, .Arrow { dir: .Left }, player)
+        assert s.selected == .Some(copy)
+        send(mut s, .Arrow { dir: .Left }, player)
+        send(mut s, .Arrow { dir: .Left }, player)
+        assert s.selected == .Some(riff)
+        send(mut s, .Arrow { dir: .Right }, player)
+        send(mut s, .Arrow { dir: .Right }, player)
+        send(mut s, .Arrow { dir: .Right }, player)
+        send(mut s, .Arrow { dir: .Right }, player)
+        assert s.selected == .Some(third)
+        // Up to the drums: their only clip, at bar 1.
+        send(mut s, .Arrow { dir: .Up }, player)
+        assert s.selected == clip_at(s.session.replica.project, tracks(s.session.replica.project)[0].id, 0)
+        send(mut s, .Arrow { dir: .Down }, player)
+        assert s.armed == .Some(low)
+
+        // Delete takes the selected clip, as one line that undo brings back.
+        s.selected = .Some(third)
+        send(mut s, .DeleteSelected, player)
+        assert s.session.replica.project.live_clip(third) is .None && s.selected is .None
+        assert top_line(s) == "Removed clip · Bass bar 4"
+        send(mut s, .Undo, player)
+        assert s.session.replica.project.live_clip(third) is .Some(_)
+        // There is one synth track: up and down have nowhere of its kind to take a clip.
+        s.selected = .Some(riff)
+        send(mut s, .NudgeClip { dir: .Up, beat: false }, player)
+        assert rec_of(s, riff).track == low
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a clip moved by key to another track lands at the nearest free place there" {
+    provide { std.sys.Host } {
+        let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
+        s.session.add_demo()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let rows = tracks(s.session.replica.project)
+        let (low, pad) = (rows[1].id, rows[2].id)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 7) else { assert false; return }
+        s.selected = .Some(riff)
+        // Up from the bass are the drums: no track of its kind there.
+        send(mut s, .NudgeClip { dir: .Up, beat: false }, player)
+        assert rec_of(s, riff).track == low
+        // Down is the pad, whose eight bars are taken: it lands on bar 9.
+        send(mut s, .NudgeClip { dir: .Down, beat: false }, player)
+        assert rec_of(s, riff).track == pad && rec_of(s, riff).start == 8 * BAR && s.armed == .Some(pad)
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a phrase played with the transport stopped is kept as it was played, in one clip" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(b.s)
+        at(mut b, 0, .SelectTrack { id: track }, player)
+        let .Some(first) = clip_at(b.s.session.replica.project, track, 0) else { assert false; return }
+        // No clip open: the phrase goes to the first free place.
+        b.s.selected = .None
+        let before = tick_notes(b.s.session.replica.project, first)
+
+        // Time starts at the first note, whenever that is. Held three 16ths.
+        let t0: u64 = 777_000
+        at(mut b, t0, .KeyDown { ch: KEY_A }, player)
+        at(mut b, t0 + 3 * F16, .KeyUp { ch: KEY_A }, player)
+        // 20 ticks late for step 4, and a tap too short to hear: it is given a length.
+        at(mut b, t0 + 4 * F16 + 500, .KeyDown { ch: KEY_S }, player)
+        at(mut b, t0 + 4 * F16 + 900, .KeyUp { ch: KEY_S }, player)
+        // 96 ticks ahead of the next bar's downbeat: it stays where it was played.
+        at(mut b, t0 + 16 * F16 - 2400, .KeyDown { ch: KEY_D }, player)
+        at(mut b, t0 + 17 * F16, .KeyUp { ch: KEY_D }, player)
+        // 80 ticks after step 7 of the second bar, still held when kept.
+        at(mut b, t0 + 23 * F16 + 2000, .KeyDown { ch: KEY_F }, player)
+        assert b.s.capture.count(track) == 4
+
+        at(mut b, t0 + 25 * F16, .Keep { bars: 2 }, player)
+        let p = b.s.session.replica.project
+        assert tick_notes(p, first) == before
+        // Two bars of sixteenths from bar 2, the first free place.
+        let .Some(kept) = b.s.selected else { assert false; return }
+        assert rec_of(b.s, kept).start == BAR && rec_of(b.s, kept).count() == 32 && rec_of(b.s, kept).size is .Sixteenth
+        assert tick_notes(p, kept) == [(45, 0, 720), (48, 980, KEEP_LEN_LEAST), (50, 3744, 336), (52, 5600, 400)]
+        assert p.off_grid(kept) == 3
+        // Kept notes leave the buffer.
+        assert b.s.capture.count(track) == 0
+        assert ledger_rows(b.s)[0].line == "Kept 4 notes · Bass bar 2" && b.s.status == "Kept 4 notes · Bass bar 2"
+
+        // The whole capture is one undo step, and one redo.
+        at(mut b, t0 + 26 * F16, .Undo, player)
+        assert b.s.session.replica.project.live_clip(kept) is .None && b.s.selected is .None
+        at(mut b, t0 + 26 * F16, .Redo, player)
+        assert tick_notes(b.s.session.replica.project, kept).len() == 4
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "stopped, a phrase goes into the open clip if it fits, else to the next free place" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(b.s)
+        at(mut b, 0, .Bar { track, bar: 3 }, player)
+        let .Some(open) = b.s.selected else { assert false; return }
+        let t0: u64 = 50_000
+        at(mut b, t0, .KeyDown { ch: KEY_A }, player)
+        at(mut b, t0 + F16, .KeyUp { ch: KEY_A }, player)
+        at(mut b, t0 + 18 * F16 + 1000, .KeyDown { ch: KEY_S }, player)
+        at(mut b, t0 + 19 * F16, .KeyUp { ch: KEY_S }, player)
+        // Kept long after the last note: still the bar that note was in. One bar fits the
+        // open clip, and the note is 40 ticks late in it.
+        at(mut b, t0 + 200 * F16, .Keep { bars: 1 }, player)
+        assert tick_notes(b.s.session.replica.project, open) == [(48, 2 * STEP + 40, 200)]
+        assert b.s.selected == .Some(open)
+
+        // After a long silence the next note starts a new phrase on a downbeat.
+        let t1 = t0 + 300 * F16 + 1234
+        at(mut b, t1, .KeyDown { ch: KEY_D }, player)
+        at(mut b, t1 + F16, .KeyUp { ch: KEY_D }, player)
+        at(mut b, t1 + 2 * F16, .Keep { bars: 4 }, player)
+        assert tick_notes(b.s.session.replica.project, open) == [(50, 0, STEP), (48, 2 * STEP + 40, 200)]
+        // Nothing left to keep: say so, change nothing.
+        let clock = b.s.session.replica.clock
+        at(mut b, t1 + 3 * F16, .Keep { bars: 1 }, player)
+        assert b.s.session.replica.clock == clock && b.s.status == "Nothing played on Bass"
+
+        // Two bars do not fit the open one-bar clip: a new clip at the next free place
+        // from its bar on, which is bar 5.
+        let t2 = t1 + 400 * F16
+        at(mut b, t2, .KeyDown { ch: KEY_A }, player)
+        at(mut b, t2 + F16, .KeyUp { ch: KEY_A }, player)
+        at(mut b, t2 + 20 * F16, .KeyDown { ch: KEY_S }, player)
+        at(mut b, t2 + 21 * F16, .KeyUp { ch: KEY_S }, player)
+        at(mut b, t2 + 22 * F16, .Keep { bars: 2 }, player)
+        let .Some(two) = b.s.selected else { assert false; return }
+        assert two != open && rec_of(b.s, two).start == 4 * BAR && rec_of(b.s, two).count() == 32
+        assert tick_notes(b.s.session.replica.project, two) == [(45, 0, STEP), (48, 20 * STEP, STEP)]
+
+        // A clip with no notes is no obstacle: the kept clip takes its place.
+        let drums = tracks(b.s.session.replica.project)[0].id
+        at(mut b, t2 + 30 * F16, .AddTrack { kind: .Synth }, player)
+        let .Some(blank) = b.s.selected else { assert false; return }
+        let keys = rec_of(b.s, blank).track
+        assert keys != drums && notes_in(b.s.session.replica.project, blank) == 0
+        let t3 = t2 + 500 * F16
+        at(mut b, t3, .KeyDown { ch: KEY_A }, player)
+        at(mut b, t3 + F16, .KeyUp { ch: KEY_A }, player)
+        at(mut b, t3 + 17 * F16, .KeyDown { ch: KEY_S }, player)
+        at(mut b, t3 + 18 * F16, .KeyUp { ch: KEY_S }, player)
+        at(mut b, t3 + 20 * F16, .Keep { bars: 2 }, player)
+        let .Some(took) = b.s.selected else { assert false; return }
+        assert took != blank && rec_of(b.s, took).start == 0 && rec_of(b.s, took).count() == 32
+        assert b.s.session.replica.project.live_clip(blank) is .None
+        assert lane_clips(b.s.session.replica.project, keys).len() == 1
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "played over the loop, a phrase lands where it was heard: a new clip if free, else what sounds there" {
+    provide { std.sys.Host } {
+        let b = bench()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(b.s.session.replica.project)[0].id
+        let low = bass(b.s)
+        // A bass clip at bar 4 makes the loop four bars long.
+        at(mut b, 0, .Bar { track: low, bar: 3 }, player)
+        at(mut b, 0, .SelectTrack { id: drums }, player)
+        at(mut b, 0, .TogglePlay, player)
+        // 1024 frames of latency are 40 ticks at 120 bpm: the playhead is that far ahead of the ears.
+        let lag: u64 = 40
+        // Heard 20 ticks after step 5 of bar 3, and 50 before the end of bar 3.
+        b.tick.store(2 * BAR + 5 * STEP + 20 + lag, .Release)
+        at(mut b, 500_000, .KeyDown { ch: KEY_A }, player)
+        at(mut b, 501_000, .KeyUp { ch: KEY_A }, player)
+        b.tick.store(3 * BAR - 50 + lag, .Release)
+        at(mut b, 500_000 + 11 * F16 - 1750, .KeyDown { ch: KEY_S }, player)
+        at(mut b, 500_000 + 11 * F16, .KeyUp { ch: KEY_S }, player)
+        // The last bar played is bar 4, which the second hit leads into. Two bars back from
+        // there are bars 3 and 4, free on the drums: one clip, each hit where it was heard.
+        at(mut b, 600_000, .Keep { bars: 2 }, player)
+        let .Some(kept) = b.s.selected else { assert false; return }
+        assert rec_of(b.s, kept).track == drums && rec_of(b.s, kept).start == 2 * BAR && rec_of(b.s, kept).count() == 32
+        assert tick_notes(b.s.session.replica.project, kept) == [(36, 5 * STEP + 20, STEP / 2), (38, BAR - 50, STEP / 2)]
+        assert ledger_rows(b.s)[0].line == "Kept 2 notes · Drums bar 3"
+
+        // Played over bar 1, where the beat is: the hit joins that clip, where it was heard.
+        let .Some(beat) = clip_at(b.s.session.replica.project, drums, 0) else { assert false; return }
+        let had = notes_in(b.s.session.replica.project, beat)
+        b.tick.store(9 * STEP + 33 + lag, .Release)
+        at(mut b, 700_000, .KeyDown { ch: KEY_D }, player)
+        at(mut b, 701_000, .KeyUp { ch: KEY_D }, player)
+        at(mut b, 800_000, .Keep { bars: 1 }, player)
+        assert notes_in(b.s.session.replica.project, beat) == had + 1 && b.s.selected == .Some(beat)
+        assert tick_notes(b.s.session.replica.project, beat).contains((39u8, 9 * STEP + 33, STEP / 2))
+        assert lane_clips(b.s.session.replica.project, drums).len() == 2
+
+        // The whole loop asked for: the last pass, from its top. Bar 1 is taken, so the
+        // hit in bar 1 joins the beat and the one in bar 2 gets a clip of its own there.
+        b.tick.store(BAR + 4 * STEP + 7 + lag, .Release)
+        at(mut b, 900_000, .KeyDown { ch: KEY_A }, player)
+        at(mut b, 901_000, .KeyUp { ch: KEY_A }, player)
+        b.tick.store(4 * BAR + 2 * STEP + lag, .Release)
+        at(mut b, 900_000 + 46 * F16, .KeyDown { ch: KEY_S }, player)
+        at(mut b, 901_000 + 46 * F16, .KeyUp { ch: KEY_S }, player)
+        at(mut b, 1_300_000, .Keep { bars: 4 }, player)
+        let .Some(gap) = clip_at(b.s.session.replica.project, drums, 1) else { assert false; return }
+        assert rec_of(b.s, gap).start == BAR && rec_of(b.s, gap).count() == 16
+        assert tick_notes(b.s.session.replica.project, gap) == [(36, 4 * STEP + 7, STEP / 2)]
+        assert tick_notes(b.s.session.replica.project, beat).contains((38u8, 2 * STEP, STEP / 2))
+        assert used_bars(b.s.session.replica.project) == 4
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "in the real window a clip is drawn from its start to its end, and a ring never lies over the next clip" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let low = bass(s)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 0) else { assert false; return }
+        // Twelve triplet eighths are a bar; four bars; half a bar from the third beat of bar 3.
+        let trip = put_clip(mut s, low, BAR, 12, .EighthTriplet)
+        let half = put_clip(mut s, low, 2 * BAR + 2 * BEAT, 8, .Sixteenth)
+        let long = put_clip(mut s, low, 4 * BAR, 64, .Sixteenth)
+        s.selected = .Some(trip)
+        for width in [WINDOW_W, 900.0f32] {
+            let w = laid_out(s, width, WINDOW_H)
+            let .Some(bar1) = w.rect_of(lane_node(1).child("ground").index(0)) else { assert false; return }
+            let .Some(bar2) = w.rect_of(lane_node(1).child("ground").index(1)) else { assert false; return }
+            let .Some(bar8) = w.rect_of(lane_node(1).child("ground").index(7)) else { assert false; return }
+            // Eight bars used: twelve are shown, and the last ends at the page's edge.
+            assert shown_bars(s.session.replica.project) == 12
+            let .Some(last) = w.rect_of(lane_node(1).child("ground").index(11)) else { assert false; return }
+            let pitch = bar2.x - bar1.x
+            assert std.f32.abs(bar1.x - (side_w(width) + EDGE + HEAD_W + GAP)) < 0.5 && std.f32.abs(last.x + last.w - (width - EDGE)) < 0.5
+            let .Some(a) = w.rect_of(clip_node(1, riff).child("ring").child("clip")) else { assert false; return }
+            let .Some(t) = w.rect_of(clip_node(1, trip).child("ring").child("clip")) else { assert false; return }
+            let .Some(h) = w.rect_of(clip_node(1, half).child("ring").child("clip")) else { assert false; return }
+            let .Some(l) = w.rect_of(clip_node(1, long).child("ring").child("clip")) else { assert false; return }
+            // Each starts on its own tick's x and is as wide as its steps, less the trim.
+            assert std.f32.abs(a.x - bar1.x) < 0.5 && std.f32.abs(t.x - bar2.x) < 0.5
+            assert std.f32.abs(a.w - (pitch - GAP - CLIP_TRIM)) < 0.5 && std.f32.abs(t.w - a.w) < 0.5
+            assert std.f32.abs(h.x - (bar1.x + 2.5 * pitch)) < 0.5 && std.f32.abs(h.w - (pitch / 2.0 - GAP - CLIP_TRIM)) < 0.5
+            assert std.f32.abs(l.x - (bar1.x + 4.0 * pitch)) < 0.5 && std.f32.abs(l.x + l.w - (bar8.x + bar8.w - CLIP_TRIM)) < 0.5
+            // The selected clip's ring stands clear of it, and of the clips either side.
+            let .Some(ring) = w.rect_of(clip_node(1, trip).child("ring")) else { assert false; return }
+            assert std.f32.abs(ring.x - (t.x - 2.0 * RING)) < 0.5 && std.f32.abs(ring.x + ring.w - (t.x + t.w + 2.0 * RING)) < 0.5
+            assert ring.x >= a.x + a.w && ring.x + ring.w <= h.x && ring.h <= TOUCH
+            // The first clip's ring has room before bar 1, inside the lane.
+            let .Some(lane) = w.rect_of(lane_node(1)) else { assert false; return }
+            let .Some(first) = w.rect_of(clip_node(1, riff).child("ring")) else { assert false; return }
+            assert first.x >= lane.x && lane.h == TOUCH
+        }
+        // What the keys do to it is printed beside the bar numbers.
+        let w = laid_out(s, WINDOW_W, WINDOW_H)
+        let gutter = main_node().child("timeline").child("ruler").child("gutter")
+        let .Some(g) = w.rect_of(gutter) else { assert false; return }
+        let .Some(k) = w.rect_of(gutter.child("len-k")) else { assert false; return }
+        assert g.h == RULER_H && k.x + k.w <= g.x + g.w && k.y >= g.y && k.y + k.h <= g.y + g.h + 0.5
+    }
+}
+
+test "a clip cut short by a later one shows the part that is not heard, and its notes there are not drawn" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let low = bass(s)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 0) else { assert false; return }
+        // The riff grows to two bars; a clip starts half way through its first.
+        s.session.edit(.Clip { id: riff, rec: stem.model.ClipRec { steps: 32, ..rec_of(s, riff) } })
+        let cut = put_clip(mut s, low, 2 * BEAT, 8, .Sixteenth)
+        assert s.session.replica.project.heard_ends().get_cloned(riff) == .Some(2 * BEAT)
+        let w = laid_out(s, WINDOW_W, WINDOW_H)
+        let .Some(bar1) = w.rect_of(lane_node(1).child("ground").index(0)) else { assert false; return }
+        let .Some(bar2) = w.rect_of(lane_node(1).child("ground").index(1)) else { assert false; return }
+        let pitch = bar2.x - bar1.x
+        let .Some(heard) = w.rect_of(clip_node(1, riff).child("ring").child("clip")) else { assert false; return }
+        let .Some(over) = w.rect_of(clip_node(1, cut).child("ring").child("clip")) else { assert false; return }
+        let tail = lane_node(1).child("clips").child("in").child("t").index(clip_key(riff)).child("rest")
+        let .Some(rest) = w.rect_of(tail) else { assert false; return }
+        // Heard up to where the later clip starts; the rest is a strip to its true end.
+        assert std.f32.abs(heard.x - bar1.x) < 0.5 && heard.x + heard.w < over.x
+        assert std.f32.abs(rest.x - (heard.x + heard.w)) < 0.5 && std.f32.abs(rest.x + rest.w - (bar1.x + 2.0 * pitch - GAP - CLIP_TRIM)) < 0.5
+        assert rest.h == MINI_H && rest.y >= heard.y - 0.5
+        // A whole clip has no such strip.
+        assert w.rect_of(lane_node(1).child("clips").child("in").child("t").index(clip_key(cut))) is .None
+        // Three of the riff's six notes start in its first half-bar: only they are ticked.
+        assert clip_ticks(s.session.replica.project, riff, 2 * BEAT).len() == 3
+    }
+}
+
+test "in the real window: a press makes a clip, a drag moves one and shows where it lands, Shift snaps to the beat" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let tick = std.sync.Atomic.new(0u64)
+        let clock = std.sync.Atomic.new(0u64)
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        let .Some(riff) = clip_at(s.session.replica.project, low, 0) else { assert false; return }
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, WINDOW_W, WINDOW_H)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        let .Some(bar1) = w.rect_of(lane_node(1).child("ground").index(0)) else { assert false; return }
+        let .Some(bar2) = w.rect_of(lane_node(1).child("ground").index(1)) else { assert false; return }
+        let pitch = bar2.x - bar1.x
+        let y = ((bar1.y + bar1.h / 2.0) * 16.0).to_i32()
+
+        // A press in the middle of bar 4 makes a clip that fills bar 4.
+        let x = ((bar1.x + 3.5 * pitch) * 16.0).to_i32()
+        let _ = sh.route_event_with(host(ui.engine.EV_DOWN, 0, x, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        assert s.clip_drag is .Some(d) && d.clip is .None && d.now.start == 3 * BAR
+        // Where it will be is drawn before it is made.
+        assert w.rect_of(lane_node(1).child("clips").child("in").child("new")) is .Some(_)
+        let _ = sh.route_event_with(host(ui.engine.EV_UP, 0, x, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        let .Some(made) = s.selected else { assert false; return }
+        assert made != riff && rec_of(s, made).start == 3 * BAR && s.clip_drag is .None
+        assert w.rect_of(clip_node(1, made).child("ring").child("clip")) is .Some(_)
+
+        // The riff, pressed near its start and dragged a bar and a third to the right.
+        let x0 = ((bar1.x + 0.2 * pitch) * 16.0).to_i32()
+        let x1 = ((bar1.x + 1.53 * pitch) * 16.0).to_i32()
+        let lines = s.session.replica.project.ledger.len()
+        let _ = sh.route_event_with(host(ui.engine.EV_DOWN, 0, x0, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        assert s.selected == .Some(riff) && s.clip_drag is .Some(d) && d.grip is .Body
+        let _ = sh.route_event_with(host(ui.engine.EV_MOVE, 0, (x0 + x1) / 2, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        let _ = sh.route_event_with(host(ui.engine.EV_MOVE, 0, x1, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        assert s.clip_drag is .Some(d) && d.moved && d.now.start == BAR && rec_of(s, riff).start == 0
+        // It is drawn where it will land, and where it came from is marked.
+        let .Some(shown) = w.rect_of(clip_node(1, riff).child("ring").child("clip")) else { assert false; return }
+        assert std.f32.abs(shown.x - (bar1.x + pitch)) < 0.5
+        let .Some(from) = w.rect_of(lane_node(1).child("clips").child("in").child("from").child("ring").child("clip")) else { assert false; return }
+        assert std.f32.abs(from.x - bar1.x) < 0.5
+        // Shift, held as it is let go: the nearest beat, a third of a bar on.
+        // The host's modifier bits: cmd 1, shift 2, opt 4, ctrl 8.
+        let shift = 2u32
+        let _ = sh.route_event_with(host(ui.engine.EV_MOVE, shift, x1, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        assert s.clip_drag is .Some(d) && d.now.start == BAR + BEAT
+        let _ = sh.route_event_with(host(ui.engine.EV_UP, shift, x1, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        assert rec_of(s, riff).start == BAR + BEAT && s.clip_drag is .None
+        assert s.session.replica.project.ledger.len() == lines + 1
+        assert w.rect_of(lane_node(1).child("clips").child("in").child("from")) is .None
+
+        // Its right edge, dragged left by a quarter of a bar: four steps fewer.
+        let .Some(now) = w.rect_of(clip_node(1, riff).child("ring").child("clip")) else { assert false; return }
+        let e0 = ((now.x + now.w - 2.0) * 16.0).to_i32()
+        let e1 = ((now.x + now.w - 2.0 - pitch / 4.0) * 16.0).to_i32()
+        let _ = sh.route_event_with(host(ui.engine.EV_DOWN, 0, e0, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        assert s.clip_drag is .Some(d) && d.grip is .Edge
+        let _ = sh.route_event_with(host(ui.engine.EV_MOVE, 0, e1, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        let _ = sh.route_event_with(host(ui.engine.EV_UP, 0, e1, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        assert rec_of(s, riff).count() == 12 && rec_of(s, riff).start == BAR + BEAT
+
+        // The keys reach it: ⌘← moves it back to the bar line, ⌥⌘→ gives it a step.
+        w.input_with(mut s, .Key { key: .Left, mods: ui.Mods { cmd: true } }, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        assert rec_of(s, riff).start == BAR
+        w.input_with(mut s, .Key { key: .Right, mods: ui.Mods { cmd: true, opt: true } }, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        assert rec_of(s, riff).count() == 13
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a playhead crosses its lane where it is, and a press under it still reaches the lane" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let tick = std.sync.Atomic.new(0u64)
+        let clock = std.sync.Atomic.new(0u64)
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(s)
+        s.playing = true
+        s.tick = BAR + BAR / 2
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, 1180.0, 860.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        let .Some(bar2) = w.rect_of(lane_node(1).child("ground").index(1)) else { assert false; return }
+        let .Some(line) = w.rect_of(lane_node(1).child("now").index(0).child("line")) else { assert false; return }
+        // Half way through bar 2, in every track's lane.
+        assert line.w == RING && std.f32.abs(line.x - (bar2.x + bar2.w / 2.0)) < 2.0 && line.h == TOUCH
+        assert w.rect_of(lane_node(0).child("now").index(0).child("line")) is .Some(_)
+        let x = ((line.x + 1.0) * 16.0).to_i32()
+        let y = ((line.y + line.h / 2.0) * 16.0).to_i32()
+        let _ = sh.route_event_with(host(ui.engine.EV_DOWN, 0, x, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        let _ = sh.route_event_with(host(ui.engine.EV_UP, 0, x, y), mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, move msg, mut cmds, player, tick, clock)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        let .Some(open) = s.selected else { assert false; return }
+        assert clip_place(s.session.replica.project, open) == .Some((track, 1))
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "a song longer than sixteen bars is shown a page at a time, and the page follows the selection" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        assert pages(s.session.replica.project) == 1 && page_from(s) == 0
+        assert laid_out(s, WINDOW_W, WINDOW_H).rect_of(main_node().child("timeline").child("pages")) is .None
+        // A clip that runs from bar 16 into bar 17.
+        let far = put_clip(mut s, low, 15 * BAR + 2 * BEAT, 16, .Sixteenth)
+        assert song_room(s.session.replica.project) == 20 && shown_bars(s.session.replica.project) == 16 && pages(s.session.replica.project) == 2
+        let one = laid_out(s, WINDOW_W, WINDOW_H)
+        let .Some(back) = one.rect_of(main_node().child("timeline").child("pages").child("back")) else { assert false; return }
+        assert back.w == TOUCH && back.h == TOUCH
+        // On the first page it runs to the right edge; on the second it comes in from the left.
+        let .Some(bar16) = one.rect_of(lane_node(1).child("ground").index(15)) else { assert false; return }
+        let .Some(a) = one.rect_of(clip_node(1, far).child("ring").child("clip")) else { assert false; return }
+        assert std.f32.abs(a.x - (bar16.x + (bar16.w + GAP) / 2.0)) < 0.5 && a.x + a.w <= bar16.x + bar16.w + 0.5
+        send(mut s, .Page { next: true }, player)
+        assert page_from(s) == 16
+        let two = laid_out(s, WINDOW_W, WINDOW_H)
+        let .Some(bar17) = two.rect_of(lane_node(1).child("ground").index(0)) else { assert false; return }
+        let .Some(b) = two.rect_of(clip_node(1, far).child("ring").child("clip")) else { assert false; return }
+        assert std.f32.abs(b.x - bar17.x) < 0.5 && b.w < bar17.w
+        send(mut s, .Page { next: true }, player)
+        assert page_from(s) == 16
+        // A press at the start of the second page is bar 17.
+        let third = bar17.x
+        assert third > 0.0
+        send(mut s, lane_msg(low, .Down, 17 * BAR + 10, 0, false), player)
+        send(mut s, lane_msg(low, .Up, 17 * BAR + 10, 0, false), player)
+        let .Some(made) = s.selected else { assert false; return }
+        assert rec_of(s, made).start == 17 * BAR
+        // Selecting a clip on the first page turns back to it.
+        send(mut s, .Arrow { dir: .Left }, player)
+        assert s.selected == .Some(far) && page_from(s) == 0
+        send(mut s, .Arrow { dir: .Right }, player)
+        assert page_from(s) == 16
+        send(mut s, .Page { next: false }, player)
+        assert page_from(s) == 0
+        // Nothing reaches past the end of the song.
+        let p = s.session.replica.project
+        assert !clip_fits(p, .None, stem.model.ClipRec { track: low, start: SONG_TICKS - BAR + STEP })
+        assert clip_fits(p, .None, stem.model.ClipRec { track: low, start: SONG_TICKS - BAR })
+        assert new_place(lane_clips(p, low), low, SONG_TICKS + 5, BAR) is .None
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}

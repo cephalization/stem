@@ -28,16 +28,17 @@ pub const LEDGER_TRACK: str = "Track"
 /// `6 notes`, `1 note`.
 pub fn words_notes(count: u64) -> str { if count == 1 { "1 note" } else { "$count notes" } }
 
-/// A clip, told by its track and where it starts: `Bass bar 7`, and with the beat when
-/// it does not start in the bar's first, `Bass bar 7.3`. `start` is in ticks.
-pub fn words_clip(track: str, start: u64) -> str { "$track ${words_start(start)}" }
+/// A clip, told by its track and where it starts: `Bass bar 7` on a bar line, else with
+/// the beat, `Bass bar 7 beat 3`, `Bass bar 7 beat 2.5`. `start` is in ticks. The words
+/// are the script package's, so a person's line and the agent's name a clip the same way.
+pub fn words_clip(track: str, start: u64) -> str { stem.script.clip_name(track, start) }
 
-/// `bar 7`, `bar 7.3`: the bar a tick is in, and its beat when that is not the first.
-pub fn words_start(start: u64) -> str {
-    let bar = start / BAR + 1
-    let beat = start % BAR / stem.model.PPQ + 1
-    if beat == 1 { "bar $bar" } else { "bar $bar.$beat" }
-}
+/// The line for a clip moved by hand: `Moved clip · Bass bar 1 to bar 5`,
+/// `Moved clip · Bass bar 1 to Pad bar 2`. The same line a script's move writes.
+pub fn words_moved(track: str, start: u64, to_track: str, to_start: u64) -> str { stem.script.line_clip_moved(track, start, to_track, to_start) }
+
+/// The line for a clip given more or fewer steps by hand: `Set 32 steps · Bass bar 1`.
+pub fn words_resized(steps: u64, track: str, start: u64) -> str { stem.script.line_steps(steps, words_clip(track, start)) }
 
 /// `3 tracks`.
 pub fn words_tracks(count: u64) -> str { if count == 1 { "1 track" } else { "$count tracks" } }
@@ -104,8 +105,8 @@ pub fn words_notes_line(did: Did, count: u64, place: str) -> str {
     }
 }
 
-/// The line for a copied clip: `Duplicated clip · Bass bar 5`. `start` is where the copy is.
-pub fn words_duplicated(track: str, start: u64) -> str { "Duplicated clip · ${words_clip(track, start)}" }
+/// The line for a copied clip: `Duplicated clip · Bass bar 1 to bar 5`.
+pub fn words_duplicated(track: str, start: u64, to_start: u64) -> str { "Duplicated clip · ${words_clip(track, start)} to ${stem.script.spot_name(to_start)}" }
 
 /// The line for a played phrase that was kept: `Kept 4 notes · Bass bar 2`. `start` is
 /// where the first clip it landed in starts.

@@ -293,6 +293,7 @@ priv fn lane_pointer(mut s: State, track: stem.model.Id, phase: LanePhase, tick:
             let next = stem.model.ClipRec { track: d.now.track, start: d.now.start, steps: d.now.steps, ..was }
             if !d.moved || next == was { return }
             edit(mut s, .Clip { id, rec: next })
+            s.pending_line = clip_line(s.session.replica.project, was, next)
             select(mut s, .Some(id))
             resync(s, player)
         }
@@ -376,6 +377,7 @@ priv fn nudge(mut s: State, dir: Dir, beat: bool, player: std.sync.Mutex<stem.en
     }
     let .Some(next) = to else { return }
     edit(mut s, .Clip { id: clip, rec: next })
+    s.pending_line = clip_line(s.session.replica.project, rec, next)
     select(mut s, .Some(clip))
     resync(s, player)
 }
@@ -392,7 +394,17 @@ priv fn stretch(mut s: State, by: i32, player: std.sync.Mutex<stem.engine.Player
     if steps == rec.count() { return }
     let edits = p.set_steps_edits(clip, steps)
     edit_many(mut s, move edits)
+    s.pending_line = words_resized(steps, track_name(s.session.replica.project, rec.track), rec.start)
     resync(s, player)
+}
+
+/// The ledger line for a clip moved or given a new length by hand.
+priv fn clip_line(p: stem.model.Project, was: stem.model.ClipRec, now: stem.model.ClipRec) -> str {
+    if was.track != now.track || was.start != now.start {
+        words_moved(track_name(p, was.track), was.start, track_name(p, now.track), now.start)
+    } else {
+        words_resized(now.count(), track_name(p, now.track), now.start)
+    }
 }
 
 /// Copies the selected clip into the next free place after itself: straight after it, or
@@ -423,7 +435,7 @@ priv fn duplicate(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
         bodies.push(.Note { id, rec: stem.model.NoteRec { clip: copy, ..n.1 } })
     }
     edit_many(mut s, move bodies)
-    s.pending_line = words_duplicated(track_name(s.session.replica.project, rec.track), dest)
+    s.pending_line = words_duplicated(track_name(s.session.replica.project, rec.track), rec.start, dest)
     select(mut s, .Some(copy))
     resync(s, player)
 }
@@ -507,23 +519,25 @@ priv fn arrow(mut s: State, dir: Dir) {
     }
 }
 
-/// What a key does to the selected clip, if it is one of the timeline's: ⌥ with an arrow
-/// moves it (with ⇧, by a beat), ⌘ with ← and → takes and gives a step (with ⇧, four),
-/// ⌘⌫ deletes it. No bare letter: the home row plays.
+/// What a key does to the selected clip, if it is one of the timeline's: ⌘ with an arrow
+/// moves it (by a bar, by a beat with Shift; up and down to the next track of its kind),
+/// ⌥⌘ with left or right changes its length by a step (four with Shift), ⌘⌫ deletes it.
+/// No bare letter: the home row plays. Option alone with an arrow is the editor's.
 pub fn timeline_key(key: ui.KeyIn, mods: ui.Mods) -> Option<Msg> {
-    if mods.ctrl || mods.cmd == mods.opt { return .None }
+    if mods.ctrl || !mods.cmd { return .None }
+    // With Option as well, the arrows change the clip's length.
     if mods.opt {
         return match key {
-            ui.KeyIn.Left => .Some(Msg.NudgeClip { dir: .Left, beat: mods.shift }),
-            ui.KeyIn.Right => .Some(Msg.NudgeClip { dir: .Right, beat: mods.shift }),
-            ui.KeyIn.Up => if mods.shift { .None } else { .Some(Msg.NudgeClip { dir: .Up, beat: false }) },
-            ui.KeyIn.Down => if mods.shift { .None } else { .Some(Msg.NudgeClip { dir: .Down, beat: false }) },
+            ui.KeyIn.Left => .Some(Msg.StretchClip { steps: if mods.shift { -4 } else { -1 } }),
+            ui.KeyIn.Right => .Some(Msg.StretchClip { steps: if mods.shift { 4 } else { 1 } }),
             _ => .None,
         }
     }
     match key {
-        ui.KeyIn.Left => .Some(Msg.StretchClip { steps: if mods.shift { -4 } else { -1 } }),
-        ui.KeyIn.Right => .Some(Msg.StretchClip { steps: if mods.shift { 4 } else { 1 } }),
+        ui.KeyIn.Left => .Some(Msg.NudgeClip { dir: .Left, beat: mods.shift }),
+        ui.KeyIn.Right => .Some(Msg.NudgeClip { dir: .Right, beat: mods.shift }),
+        ui.KeyIn.Up => if mods.shift { .None } else { .Some(Msg.NudgeClip { dir: .Up, beat: false }) },
+        ui.KeyIn.Down => if mods.shift { .None } else { .Some(Msg.NudgeClip { dir: .Down, beat: false }) },
         ui.KeyIn.Backspace | ui.KeyIn.Delete => if mods.shift { .None } else { .Some(Msg.DeleteSelected) },
         _ => .None,
     }
