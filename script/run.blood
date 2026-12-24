@@ -1,0 +1,197 @@
+namespace stem.script
+
+/// Who is asking. New tracks, clips and notes get ids `Id { client, seq }` counting up from
+/// `next_seq`: pass the asking replica's `client` and `next_seq`, and afterwards set its
+/// `next_seq` to `Run.next_seq` before committing the edits.
+@derive(Copy)
+pub struct Context { pub client: u32, pub next_seq: u32 }
+
+/// What stops a script that has gone wrong. The defaults suit a script a model wrote for
+/// one request: they stop a runaway loop in well under a second.
+@derive(Copy)
+pub struct Limits {
+    /// VM instructions. The limit that makes a run repeatable: it does not depend on the machine.
+    pub max_steps: u64 = 2_000_000
+    /// Wall time, by the caller's clock: a backstop for slow built-ins that take few steps.
+    pub timeout_ms: u64 = 1_000
+    /// Bytes of `console.log` output kept; lines past it are dropped.
+    pub max_output_bytes: u64 = 16_384
+    /// Edits one run may make.
+    pub max_edits: u64 = 20_000
+    pub max_source_bytes: u64 = 65_536
+    pub max_heap_bytes: u64 = 16_777_216
+}
+
+/// A finished run. Nothing has been changed yet: commit `edits` in order to apply it.
+pub struct Run {
+    /// The changes, in the order the script made them. Each was applied to the working copy
+    /// as it was made, so later ones may build on earlier ones.
+    pub edits: Vec<stem.model.Body>
+    /// What changed, one plain line per `song` call that changed something.
+    pub lines: Vec<str>
+    /// What the script printed with `console.log`.
+    pub console: Vec<str>
+    /// The value the script returned, as text; empty if it returned nothing.
+    pub result: str
+    /// The first unused id counter for `Context.client`.
+    pub next_seq: u32
+    pub duration_ns: u64
+    /// The project as the script left it: the snapshot with `edits` applied.
+    pub after: stem.model.Project
+}
+
+@derive(Copy, Eq)
+pub enum ErrorKind {
+    /// The script is not valid PsychoScript.
+    Syntax,
+    /// It ran too long, used too much memory or made too many edits.
+    Limit,
+    /// A `song` call named a track, clip, sound or drum piece that is not there.
+    NotFound,
+    /// A `song` call was given a value it cannot use.
+    BadValue,
+    /// Anything else the script threw and did not catch, including the use of something a
+    /// script is not given (the clock, randomness, the network, files, modules).
+    Script,
+}
+
+/// A run that failed. No edits come back: a script applies whole or not at all.
+pub struct RunError {
+    pub kind: ErrorKind
+    pub message: str
+    /// The line of the script it happened on, from 1, when the VM knows it.
+    pub line: Option<u32>
+    pub console: Vec<str>
+    pub duration_ns: u64
+}
+
+priv const HOST_PREFIX: str = "__song_"
+priv const NO_CLOCK: str = "A script cannot read the clock."
+priv const NO_RANDOM: str = "A script cannot use random numbers. Vary values by step or bar instead."
+
+/// Where the working copy lives while the VM runs: the VM reaches its host through a
+/// service, and a service keeps state in a layer.
+priv service Booth {
+    fn open(ops: Vec<stem.model.Op>, ctx: Context, limits: Limits)
+    fn call(name: str, args: Vec<ps.Value>) -> ps.Return
+    fn close() -> Desk
+}
+
+priv layer Booth.Live(): Booth {
+    let st: std.sync.Shared<std.sync.Mutex<Desk>> = std.sync.Shared.new_mutex<Desk>(desk_empty())
+
+    fn open(ops: Vec<stem.model.Op>, ctx: Context, limits: Limits) {
+        std.sync.Shared.with_mutex<Desk, ()>(st, |mut d: Desk| { d = desk_open(ops, ctx, limits) })
+    }
+    fn call(name: str, args: Vec<ps.Value>) -> ps.Return {
+        std.sync.Shared.with_mutex<Desk, ps.Return>(st, |mut d: Desk| -> ps.Return { desk_call(mut d, name, args) })
+    }
+    fn close() -> Desk {
+        std.sync.Shared.with_mutex<Desk, Desk>(st, |mut d: Desk| -> Desk { std.mem.replace(mut d, desk_empty()) })
+    }
+}
+
+priv fn known(name: str) -> bool {
+    for f in FUNCTIONS { if f == name { return true } }
+    false
+}
+
+/// All a script can reach outside itself: the `song` functions. No modules, no network.
+priv layer SongHost: ps.Host needs { Booth } {
+    fn call(name: str, args: Vec<ps.Value>) -> ps.Return { Booth.call(name, args) }
+    fn decide(_d: ps.Decision) -> ps.Verdict { ps.Verdict.Allow }
+    fn derive(_d: ps.Derivation) -> ps.Derived { ps.Derived.Allow }
+    fn resolve(_ns: str, path: Vec<str>) -> ps.Resolved {
+        if path.len() == 1 && known(path[0]) {
+            return ps.Resolved.Bind { global: "globalThis", member: "${HOST_PREFIX}${path[0]}", leading: [] }
+        }
+        ps.Resolved.Missing { failure: ps.failure(KIND_NOT_FOUND, "song.${std.text.join(path, ".")} is not a function. song has: ${list(FUNCTIONS.to_vec())}.") }
+    }
+    fn module(_name: str) -> ps.ModuleSource {
+        ps.ModuleSource.Missing { failure: ps.failure("Forbidden", "A script cannot load modules. Everything it can use is on song.") }
+    }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse {
+        ps.FetchResponse.Err { kind: "Forbidden", message: "A script cannot use the network." }
+    }
+}
+
+priv fn spec_for(limits: Limits) -> ps.RunSpec {
+    let globals: Vec<ps.Global> = []
+    for f in FUNCTIONS { globals.push(ps.Global.HostFn { name: "${HOST_PREFIX}${f}" }) }
+    globals.push(ps.Global.Namespace { name: "song" })
+    ps.RunSpec {
+        mode: ps.Mode.Plan { no_clock: NO_CLOCK, no_random: NO_RANDOM },
+        globals: move globals,
+        limits: ps.Limits {
+            timeout_ms: .Some(limits.timeout_ms),
+            max_steps: .Some(limits.max_steps),
+            max_output_bytes: .Some(limits.max_output_bytes),
+            max_source_bytes: .Some(limits.max_source_bytes),
+            max_heap_bytes: .Some(limits.max_heap_bytes),
+            ..ps.limits_default()
+        },
+        ..ps.run_spec_default()
+    }
+}
+
+priv fn kind_of(vm_kind: str) -> ErrorKind {
+    if vm_kind == "ParseError" || vm_kind == "UnsupportedSyntax" { return .Syntax }
+    if vm_kind == KIND_NOT_FOUND { return .NotFound }
+    if vm_kind == KIND_BAD_VALUE { return .BadValue }
+    if vm_kind == KIND_LIMIT || vm_kind.ends_with("Exceeded") || vm_kind == "Truncated" { return .Limit }
+    .Script
+}
+
+/// A limit stop in plain words: the VM's own name its settings, which mean nothing here.
+priv fn limit_text(vm_kind: str, message: str) -> str {
+    if vm_kind == "StepExceeded" || vm_kind == "TimeoutExceeded" || vm_kind == "SliceExceeded" { return "The script ran too long and was stopped." }
+    if vm_kind == "MemoryLimitExceeded" || vm_kind == "ObjectLimitExceeded" || vm_kind == "StringLimitExceeded" { return "The script used too much memory and was stopped." }
+    headline(message)
+}
+
+/// The first line of a VM message, without the stack under it or a leading "Error: ".
+priv fn headline(message: str) -> str {
+    let first = match message.lines().get_view(0) {
+        .Some(l) => l.trim(),
+        .None => "",
+    }
+    if first.starts_with("Error: ") { return first[7..first.len()].clone() }
+    first
+}
+
+/// Runs `code` against a copy of `project` and returns the edits it made, or why it failed.
+///
+/// The script can call the `song` functions and nothing else: it has no clock, randomness,
+/// network, files or modules, so the same script on the same project gives the same edits.
+/// `project` itself is not touched. This allocates and can take milliseconds: never call it
+/// on the audio thread. The clock is used to stop a run at `limits.timeout_ms` and to time it.
+pub fn run(project: stem.model.Project, code: str, ctx: Context, limits: Limits) -> Result<Run, RunError> needs { std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    let ops = project.snapshot()
+    let spec = spec_for(limits)
+    let script = ps.Script { name: "script", code: code.clone() }
+    let (out, desk) = provide { Booth.Live, SongHost, ps.InternalSecrets } {
+        Booth.open(ops, ctx, limits)
+        let out = ps.run_pure(spec, script)
+        (out, Booth.close())
+    }
+    let duration_ns = std.sys.Clock.now() - began
+    let console = out.logs.clone()
+    match out.result {
+        ps.RunResult.Failed { error } => .Err(RunError {
+            kind: kind_of(error.kind),
+            message: if kind_of(error.kind) is .Limit { limit_text(error.kind, error.message) } else { headline(error.message) },
+            line: if error.located && error.line > 0 { .Some(error.line) } else { .None },
+            console: move console,
+            duration_ns,
+        }),
+        ps.RunResult.Done { value } => {
+            if desk.over {
+                return .Err(RunError { kind: .Limit, message: "The script made more than ${limits.max_edits} edits.", line: .None, console: move console, duration_ns })
+            }
+            let result = if value is ps.Value.Undefined { "" } else { show(value) }
+            let Desk { project: after, edits, lines, next_seq, .. } = move desk
+            .Ok(Run { edits, lines, console: move console, result, next_seq, duration_ns, after })
+        }
+    }
+}

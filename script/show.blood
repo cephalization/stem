@@ -1,0 +1,49 @@
+namespace stem.script
+
+priv const SHOW_MOST: u64 = 120
+
+priv fn show_into(v: ps.Value, mut out: str) {
+    if out.len() > SHOW_MOST { return }
+    match v {
+        ps.Value.Undefined => out.push("undefined"),
+        ps.Value.Null => out.push("null"),
+        ps.Value.Bool { value } => out.push(if value { "true" } else { "false" }),
+        ps.Value.Number { value } => {
+            if std.f64.is_finite(value) { std.text.push_f64_trimmed(mut out, value, 3) } else { out.push("NaN") }
+        }
+        ps.Value.Str { value, .. } => out.push("\"${value}\""),
+        ps.Value.Array { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(", ") }
+                show_into(items[i], mut out)
+            }
+            out.push("]")
+        }
+        ps.Value.Object { keys, values } => {
+            out.push("{")
+            for i in 0..keys.len() {
+                out.push(if i > 0 { ", " } else { " " })
+                out.push("${keys[i]}: ")
+                show_into(values[i], mut out)
+            }
+            out.push(if keys.is_empty() { "}" } else { " }" })
+        }
+        ps.Value.Labeled { value, .. } => show_into(value, mut out),
+        ps.Value.Function => out.push("a function"),
+        ps.Value.Hole => out.push("undefined"),
+        _ => out.push("an object"),
+    }
+}
+
+/// A value as a script would write it, cut short if it is long: for error messages and for
+/// the value a script returns.
+pub fn show(v: ps.Value) -> str {
+    let out = ""
+    show_into(v, mut out)
+    if out.len() > SHOW_MOST {
+        let cut = out.floor_char_boundary(SHOW_MOST)
+        return "${out[0..cut]}…"
+    }
+    out
+}

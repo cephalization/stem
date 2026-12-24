@@ -10,3 +10,4 @@ build stem.server.main stem-server
 build stem.cli.main stem-cli
 build stem.render.main stem-render
 build stem.llm.ask.main stem-ask
+build stem.script.tool.main stem-script

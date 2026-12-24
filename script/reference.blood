@@ -1,0 +1,135 @@
+namespace stem.script
+
+/// The `song` API as a model should be told it: paste this into a system prompt as is.
+/// `docs/SCRIPT.md` carries the same text; a test keeps the two identical, and another
+/// checks that every function in `FUNCTIONS` is listed here.
+pub const REFERENCE: str = """
+## Writing a script for a stem song
+
+A script is plain JavaScript run top to bottom as a program body (PsychoScript). It changes
+the song by calling the `song` functions below. It may `return` a value or `console.log` to
+report something. Write the shortest script that does the job.
+
+A script has the JavaScript language and its built-ins (Math, JSON, arrays, strings, Map)
+and `song`, and nothing else: no `Date`, no `Math.random`, no network, no files, no
+modules, no timers, no `async`. To vary something, compute it from the step or the bar.
+
+The edits apply only if the script finishes without an uncaught error; otherwise nothing
+changes. A `song` call that is given something wrong throws an `Error` whose message says
+what was wrong and what exists instead, for example
+`No track "Bas". Tracks: 1 "Drums", 2 "Bass".` Read the song before changing it when the
+request depends on what is there.
+
+### Units
+
+- track: a track's name (case does not matter) or its number, counting from 1 at the top.
+- bar: 1 to 16. A clip is exactly one bar, and a track has at most one clip in a bar.
+- step: 1 to 16, the sixteenth notes of a bar. The beats are steps 1, 5, 9 and 13.
+- note: on a synth track a name such as "A2", "C#3" or "Bb2" (C4 is MIDI 60), or a MIDI
+  number, from A1 to G4 (33 to 67). On a drum track a piece: "Kick", "Rim", "Snare",
+  "Clap", "Hat", "Low Tom", "Open Hat", "Crash", "High Tom".
+- length: in steps, 1 if left out. A note must end inside its bar. Drum hits have no length.
+- velocity: 1 to 127, 104 if left out.
+- volume, reverb, delay, swing: 0 to 100. pan: -100 (left) to 100 (right), 0 is the centre.
+- tempo: 40 to 240 BPM.
+- sound: "Drums" makes a drum track; "Bass", "Keys", "Pad", "Lead" and "Pluck" are synths.
+
+The step editor draws rows only for A minor pentatonic (A C D E G, from A1 to G4). Other
+notes in range play but are not drawn, so prefer those five unless asked for others.
+
+### Reading
+
+```js
+song.tempo()             // 120
+song.swing()             // 0
+song.tracks()            // [Track, ...] from the top
+song.track(track)        // Track: { number, name, kind: "drums" | "synth", sound, volume,
+                         //          pan, mute, reverb, delay, clips: [1, 2] }
+song.clips(track)        // [1, 2, 5]: the bars that have a clip
+song.notes(track, bar)   // [Note, ...] by step: { note: "A2", pitch: 45, step: 1,
+                         //   length: 2, velocity: 104 }. Throws if the bar has no clip.
+song.limits()            // { stepsPerBar, bars, tempo: [40, 240], notes: ["A1", "G4"],
+                         //   pitch: [33, 67], editorNotes, velocity, sounds, drums }
+```
+
+### Writing
+
+```js
+song.setTempo(bpm)
+song.setSwing(amount)
+
+song.addTrack(sound, name?)                 // returns the new Track; named after its sound
+song.renameTrack(track, name)
+song.removeTrack(track)
+song.setSound(track, sound)                 // synth tracks only
+song.setVolume(track, volume)
+song.setPan(track, pan)
+song.setMute(track, true | false)
+song.setReverb(track, amount)
+song.setDelay(track, amount)
+
+song.addClip(track, bar)                    // an empty clip. Throws if the bar has one.
+song.copyClip(track, bar, toBar, toTrack?)  // replaces what is at the destination
+song.moveClip(track, bar, toBar, toTrack?)  // replaces what is at the destination
+song.removeClip(track, bar)
+
+song.setNotes(track, bar, notes)            // replaces the bar's notes; makes the clip
+song.addNotes(track, bar, notes)            // adds to the bar's notes; makes the clip
+song.removeNotes(track, bar, which?)        // which: { note?, step? }. All notes if left out.
+song.hits(track, bar, piece, steps, velocity?)  // drum hits on the steps given
+song.transpose(track, bar, semitones)       // synth tracks only
+song.shift(track, bar, steps)               // later (+) or earlier (-), inside the bar
+```
+
+`notes` is an array of `{ note, step, length?, velocity? }`. What `song.notes` returns can
+be passed straight back to `song.setNotes` or `song.addNotes`. The note functions return
+how many notes they wrote, removed or moved. A note written at the pitch and step of an
+existing one replaces it.
+
+### Examples
+
+Four on the floor with off-beat hats in bars 1 to 4:
+
+```js
+for (let bar = 1; bar <= 4; bar++) {
+  song.hits("Drums", bar, "Kick", [1, 5, 9, 13]);
+  song.hits("Drums", bar, "Hat", [3, 7, 11, 15], 80);
+}
+```
+
+A new bass line:
+
+```js
+const bass = song.addTrack("Bass");
+song.setNotes(bass.number, 1, [
+  { note: "A1", step: 1, length: 2 },
+  { note: "A1", step: 4 },
+  { note: "C2", step: 7, length: 2 },
+  { note: "E2", step: 11, length: 2 },
+  { note: "G2", step: 15 },
+]);
+```
+
+Repeat bar 1 of every track through bar 4, then lift the last bar of the bass an octave:
+
+```js
+for (const t of song.tracks()) {
+  if (!t.clips.includes(1)) continue;
+  for (let bar = 2; bar <= 4; bar++) song.copyClip(t.number, 1, bar);
+}
+song.transpose("Bass", 4, 12);
+```
+
+Read, then change: make the pad quieter and wider, and thin out the hats:
+
+```js
+const pad = song.track("Pad");
+song.setVolume("Pad", pad.volume - 15);
+song.setReverb("Pad", 60);
+for (const bar of song.clips("Drums")) {
+  for (const n of song.notes("Drums", bar)) {
+    if (n.note === "Hat" && n.step % 4 === 0) song.removeNotes("Drums", bar, { note: "Hat", step: n.step });
+  }
+}
+```
+"""

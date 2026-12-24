@@ -1,0 +1,13 @@
+/// `stem-script`: runs a PsychoScript file against a project and prints what it would
+/// change, times a script, or prints the `song` reference. Nothing is saved or sent.
+/// Build with `blood build stem.script.tool.main -o build/stem-script`.
+Package {
+    name: "stem.script.tool"
+    entry: "stem.script.tool.main"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "stem.model" }
+        Dep { name: "stem.hub" }
+        Dep { name: "stem.script" }
+    ]
+}

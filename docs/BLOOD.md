@@ -14,6 +14,11 @@ itself use `blood guide list`; for traps that have cost time here, see `AGENTS.m
 | `.nvmrc` | `.blood-version` (stem's own convention, read by `scripts/setup`) | the pinned toolchain |
 | `workspace:*` dependency | `Dep { name: "stem.model" }` | resolved by name within the workspace |
 
+A dependency from another Git repository is `Dep { name, source: .Git { url, rev, path } }`
+(`blood pkg add github:owner/repo@SHA --path dir`). It did not work for PsychoScript, whose
+manifest leans on its own workspace, so that one is copied into `third_party/psychoscript/`
+and listed as a workspace member, like a vendored package in pnpm.
+
 What has no pnpm equivalent:
 
 - **Capabilities.** A dependency that touches the network, files or C code must be granted

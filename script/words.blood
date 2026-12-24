@@ -1,0 +1,52 @@
+namespace stem.script
+
+// Every change line a run can report, in one place so the wording can be read and edited
+// together. They follow the Words rules in `docs/DESIGN.md`: past tense, verb first, then
+// where; a mix change names the track first, the way its fader reads.
+
+priv fn count(n: u64, one: str) -> str { if n == 1 { "1 ${one}" } else { "${n} ${one}s" } }
+
+priv fn at(track: str, bar: u64) -> str { "${track} bar ${bar}" }
+
+/// A whole number without a decimal point, anything else to two places at most: 124, 97.5.
+pub fn number(x: f64) -> str {
+    let s = ""
+    if std.f64.abs(x) >= 1_000_000_000.0 { std.text.push_f64_shortest(mut s, x) } else { std.text.push_f64_trimmed(mut s, x, 2) }
+    s
+}
+
+pub fn pan_text(pan: f64) -> str {
+    if pan == 0.0 { "C" } else if pan < 0.0 { "L${number(0.0 - pan)}" } else { "R${number(pan)}" }
+}
+
+pub fn line_tempo(bpm: f64) -> str { "Set tempo to ${number(bpm)} BPM" }
+pub fn line_swing(swing: f64) -> str { "Set swing to ${number(swing)}" }
+pub fn line_track_added(name: str) -> str { "Added track · ${name}" }
+pub fn line_track_renamed(old: str, name: str) -> str { "Renamed track · ${old} to ${name}" }
+pub fn line_track_removed(name: str) -> str { "Removed track · ${name}" }
+pub fn line_sound(track: str, sound: str) -> str { "${track} sound ${sound}" }
+pub fn line_volume(track: str, v: f64) -> str { "${track} volume ${number(v)}" }
+pub fn line_pan(track: str, v: f64) -> str { "${track} pan ${pan_text(v)}" }
+pub fn line_reverb(track: str, v: f64) -> str { "${track} reverb ${number(v)}" }
+pub fn line_delay(track: str, v: f64) -> str { "${track} delay ${number(v)}" }
+pub fn line_mute(track: str, on: bool) -> str { if on { "Muted · ${track}" } else { "Unmuted · ${track}" } }
+pub fn line_clip_added(track: str, bar: u64) -> str { "Added clip · ${at(track, bar)}" }
+pub fn line_clip_removed(track: str, bar: u64) -> str { "Removed clip · ${at(track, bar)}" }
+pub fn line_clip_copied(track: str, bar: u64, to_track: str, to_bar: u64) -> str {
+    if track == to_track { "Copied clip · ${at(track, bar)} to bar ${to_bar}" } else { "Copied clip · ${at(track, bar)} to ${at(to_track, to_bar)}" }
+}
+pub fn line_clip_moved(track: str, bar: u64, to_track: str, to_bar: u64) -> str {
+    if track == to_track { "Moved clip · ${at(track, bar)} to bar ${to_bar}" } else { "Moved clip · ${at(track, bar)} to ${at(to_track, to_bar)}" }
+}
+pub fn line_notes_set(n: u64, track: str, bar: u64) -> str { "Wrote ${count(n, "note")} · ${at(track, bar)}" }
+pub fn line_notes_added(n: u64, track: str, bar: u64) -> str { "Added ${count(n, "note")} · ${at(track, bar)}" }
+pub fn line_notes_changed(n: u64, track: str, bar: u64) -> str { "Changed ${count(n, "note")} · ${at(track, bar)}" }
+pub fn line_notes_removed(n: u64, track: str, bar: u64) -> str { "Removed ${count(n, "note")} · ${at(track, bar)}" }
+pub fn line_transposed(n: u64, semitones: i64, track: str, bar: u64) -> str {
+    let way = if semitones < 0 { "down ${0 - semitones}" } else { "up ${semitones}" }
+    "Transposed ${count(n, "note")} ${way} · ${at(track, bar)}"
+}
+pub fn line_shifted(n: u64, steps: i64, track: str, bar: u64) -> str {
+    let way = if steps < 0 { "${count((0 - steps).to_u64(), "step")} earlier" } else { "${count(steps.to_u64(), "step")} later" }
+    "Shifted ${count(n, "note")} ${way} · ${at(track, bar)}"
+}
