@@ -3,6 +3,8 @@
 Mockups: `docs/design/index.html`, published by `scripts/preview` at `/stem/design/`.
 Four exploratory looks far from Slate (Console, Phosphor, Blocks, Night) are in
 `docs/design/directions.html`; none is chosen or built.
+Tony picked a cross of Console and Phosphor with a shared agent; three concepts for it are in
+`docs/design/agent.html`. One will be chosen and built, and this document rewritten for it.
 
 ## Settled (2026-12-23)
 

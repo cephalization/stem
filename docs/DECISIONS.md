@@ -47,3 +47,14 @@ What Tony has decided, newest last. Each entry: the decision, then why or what i
 - **Track colour fills, person colour outlines.** Details in `docs/DESIGN.md`.
 - **Direction: Slate, "for now".** Warm charcoal, striped neutral clips, monospaced numbers. Open to revisiting.
 - **`blood build` at the repo root must just work.** The root is the desktop app package.
+
+## 2026-12-23: a shared agent, and a new look
+
+- **Every project has one agent that all collaborators share.** You type plain language into
+  a box; the agent writes PsychoScript and runs it against the song. Nobody has to learn a
+  command syntax.
+- **Speed and accuracy of the agent's actions come first.** Every action must show exactly
+  what it changed and how to undo it.
+- **Look: a cross of Console and Phosphor** (`docs/design/directions.html`). Everything stays
+  usable with the mouse; the keyboard is the fast path. This replaces "Slate, for now" once a
+  concept from `docs/design/agent.html` is chosen. Light or dark is not yet decided.

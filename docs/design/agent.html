@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console with a shared agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one hybrid of Console (labelled hardware) and Phosphor (monospaced data, a command line),
+   drawn three times. What changes between the three is how the shared agent acts and how its work is shown. */
+:root {
+  color-scheme: dark;
+  --page: #111214; --page-text: #e5e6e8; --page-muted: #9a9ea6; --page-line: #2b2d32; --page-link: #a9c8ff; --page-chip: #1d1f23;
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --sans: "Instrument Sans", "Helvetica Neue", Arial, sans-serif; --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--page-text); font: 16px/1.5 var(--ui); }
+main { max-width: 1240px; margin: 0 auto; padding: 20px 16px 72px; display: flex; flex-direction: column; gap: 28px; }
+h1 { font-size: 24px; margin: 0; text-wrap: balance; } h2 { font-size: 21px; margin: 0; } h3 { font-size: 13px; margin: 0; color: var(--page-muted); font-weight: 500; }
+p { margin: 0; max-width: 65ch; } .muted { color: var(--page-muted); font-size: 14px; }
+a { color: var(--page-link); }
+ul { margin: 0; padding-left: 18px; max-width: 65ch; } li { margin: 3px 0; }
+nav { display: flex; flex-wrap: wrap; gap: 8px; }
+nav a { text-decoration: none; background: var(--page-chip); border: 1px solid var(--page-line); border-radius: 999px; padding: 10px 16px; min-height: 44px; display: inline-flex; align-items: center; color: var(--page-text); font-size: 14px; }
+nav a:focus-visible, .fit:focus-visible { outline: 2px solid var(--page-link); outline-offset: 2px; }
+section.dir { border-top: 1px solid var(--page-line); padding-top: 24px; display: flex; flex-direction: column; gap: 16px; }
+.lede { font-size: 18px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px 28px; }
+.cols > div { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.fit { width: 100%; overflow: hidden; border-radius: 12px; cursor: zoom-in; }
+.fit.full { overflow-x: auto; cursor: zoom-out; }
+.shots { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.shots > div { display: flex; flex-direction: column; gap: 6px; }
+.grow { flex: 1; }
+
+/* ---------- themes ---------- */
+.ta { --bg:#1a1b19; --panel:#222320; --raise:#2c2d29; --line:#3a3b36; --ink:#ebe9e1; --mut:#a09e92; --lcd:#0d0e0a; --ph:#ffb454; --phd:#93703a; --acc:#f0622f; --ok:#58c98a;
+      --t1:#d9a441; --t2:#5d9be0; --t3:#b98ad0; --t4:#5fc194; --p1:#ff7ab8; --ag:#6fe0cf; --cap1:#4a4b45; --cap2:#33342f; --on:#111; }
+.tb { --bg:#e2e2dc; --panel:#eeeee9; --raise:#f7f7f3; --line:#c2c2ba; --ink:#1d1d1b; --mut:#62625b; --lcd:#22251e; --ph:#ffc070; --phd:#a48550; --acc:#e8501f; --ok:#2f9e5b;
+      --t1:#c58f1e; --t2:#3d6cae; --t3:#8a5a9b; --t4:#3f8f6b; --p1:#d1336f; --ag:#0d8474; --cap1:#fbfbf8; --cap2:#d6d6cf; --on:#fff; }
+.tc { --bg:#0c0a07; --panel:#12100b; --raise:#1b1710; --line:#2f2515; --ink:#ffd9a0; --mut:#9a7a48; --lcd:#070604; --ph:#ffb454; --phd:#8a6630; --acc:#ff7a3d; --ok:#a6d96a;
+      --t1:#ffb454; --t2:#6fd6e0; --t3:#f08fc0; --t4:#a6d96a; --p1:#ff7ab8; --ag:#e9e4d6; --cap1:#2a2114; --cap2:#1a140b; --on:#0c0a07; }
+
+/* ---------- shared mock parts ---------- */
+.mock { width: 1180px; height: 760px; transform-origin: top left; overflow: hidden; position: relative; display: flex; flex-direction: column;
+        background: var(--bg); color: var(--ink); font: 500 13px/1.25 var(--sans); }
+.mock *, .phone * { font-variant-numeric: tabular-nums; }
+.lb { font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--mut); font-weight: 600; white-space: nowrap; }
+.m { font-family: var(--mono); }
+.k { font: 500 10px/1 var(--mono); color: var(--mut); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; background: var(--bg); white-space: nowrap; }
+.face { height: 88px; flex: none; padding: 0 22px 0 92px; display: flex; align-items: center; gap: 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: relative; }
+.lights { position: absolute; left: 20px; top: 38px; width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; box-shadow: 20px 0 #febc2e, 40px 0 #28c840; }
+.ctl { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.ctl > div:last-child { display: flex; gap: 5px; align-items: center; }
+.rb { width: 44px; height: 44px; border-radius: 50%; background: linear-gradient(var(--cap1), var(--cap2)); box-shadow: 0 2px 3px #0005, inset 0 0 0 1px #00000030; display: flex; align-items: center; justify-content: center; }
+.rb.go { background: linear-gradient(#f2663a, #d9461a); }
+.tri { border-left: 13px solid #fff; border-top: 8px solid transparent; border-bottom: 8px solid transparent; margin-left: 4px; }
+.sq { width: 12px; height: 12px; background: var(--ink); }
+.lcd { background: var(--lcd); color: var(--ph); border-radius: 4px; padding: 9px 16px; display: flex; gap: 22px; box-shadow: inset 0 2px 5px #000a; font-family: var(--mono); }
+.lcd div { display: flex; flex-direction: column; gap: 3px; }
+.lcd b { font-size: 22px; font-weight: 400; line-height: 1; }
+.lcd span { font-size: 9px; letter-spacing: .12em; color: var(--phd); }
+.kn { width: 38px; height: 38px; border-radius: 50%; background: linear-gradient(var(--cap1), var(--cap2)); box-shadow: 0 2px 3px #0005, inset 0 0 0 1px #00000030; position: relative; }
+.kn::after { content: ""; position: absolute; left: 18px; top: 4px; width: 2px; height: 11px; background: var(--ink); transform-origin: 1px 15px; transform: rotate(var(--a, 0deg)); }
+.kn.s { width: 26px; height: 26px; } .kn.s::after { left: 12px; top: 3px; height: 8px; transform-origin: 1px 10px; }
+.lamp { display: flex; align-items: center; gap: 8px; }
+.lamp i { width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
+.lamp i.sqr { border-radius: 2px; }
+.tl { padding: 10px 22px 0; display: grid; grid-template-columns: 200px repeat(8, 1fr); position: relative; flex: none; }
+.rul { font: 500 11px var(--mono); color: var(--mut); padding: 0 0 5px 4px; border-left: 1px solid var(--line); position: relative; }
+.ch { height: 50px; display: flex; align-items: center; gap: 9px; border-top: 1px solid var(--line); padding-right: 10px; }
+.ch b { width: 4px; height: 28px; background: var(--tc); }
+.ch .nm { width: 50px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-size: 11.5px; }
+.ms { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; font-size: 9.5px; font-weight: 600; color: var(--mut); background: var(--panel); }
+.lane { height: 50px; border-top: 1px solid var(--line); border-left: 1px solid var(--line); padding: 6px 2px 6px 0; }
+.clip { height: 100%; background: var(--tc); border-radius: 2px; position: relative; color: var(--on); font: 600 10px var(--mono); letter-spacing: .04em; text-transform: uppercase; padding: 5px 6px; }
+.clip::after { content: ""; position: absolute; left: 6px; right: 6px; bottom: 6px; height: 8px; background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 11px); opacity: .7; }
+.clip.sel { outline: 2px solid var(--ink); outline-offset: 2px; }
+.clip.theirs { outline: 2px solid var(--p1); outline-offset: 2px; }
+.clip.ag { outline: 2px solid var(--ag); outline-offset: 2px; }
+.clip.ghost { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--tc) 30%, transparent) 0 6px, transparent 6px 12px); outline: 2px dashed var(--ag); outline-offset: 2px; color: var(--ink); }
+.tag { position: absolute; right: -2px; top: -11px; background: var(--p1); color: #fff; font: 600 9px var(--mono); padding: 1px 5px; border-radius: 2px; letter-spacing: 0; text-transform: none; z-index: 1; }
+.tag.a { background: var(--ag); color: var(--bg); }
+.ph { position: absolute; top: 20px; bottom: 0; width: 2px; background: var(--acc); }
+.ph.theirs { background: var(--p1); width: 1px; }
+.ed { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 18px 14px; }
+.ed header, .hdr { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.holes { display: grid; grid-template-columns: 40px repeat(16, 1fr); row-gap: 6px; align-items: center; }
+.holes span { font: 11px var(--mono); color: var(--mut); }
+.hole { width: 20px; height: 20px; border-radius: 50%; background: color-mix(in srgb, var(--ink) 12%, var(--panel)); box-shadow: inset 0 1px 2px #0006; justify-self: center; }
+.hole.on { background: var(--t2); box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--ag); }
+.hole.gh { background: transparent; box-shadow: none; border: 2px dashed var(--ag); }
+.btn { height: 44px; padding: 0 14px; border-radius: 22px; display: inline-flex; align-items: center; gap: 8px; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; font-weight: 600; background: var(--raise); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap; }
+.btn.pri { background: var(--ink); color: var(--bg); box-shadow: none; } .btn.pri .k { background: transparent; color: inherit; border-color: currentColor; opacity: .7; }
+.btn.sm { height: 32px; padding: 0 11px; }
+.ask { background: var(--lcd); color: var(--ph); font: 400 15px/1 var(--mono); display: flex; align-items: center; gap: 12px; padding: 0 22px; height: 56px; flex: none; box-shadow: inset 0 2px 6px #000a; white-space: nowrap; }
+.ask .who { color: var(--phd); } .ask .hint { color: var(--phd); font-size: 11px; }
+.caret::after { content: "█"; animation: blink 1.1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .caret::after { animation: none; } }
+.code { background: var(--lcd); color: var(--ph); font: 400 11.5px/1.6 var(--mono); border-radius: 4px; padding: 9px 12px; white-space: pre; overflow: hidden; box-shadow: inset 0 2px 5px #0009; }
+.code i { color: var(--phd); font-style: normal; }
+.chg { font: 400 12px/1.7 var(--mono); white-space: pre; }
+.chg .plus { color: var(--ok); } .chg .dim, .dim { color: var(--mut); }
+.agc { color: var(--ag); }
+
+/* A · receipts */
+.A .body { flex: 1; display: flex; min-height: 0; }
+.A .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.A .main .ed { margin: 0 22px; }
+.A .tape { width: 372px; border-left: 1px solid var(--line); background: var(--panel); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.rc { border: 1px solid var(--line); border-radius: 6px; background: var(--bg); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.rc.cur { border-color: var(--ag); }
+.A .tape .code { font-size: 11px; }
+.rc .top { display: flex; align-items: center; gap: 8px; }
+.rc q { quotes: none; font-size: 13.5px; line-height: 1.35; }
+.num { font: 600 11px var(--mono); background: var(--ag); color: var(--bg); padding: 2px 5px; border-radius: 2px; }
+.num.off { background: var(--raise); color: var(--mut); }
+
+/* B · proposal */
+.B .prop { margin: 12px 22px 0; border: 2px dashed var(--ag); border-radius: 8px; padding: 8px 8px 8px 16px; display: flex; align-items: center; gap: 12px; background: color-mix(in srgb, var(--ag) 8%, var(--panel)); }
+.B .low { display: grid; grid-template-columns: 1fr 372px; gap: 16px; margin: 14px 22px 0; }
+.B .flag { position: absolute; left: 30px; top: -3px; font: 600 9px var(--mono); background: var(--raise); color: var(--mut); border: 1px solid var(--line); padding: 1px 4px; border-radius: 2px; }
+.B .flag.me { background: var(--ag); color: var(--bg); border-color: transparent; }
+
+/* C · ledger */
+.C .body { flex: 1; display: flex; min-height: 0; }
+.C .ledger { width: 430px; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; font: 400 12.5px/1 var(--mono); }
+.C .ledger .hdr { padding: 12px 16px 0; margin-bottom: 6px; }
+.C .row { height: 32px; display: flex; align-items: center; gap: 10px; padding: 0 16px; white-space: nowrap; }
+.C .row .n { color: var(--mut); width: 18px; } .C .row .w { width: 44px; } .C .row .d { margin-left: auto; color: var(--mut); }
+.C .row.cur { background: color-mix(in srgb, var(--ph) 16%, transparent); box-shadow: inset 3px 0 var(--ph); }
+.C .row.undone { opacity: .45; text-decoration: line-through; }
+.C .open { padding: 8px 16px 12px 44px; display: flex; flex-direction: column; gap: 8px; background: color-mix(in srgb, var(--ph) 7%, transparent); box-shadow: inset 3px 0 var(--ph); }
+.C .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.C .main .ed { margin: 0 22px; }
+.C .tl { grid-template-columns: 150px repeat(8, 1fr); }
+.C .ask { height: 52px; font-size: 13.5px; padding: 0 16px; }
+
+/* phones */
+.phone { width: 300px; height: 600px; border-radius: 34px; border: 7px solid #000; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 500 13px/1.25 var(--sans); }
+.phone .pp { padding: 16px 12px 0; display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+.phone .row0 { display: flex; align-items: center; gap: 10px; }
+.phone .lcd { flex: 1; padding: 8px 12px; gap: 14px; } .phone .lcd b { font-size: 18px; }
+.phone .mini { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+.phone .mini i { height: 11px; border-radius: 1px; background: var(--tc); } .phone .mini i.e { background: color-mix(in srgb, var(--ink) 10%, var(--bg)); }
+.phone .mini i.n { box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--ag); }
+.phone .mini i.g { background: none; outline: 1.5px dashed var(--ag); }
+.phone .ask { height: 52px; font-size: 13px; padding: 0 14px; }
+.phone .rc q { font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <header style="display:flex;flex-direction:column;gap:10px">
+    <h1>Console with a shared agent</h1>
+    <p>One look, three ways to work with the agent. The look crosses Console and Phosphor: labelled hardware you can click, with every number and name in a monospaced display and a key printed beside each control. You type plain language; the agent writes a short script and runs it against the song.</p>
+    <p class="muted">In all three, Tony has just typed "make the bass climb through bars 7 and 8, same rhythm as bar 1". The agent has its own colour and a square lamp; people have round ones. Sam is pink. The script lines and the <span style="font-family:var(--mono)">song</span> functions in them are made up for these drawings. Tap a Mac mock to see it full size. <a href="directions.html">The four earlier looks are here.</a></p>
+    <nav aria-label="Concepts"><a href="#a">A · Receipts</a><a href="#b">B · Proposal</a><a href="#c">C · Ledger</a></nav>
+  </header>
+  <div id="dirs"></div>
+</main>
+<script>
+const TRACKS = [
+  { n: "Drums", t: "--t1", clips: ["Beat","Beat","Beat","Fill","Beat","Beat","Beat","Fill"] },
+  { n: "Bass",  t: "--t2", clips: ["Line","Line",0,"Climb","Line","Line","Rise","Rise"] },
+  { n: "Keys",  t: "--t3", clips: [0,0,"Chords","Chords","Chords","Chords",0,0] },
+  { n: "Pad",   t: "--t4", clips: [0,0,0,0,"Wash","Wash","Wash","Wash"] },
+];
+const BASS = { E3:[14], D3:[11], C3:[6, 8], A2:[], G2:[3], E2:[0] };
+const SCRIPT = `<i>// 4 lines · 12 changes · 0.9 s</i>
+const bass = song.track("Bass")
+const line = bass.clip(1)
+bass.put(7, line.transpose(3))
+bass.put(8, line.transpose(5).endOn("G2"))`;
+const CHG = `<span class="plus">+</span> BASS  bar 7  new clip "Rise"  <span class="plus">+6 notes</span>
+<span class="plus">+</span> BASS  bar 8  new clip "Rise"  <span class="plus">+6 notes</span>
+<span class="dim">  nothing removed · nothing else touched</span>`;
+const key = t => `<span class="k">${t}</span>`;
+
+function face(extra = "") {
+  const knob = (lab, a, k) => `<div class="ctl"><div class="kn" style="--a:${a}deg"></div><div><span class="lb">${lab}</span>${key(k)}</div></div>`;
+  return `<div class="face"><span class="lights"></span>
+    <div class="ctl"><div class="rb go"><i class="tri"></i></div><div><span class="lb">Play</span>${key("space")}</div></div>
+    <div class="ctl"><div class="rb"><i class="sq"></i></div><div><span class="lb">Keep 4</span>${key("K")}</div></div>
+    <div class="lcd"><div><b>120.0</b><span>BPM</span></div><div><b>7.1.1</b><span>BAR</span></div><div><b>12</b><span>SWING %</span></div><div><b>A min</b><span>KEY</span></div></div>
+    ${knob("Tempo", -20, "T")}${knob("Swing", -95, "W")}
+    <span class="grow"></span>${extra}
+    <div style="display:flex;flex-direction:column;gap:7px">
+      <div class="lamp" style="--c:var(--ink)"><i></i><span class="lb">Tony · bar 7</span></div>
+      <div class="lamp" style="--c:var(--p1)"><i></i><span class="lb">Sam · bar 4</span></div>
+      <div class="lamp" style="--c:var(--ag)"><i class="sqr"></i><span class="lb">Agent · ready</span></div>
+    </div></div>`;
+}
+function tl(mode, head = 228, flags = false) {
+  const fl = { 4: ["13", ""], 5: ["14", ""], 7: ["15", "me"] };
+  return `<div class="tl" style="--padr:22px"><div></div>${[1,2,3,4,5,6,7,8].map(n => `<div class="rul">${n}${flags && fl[n] ? `<span class="flag ${fl[n][1]}">#${fl[n][0]}</span>` : ""}</div>`).join("")}
+    ${TRACKS.map((tr, ti) => `<div class="ch" style="--tc:var(${tr.t})"><b></b>${key(ti + 1)}<span class="nm">${tr.n}</span>${head > 200 ? `<div class="kn s" style="--a:${[25, 25, 25, -60][ti]}deg"></div>` : ""}<span class="grow"></span><span class="ms">M</span><span class="ms">S</span></div>` +
+      tr.clips.map((c, ci) => {
+        if (!c) return `<div class="lane"></div>`;
+        const ag = ti === 1 && ci >= 6, cls = ag ? mode : ti === 1 && ci === 3 ? "theirs" : "";
+        const tg = ag && ci === 6 ? `<span class="tag a">#15</span>` : ti === 1 && ci === 3 ? `<span class="tag">sam</span>` : "";
+        return `<div class="lane"><div class="clip ${cls}" style="--tc:var(${tr.t})">${c}${tg}</div></div>`;
+      }).join("")).join("")}
+    <div class="ph" style="left:calc(${head}px + (100% - ${head}px - 22px) * 0.752)"></div><div class="ph theirs" style="left:calc(${head}px + (100% - ${head}px - 22px) * 0.44)"></div></div>`;
+}
+function ed(ghost, right = "") {
+  return `<div class="ed"><header><span class="lb" style="color:var(--ink)">Bass · Rise · bar 7</span><span class="lb">${ghost ? "proposed notes are dashed" : "ringed notes came from #15"}</span><span class="grow"></span>${right}</header>
+    <div class="holes">${Object.entries(BASS).map(([n, on]) => `<span>${n}</span>` + Array.from({ length: 16 }, (_, i) => `<div class="hole ${on.includes(i) ? (ghost ? "gh" : "on") : ""}"></div>`).join("")).join("")}</div></div>`;
+}
+const mini = (m) => TRACKS.map((tr, ti) => `<div class="mini" style="--tc:var(${tr.t})">${tr.clips.map((c, ci) => `<i class="${c ? (ti === 1 && ci >= 6 ? m : "") : "e"}"></i>`).join("")}</div>`).join("");
+const phoneTop = (m) => `<div class="row0"><div class="rb go"><i class="tri"></i></div><div class="lcd"><div><b>120</b><span>BPM</span></div><div><b>7.1</b><span>BAR</span></div></div></div><div style="display:flex;flex-direction:column;gap:3px">${mini(m)}</div>`;
+const receipt = (n, who, said, body, cur, phone) => `<div class="rc ${cur ? "cur" : ""}"><div class="top"><span class="num ${cur ? "" : "off"}">#${n}</span><span class="lb">${who}</span><span class="grow"></span>${cur ? `<span class="lb">0.9 s · done</span>` : `<span class="btn sm">Undo #${n}</span>`}</div><q>${said}</q>${body}
+  ${cur ? `<div class="top">${phone ? "" : `<span class="btn sm">Hear before ${key("B")}</span>`}<span class="grow"></span><span class="btn sm pri">Undo #${n} ${key("⌘Z")}</span></div>` : ""}</div>`;
+
+/* A */
+function A() {
+  return `<div class="mock ta A">${face()}
+    <div class="body"><div class="main">${tl("ag")}${ed(false)}</div>
+      <div class="tape"><div class="hdr" style="margin:0"><span class="lb" style="color:var(--ink)">Agent receipts</span><span class="grow"></span>${key("↑ ↓")}<span class="lb">browse</span></div>
+        ${receipt(15, "Tony asked", "make the bass climb through bars 7 and 8, same rhythm as bar 1", `<div class="chg">${CHG}</div><div class="code">${SCRIPT}</div>`, true)}
+        ${receipt(14, "Sam asked", "pad down 3 dB", `<div class="chg">  PAD   volume  −6.0 → −9.0 dB</div>`, false)}
+        ${receipt(13, "Tony asked", "give the drums a fill in bar 8", `<div class="chg"><span class="plus">+</span> DRUMS bar 8  <span class="plus">+7 notes</span>  −2 notes</div>`, false)}
+      </div></div>
+    <div class="ask"><span class="who">tony ›</span><span class="caret"></span><span class="grow"></span><span class="hint">/ focus · ⏎ run now · ↑ last request · ⌘Z undo the newest receipt</span></div>
+  </div>`;
+}
+function phoneA() {
+  return `<div class="phone ta"><div class="pp">${phoneTop("n")}
+    ${receipt(15, "Tony asked", "make the bass climb through bars 7 and 8", `<div class="chg" style="font-size:11px">${CHG.split("\n").slice(0, 2).join("\n").replace(/  new clip "Rise"/g, "")}</div>`, true, true)}
+    ${receipt(14, "Sam asked", "pad down 3 dB", "", false, true)}</div>
+    <div class="ask"><span class="who">›</span><span class="hint" style="font-size:13px">Ask the agent</span></div></div>`;
+}
+
+/* B */
+function B() {
+  return `<div class="mock tb B">${face()}
+    <div class="ask"><span class="who">tony ›</span><span>make the bass climb through bars 7 and 8, same rhythm as bar 1</span><span class="grow"></span><span class="hint">/ focus · ⏎ ask · ↑ last request</span></div>
+    ${tl("ghost", 228, true)}
+    <div class="prop"><span class="num">#15</span><span class="lb" style="color:var(--ink)">Agent proposes</span><span class="m" style="font-size:12px">BASS bars 7–8 · 2 new clips · +12 notes · ready in 0.9 s</span><span class="grow"></span>
+      <span class="btn sm">Hear it ${key("space")}</span><span class="btn sm">Try again ${key("tab")}</span><span class="btn sm">Drop ${key("esc")}</span><span class="btn sm pri">Keep ${key("⏎")}</span></div>
+    <div class="low">${ed(true)}<div class="ed" style="display:flex;flex-direction:column;gap:8px"><div class="hdr" style="margin:0"><span class="lb" style="color:var(--ink)">What it will do</span><span class="grow"></span>${key("S")}<span class="lb">script</span></div><div class="chg" style="font-size:11.5px">${CHG}</div><div class="code">${SCRIPT}</div></div></div>
+  </div>`;
+}
+function phoneB() {
+  return `<div class="phone tb"><div class="pp">${phoneTop("g")}
+    <div class="rc cur" style="border-style:dashed;border-width:2px"><div class="top"><span class="num">#15</span><span class="lb">Agent proposes</span></div><q>make the bass climb through bars 7 and 8</q><div class="chg" style="font-size:11px">${CHG.split("\n").slice(0, 2).join("\n").replace(/  new clip "Rise"/g, "")}</div>
+      <div class="top"><span class="btn sm">Hear</span><span class="btn sm">Drop</span><span class="grow"></span><span class="btn sm pri">Keep</span></div></div>
+    <div class="lb">Kept earlier: #14 Sam · #13 Tony</div></div>
+    <div class="ask"><span class="who">›</span><span class="hint" style="font-size:13px">Ask the agent</span></div></div>`;
+}
+
+/* C */
+function C() {
+  const row = (n, mark, col, who, what, d, cls = "") => `<div class="row ${cls}"><span class="n">${n}</span><span style="color:${col}">${mark}</span><span class="w" style="color:${col}">${who}</span><span>${what}</span><span class="d">${d}</span></div>`;
+  return `<div class="mock tc C">${face()}
+    <div class="body"><div class="ledger">
+      <div class="hdr"><span class="lb" style="color:var(--ink)">Everything that happened</span><span class="grow"></span>${key("J K")}<span class="lb">move</span>${key("U")}<span class="lb">undo</span></div>
+      ${row(15, "■", "var(--ag)", "agent", "bass climbs through 7–8", "+12  0.9s", "cur")}
+      <div class="open"><div class="dim">tony: "make the bass climb through bars 7 and 8, same rhythm as bar 1"</div><div class="chg">${CHG}</div><div class="code">${SCRIPT}</div>
+        <div style="display:flex;gap:8px"><span class="btn sm">Hear before ${key("B")}</span><span class="grow"></span><span class="btn sm pri">Undo #15 ${key("U")}</span></div></div>
+      ${row(14, "■", "var(--ag)", "agent", "pad −3 dB  <span class='dim'>for sam</span>", "mix  0.4s")}
+      ${row(13, "●", "var(--p1)", "sam", "moved Climb to bar 4", "")}
+      ${row(12, "■", "var(--ag)", "agent", "asked: louder, or busier?", "no change")}
+      ${row(11, "●", "var(--ink)", "tony", "\"make it slap\"", "")}
+      ${row(10, "●", "var(--ink)", "tony", "kept 4 bars on Bass", "+11")}
+      ${row(9, "■", "var(--ag)", "agent", "drum fill in bar 8  <span class='dim'>for tony</span>", "undone", "undone")}
+      <span class="grow"></span>
+      <div class="ask"><span class="who">tony ›</span><span class="caret"></span><span class="grow"></span><span class="hint">⏎ run · words are a request, a leading : is a key command</span></div>
+    </div>
+    <div class="main">${tl("ag", 178)}${ed(false, `<span class="lb">You played 4 bars</span><span class="btn sm">Keep last 4 ${key("K")}</span>`)}</div></div>
+  </div>`;
+}
+function phoneC() {
+  const row = (n, mark, col, what, cur) => `<div class="row0 m" style="height:44px;font-size:12px;${cur ? "background:color-mix(in srgb, var(--ph) 16%, transparent);box-shadow:inset 3px 0 var(--ph);" : ""}padding:0 8px;margin:0 -4px"><span class="dim">${n}</span><span style="color:${col}">${mark}</span><span>${what}</span><span class="grow"></span>${cur ? `<span class="btn sm pri">Undo</span>` : ""}</div>`;
+  return `<div class="phone tc"><div class="pp" style="gap:6px">${phoneTop("n")}<span></span>
+    ${row(15, "■", "var(--ag)", "bass climbs 7–8", true)}${row(14, "■", "var(--ag)", "pad −3 dB for sam")}${row(13, "●", "var(--p1)", "sam moved Climb")}${row(12, "■", "var(--ag)", "asked: louder or busier?")}${row(11, "●", "var(--ink)", "\"make it slap\"")}${row(10, "●", "var(--ink)", "kept 4 bars on Bass")}</div>
+    <div class="ask"><span class="who">›</span><span class="hint" style="font-size:13px">Ask the agent</span></div></div>`;
+}
+
+const DIRS = [
+  { id: "a", name: "A · Receipts", lede: "The agent acts at once and hands you a receipt.", app: A, phone: phoneA,
+    how: "Press / and type. The change lands in the song as soon as the script has run, so you hear it on the next pass of the loop.",
+    know: "Each request becomes a numbered receipt in a column on the right: who asked, the words, a plain list of what changed, the script, and the time it took. The clips it touched carry the same number and the agent's colour.",
+    undo: "⌘Z undoes the newest receipt as one step. Any older receipt has its own Undo button. Hear before plays the song without that change.",
+    cost: "Fastest of the three, and the riskiest when the agent misreads you: the wrong notes are already in everyone's song before anyone has looked." },
+  { id: "b", name: "B · Proposal", lede: "The agent shows its work as dashed notes and waits for a key.", app: B, phone: phoneB,
+    how: "Type in the display under the top panel. The agent's answer appears as dashed clips and dashed notes that only you and your collaborators see as a proposal. Space plays it, Return keeps it, Escape drops it, Tab asks for another try.",
+    know: "A bar under the timeline says what is proposed and how big it is, with the list of changes and the script beside the note grid. Kept changes leave a numbered flag on the ruler at the bar they touched.",
+    undo: "Nothing enters the song until you keep it, so most mistakes never need undoing. A kept change is undone from its flag.",
+    cost: "One more keypress for every request. Someone has to decide, so two people asking at once means two proposals waiting." },
+  { id: "c", name: "C · Ledger", lede: "One list of everything anyone did, and the agent is just another line in it.", app: C, phone: phoneC,
+    how: "The input sits at the foot of a ledger on the left. Words are a request to the agent; a leading colon is a key command. The agent acts at once, as in A.",
+    know: "People's edits and the agent's runs share one numbered list, newest first. J and K move through it; the selected line opens to show the request, the changes and the script. When the agent is unsure it asks a question and changes nothing, and that is a line too.",
+    undo: "U undoes the selected line, whoever made it. An undone line stays in the list, struck through, so it can be brought back.",
+    cost: "The most to build: every edit by every person has to become a line that can be undone on its own, long after later edits. The ledger also takes a third of the window from the music." },
+];
+document.getElementById("dirs").outerHTML = DIRS.map(d => `<section class="dir" id="${d.id}">
+  <h2>${d.name}</h2><p class="lede">${d.lede}</p>
+  <div class="shots"><div style="flex:1 1 560px;min-width:0"><h3>Mac · tap to zoom</h3><div class="fit" tabindex="0" role="button" aria-label="${d.name} desktop mock, toggle full size">${d.app()}</div></div>
+  <div><h3>iPhone</h3>${d.phone()}</div></div>
+  <div class="cols"><div><h3>How you ask</h3><p>${d.how}</p></div><div><h3>How you know what it did</h3><p>${d.know}</p></div><div><h3>How you undo it</h3><p>${d.undo}</p></div><div><h3>What it costs</h3><p>${d.cost}</p></div></div>
+</section>`).join("");
+
+function fit() {
+  document.querySelectorAll(".fit").forEach(f => {
+    const m = f.firstElementChild, s = f.classList.contains("full") ? 1 : Math.min(1, f.clientWidth / 1180);
+    m.style.transform = `scale(${s})`; f.style.height = 760 * s + "px";
+  });
+}
+document.querySelectorAll(".fit").forEach(f => {
+  const t = () => { f.classList.toggle("full"); fit(); };
+  f.addEventListener("click", t);
+  f.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); t(); } });
+});
+addEventListener("resize", fit); fit();
+</script>
+</body>
+</html>
