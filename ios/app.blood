@@ -41,6 +41,7 @@ priv fn new_app() -> App needs { std.sys.Host, stem.audiodev.Device } {
     let state = stem.State.alone("phone", 0x8000_0000u32 + rnd.to_u32())
     state.session.add_demo()
     state.seeded = true
+    state.touch = true
     let rows = stem.tracks(state.session.replica.project)
     if rows.len() > 0 { state.selected = stem.clip_at(state.session.replica.project, rows[0].id, 0) }
     let first = stem.engine.Player.new()

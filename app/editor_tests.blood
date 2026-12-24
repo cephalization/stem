@@ -480,10 +480,16 @@ test "a row of controls is packed onto as many lines as the pane needs" {
     assert pack_rows([], 50.0, 16.0).len() == 0
 }
 
-/// A control of the tab showing: line, group, control.
-priv fn ctl(line: u64, group: str, part: str) -> ui.Id { ed_bar_node().index(line).child(group).child(part) }
+/// A control of the tab showing: line, group, control. Buttons that belong together are
+/// seated in a strip, named `s` and the index of its first part in the group.
+priv fn ctl(line: u64, group: str, part: str) -> ui.Id {
+    let g = ed_bar_node().index(line).child(group)
+    if group == "length" || group == "pick" { return g.child(part) }
+    let strip = if group == "speed" { "s0" } else if group == "steps" && part != "fewer" && part != "more" { "s5" } else { "s1" }
+    g.child(strip).child(part)
+}
 
-priv fn tab(name: str) -> ui.Id { ed_head_node().child("tabs").child(name) }
+priv fn tab(name: str) -> ui.Id { ed_head_node().child("tabs").child("s0").child(name) }
 
 test "in the real window: the tabs, the Grid and Time controls and their keys" {
     provide { std.sys.Host, ui.WindowHost, stem.llm.KeyStore.None } {
@@ -501,14 +507,16 @@ test "in the real window: the tabs, the Grid and Time controls and their keys" {
         let strip = main_node().child("editor-wrap").child("editor").child("strip")
         assert s.ed.tab is .Track && w.rect_of(strip) is .Some(_) && w.rect_of(ed_bar_node()) is .None
         let .Some(t) = w.rect_of(tab("grid")) else { assert false; return }
-        assert t.h == TOUCH && t.w >= TOUCH
+        assert t.h == CTRL - 2.0 * HAIR && t.w >= CTRL - 2.0 * HAIR
         assert press(mut w, mut sh, mut s, tab("grid"), desk, player)
         assert s.ed.tab is .Grid && w.rect_of(strip) is .None && w.rect_of(ed_bar_node()) is .Some(_)
         assert w.focused() == keys_node()
 
-        // Steps: the round buttons, the timeline's keys and the counts offered.
+        // Steps: the buttons round the count, the timeline's keys and the counts offered.
         let .Some(more) = w.rect_of(ctl(0, "steps", "more")) else { assert false; return }
-        assert more.h == TOUCH && more.w == TOUCH
+        let .Some(stepper) = w.rect_of(ed_bar_node().index(0).child("steps").child("s1")) else { assert false; return }
+        // One strip: the two buttons and the count between them, a hairline apart.
+        assert more.h == CTRL - 2.0 * HAIR && more.w == more.h && stepper.h == CTRL && stepper.w == strip_w(2.0 * more.w + VALUE_W, 3)
         assert press(mut w, mut sh, mut s, ctl(0, "steps", "more"), desk, player)
         assert ed_clip(s, clip).count() == 17
         assert press(mut w, mut sh, mut s, ctl(0, "steps", "fewer"), desk, player)
@@ -554,9 +562,9 @@ test "in the real window: the tabs, the Grid and Time controls and their keys" {
         assert ed_clip(s, clip).count() == 64
         // Sixty-four steps: two pages, turned by the buttons beside the ruler and by Shift-arrows.
         let pages = main_node().child("editor-wrap").child("editor").child(grid_key(s)).child("beats").child("gutter")
-        let .Some(next) = w.rect_of(pages.child("next")) else { assert false; return }
-        assert next.h == TOUCH && next.w == TOUCH
-        assert press(mut w, mut sh, mut s, pages.child("next"), desk, player)
+        let .Some(next) = w.rect_of(pages.child("turn").child("next")) else { assert false; return }
+        assert next.h == CTRL - 2.0 * HAIR && next.w == next.h
+        assert press(mut w, mut sh, mut s, pages.child("turn").child("next"), desk, player)
         assert s.ed.first == 32 && w.rect_of(rows_node(s).index(0).child("cells").index(63)) is .Some(_)
         assert w.rect_of(rows_node(s).index(0).child("cells").index(0)) is .None
         key(mut w, mut sh, mut s, K_LEFT, M_SHIFT, desk, player)
@@ -680,7 +688,7 @@ test "in the real window: the Key, Move and Notes controls and their keys" {
     }
 }
 
-test "the editor's controls stay inside a narrow pane, each still a touch target" {
+test "the editor's controls stay inside a narrow pane: compact under a pointer, touch-sized in a window as narrow as a phone" {
     provide { std.sys.Host, ui.WindowHost } {
         let s = fresh()
         let track = bass(s)
@@ -701,15 +709,22 @@ test "the editor's controls stay inside a narrow pane, each still a touch target
                         let .Some(r) = scene.rect_of(ed_bar_node().index(line).child(g.key)) else { continue }
                         found += 1
                         assert r.x + r.w <= width - EDGE + 0.5
-                        for p in g.parts {
-                            match p {
+                        // A button is `ctrl` tall alone, and a strip is: seated in one, the
+                        // button gives up the strip's two hairlines.
+                        let z = sizes(false, width)
+                        assert z.ctrl == (if width < NARROW_W { TOUCH } else { CTRL })
+                        let group = ed_bar_node().index(line).child(g.key)
+                        for i in 0..g.parts.len() {
+                            let seated = ed_part_node(group, g, i, "") != group.child("")
+                            let side = if seated { z.ctrl - 2.0 * HAIR } else { z.ctrl }
+                            match g.parts[i] {
                                 Part.Pill { key, .. } => {
-                                    let .Some(b) = scene.rect_of(ed_bar_node().index(line).child(g.key).child(key)) else { assert false; return }
-                                    assert b.h == TOUCH && b.w >= TOUCH
+                                    let .Some(b) = scene.rect_of(ed_part_node(group, g, i, key)) else { assert false; return }
+                                    assert b.h == side && b.w >= side
                                 }
                                 Part.Round { key, .. } => {
-                                    let .Some(b) = scene.rect_of(ed_bar_node().index(line).child(g.key).child(key)) else { assert false; return }
-                                    assert b.h == TOUCH && b.w == TOUCH
+                                    let .Some(b) = scene.rect_of(ed_part_node(group, g, i, key)) else { assert false; return }
+                                    assert b.h == side && b.w == side
                                 }
                                 _ => {}
                             }
@@ -982,7 +997,7 @@ test "a note off the grid is drawn as far from the middle of its step as it is f
         let mid = cell.x + cell.w / 2.0
         assert std.f32.abs(disc.x + disc.w / 2.0 - mid - cell.w / 4.0) < 0.6
         // The step's own hole and a line down its middle stay where the step is.
-        assert std.f32.abs(line.x + line.w / 2.0 - mid) < 0.6 && line.w == HAIR && line.h == cell.h && cell.h <= HOLE_D + GRID_MARK_OVER
+        assert std.f32.abs(line.x + line.w / 2.0 - mid) < 0.6 && line.w == HAIR && std.f32.abs(line.h - std.f32.min(cell.h, HOLE_D + GRID_MARK_OVER)) < 0.6
         // A step-long note played late is still one hole: the next cell is empty.
         assert !row_cells(s, clip, 45)[7].on && w.rect_of(rows.index(9).child("off").index(6).child("under")) is .None
         assert std.f32.abs(hole.x + hole.w / 2.0 - mid) < 0.6
@@ -1066,7 +1081,7 @@ test "a short window opens the editor with the tab's row folded, and more of the
         assert ed_shows(s, WINDOW_H) && !ed_shows(s, 700.0)
         let tall = laid_out(s, WINDOW_W, WINDOW_H)
         assert tall.rect_of(strip) is .Some(_)
-        // At 900 by 700 the strip is folded away, no tab is lit, and eight rows show.
+        // At 900 by 700 the strip is folded away, no tab is lit, and thirteen rows or more show.
         let short = laid_out(s, 900.0, 700.0)
         assert short.rect_of(strip) is .None && short.rect_of(ed_bar_node()) is .None
         for p in ed_tabs(s.ed.tab, false, ed_shows(s, 700.0)).parts {
@@ -1080,7 +1095,7 @@ test "a short window opens the editor with the tab's row folded, and more of the
                 if r.y + r.h <= view.y + view.h + 0.5 { whole += 1 }
             }
         }
-        assert whole >= 8
+        assert whole >= 13
         // A press on a tab shows its row there too, and the lit tab folds it in a tall window.
         s.ed.tab = .Grid
         s.ed.chosen = true

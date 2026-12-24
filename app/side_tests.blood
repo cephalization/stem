@@ -111,11 +111,11 @@ test "a ledger line is selected, opened and undone by pressing it, and by the ke
         tock(mut w, mut sh, mut s, desk, player)
         assert w.focused() == keys_node() && s.pane is .Instrument
 
-        // The column stands left of the timeline, and a line is 32 points of it.
+        // The column stands left of the timeline, and a line is `LIST_ROW` of it.
         let .Some(side) = w.rect_of(side_node()) else { assert false; return }
         let .Some(main) = w.rect_of(main_node()) else { assert false; return }
         let .Some(row) = w.rect_of(line(1).child("row")) else { assert false; return }
-        assert side.x == 0.0 && side.w == SIDE_W - HAIR && main.x == SIDE_W && row.h == LEDGER_ROW && row.w == side.w
+        assert side.x == 0.0 && side.w == SIDE_W - HAIR && main.x == SIDE_W && row.h == LIST_ROW && row.w == side.w
 
         // A press selects the line and gives the ledger the keys. What it changed is
         // marked in the song: the muted track wears the maker's mark.
@@ -126,11 +126,11 @@ test "a ledger line is selected, opened and undone by pressing it, and by the ke
         assert w.rect_of(head.child("led")) is .Some(_)
         assert w.rect_of(line(1).child("open")) is .None
 
-        // A press on the selected line opens it: the change, and a touch-sized Undo.
+        // A press on the selected line opens it: the change, and Undo.
         assert press(mut w, mut sh, mut s, line(1).child("row"), desk, player)
         let flip = line(1).child("open").child("in").child("do").child("flip")
         let .Some(undo) = w.rect_of(flip) else { assert false; return }
-        assert s.ledger_open && undo.h == TOUCH && undo.x + undo.w <= side.w - EDGE + 0.5
+        assert s.ledger_open && undo.h == CTRL && undo.x + undo.w <= side.w - EDGE + 0.5
         assert w.rect_of(line(1).child("open").child("in").child("changes").child("c0")) is .Some(_)
         assert s.session.replica.project.mix(drums).mute
         assert press(mut w, mut sh, mut s, flip, desk, player)
@@ -198,7 +198,7 @@ test "a request typed in the ask box plays no notes, is sent with Return, and it
         tock(mut w, mut sh, mut s, desk, player)
         let ask = side_node().child("ask")
         let .Some(field) = w.rect_of(ask_node()) else { assert false; return }
-        assert field.h == TOUCH && w.focused() == keys_node()
+        assert field.h == CTRL && w.focused() == keys_node()
 
         // Slash puts the caret in the box. What is typed there is text and nothing else:
         // no note, no transport, and Cmd-Z does not reach the project.
@@ -216,7 +216,7 @@ test "a request typed in the ask box plays no notes, is sent with Return, and it
         key(mut w, mut sh, mut s, K_ENTER, 0, desk, player)
         assert agent_busy(s) && s.ask.is_empty() && w.focused() == keys_node() && !s.keys_away
         let .Some(cancel) = w.rect_of(ask.child("busy").child("cancel")) else { assert false; return }
-        assert cancel.h == TOUCH && w.rect_of(ask_node()) is .None
+        assert cancel.h == CTRL && w.rect_of(ask_node()) is .None
         assert work(desk) == 1
         tock(mut w, mut sh, mut s, desk, player)
         // The line is the newest, by the agent, selected; its clip-less change shows in the song.
@@ -285,7 +285,7 @@ test "with no agent there is no ask box, only what to do and the way to Settings
 
         // The button opens Settings, where the keys play nothing; Esc comes back.
         let .Some(to) = w.rect_of(ask.child("to").child("settings")) else { assert false; return }
-        assert to.h == TOUCH
+        assert to.h == CTRL
         assert press(mut w, mut sh, mut s, ask.child("to").child("settings"), desk, player)
         assert s.settings_open && w.rect_of(settings_node()) is .Some(_) && w.rect_of(main_node()) is .None
         feed(mut w, mut sh, mut s, host(ui.engine.EV_TEXT, 0, 0, 97), desk, player)
@@ -295,7 +295,7 @@ test "with no agent there is no ask box, only what to do and the way to Settings
         // Cmd-comma opens it too, and the button on the face closes it.
         key(mut w, mut sh, mut s, K_COMMA, 1, desk, player)
         assert s.settings_open
-        assert press(mut w, mut sh, mut s, ui.key("root").child("top").child("c-settings").child("settings"), desk, player)
+        assert press(mut w, mut sh, mut s, ui.key("root").child("top").child("settings"), desk, player)
         assert !s.settings_open
         let _ = std.sync.Mutex.into_inner(move player)
         let _ = std.sync.Mutex.into_inner(move desk)
@@ -315,9 +315,9 @@ test "settings: a provider, a model, the server's model and a key are set by han
         tock(mut w, mut sh, mut s, desk, player)
         let agent = settings_node().child("agent")
         let list = agent.child("provider").child("list")
-        // The four providers, each `TOUCH` tall, and nothing to save yet.
+        // The four providers, each `LIST_ROW` tall, and nothing to save yet.
         let .Some(first) = w.rect_of(list.index(0)) else { assert false; return }
-        assert first.h == TOUCH && w.rect_of(list.index(3)) is .Some(_) && w.rect_of(list.index(4)) is .None
+        assert first.h == LIST_ROW && w.rect_of(list.index(3)) is .Some(_) && w.rect_of(list.index(4)) is .None
         assert provider_status(s, .Claude) == "No key" && provider_status(s, .OpenAi) == "No key · Not available yet" && provider_status(s, .OpenAiSubscription) == "Not available yet"
         assert !s.agent.unsaved
 
@@ -368,7 +368,7 @@ test "settings: a provider, a model, the server's model and a key are set by han
         s.agent.key_sources[0] = .Store
         tock(mut w, mut sh, mut s, desk, player)
         let .Some(remove) = w.rect_of(agent.child("key").child("remove-key")) else { assert false; return }
-        assert remove.h == TOUCH && provider_status(s, .Claude) == "In Keychain"
+        assert remove.h == CTRL && provider_status(s, .Claude) == "In Keychain"
         // Done goes back.
         assert press(mut w, mut sh, mut s, settings_node().child("head").child("done"), desk, player)
         assert !s.settings_open
@@ -393,7 +393,7 @@ test "a narrow window shows the ledger or the instrument, and Tab or the button 
         assert main.x == 0.0 && main.w == 900.0 && w.rect_of(side_node()) is .None
 
         // The button on the face turns to the ledger, the whole width of the window.
-        assert press(mut w, mut sh, mut s, ui.key("root").child("top2").child("c-ledger").child("ledger"), desk, player)
+        assert press(mut w, mut sh, mut s, ui.key("root").child("top2").child("ledger"), desk, player)
         let .Some(side) = w.rect_of(side_node()) else { assert false; return }
         let .Some(field) = w.rect_of(ask_node()) else { assert false; return }
         assert s.pane is .Ledger && side.w == 900.0 && w.rect_of(main_node()) is .None

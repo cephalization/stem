@@ -6,9 +6,11 @@
 <title>stem: controls</title>
 <style>
 :root {
-  --bg: #0a0a0a; --panel: #101010; --raised: #1c1c1c; --line: #2a2a2a; --lcd: #050505;
-  --text: #f2f2f2; --muted: #a2a2a2; --faint: #707070; --ph: #ff4258; --phd: #8a8a8a;
-  --accent: #dc1f3a; --hole: #262626; --hole2: #1c1c1c;
+  /* The tokens of app/theme.blood. */
+  --bg: #0a0a0a; --panel: #111111; --raised: #1c1c1c; --line: #333333; --bound: #616161; --lcd: #050505;
+  --text: #f2f2f2; --muted: #a2a2a2; --faint: #787878; --ph: #ff4258; --phd: #8a8a8a;
+  --accent: #e8324c; --ok: #6ed889; --bad: #fc9e47; --agent: #ffe6a3; --hole: #2a2a2a; --hole2: #202020;
+  --sam: #71b4ff;
   --mono: Menlo, ui-monospace, monospace; --sans: "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -39,17 +41,17 @@ p b { color: var(--text); font-weight: 600; }
 .grow { flex: 1; }
 .face { display: flex; align-items: center; gap: 14px; padding: var(--facepad) 16px; border-bottom: 1px solid var(--line); }
 .lights { display: flex; gap: 8px; width: 76px; } .lights i { width: 12px; height: 12px; border-radius: 50%; background: #333; }
-.lcd { background: var(--lcd); border: 1px solid var(--line); border-radius: 4px; height: var(--lcdh); padding: 0 12px; display: flex; align-items: center; gap: 18px; font: var(--lcdf) var(--mono); color: var(--ph); white-space: nowrap; }
+.lcd { background: var(--lcd); border: 1px solid var(--line); border-radius: 3px; height: var(--lcdh); padding: 0 12px; display: flex; align-items: center; gap: 18px; font: var(--lcdf) var(--mono); color: var(--ph); white-space: nowrap; }
 .lcd small { font: 600 9px/1 var(--sans); color: var(--phd); text-transform: uppercase; margin-right: 6px; }
-.field { height: var(--h); background: var(--lcd); border: 1px solid var(--line); border-radius: 4px; padding: 0 10px; display: flex; align-items: center; font: 12px var(--mono); color: var(--faint); white-space: nowrap; }
-.fader { width: 72px; height: 4px; background: var(--lcd); border: 1px solid var(--line); position: relative; } .fader i { position: absolute; left: 0; top: -6px; width: 3px; height: 14px; background: var(--text); }
+.field { height: var(--h); background: var(--lcd); border: 1px solid var(--bound); border-radius: 3px; padding: 0 10px; display: flex; align-items: center; font: 12px var(--mono); color: var(--faint); white-space: nowrap; }
+.fader { width: 72px; height: 4px; background: var(--lcd); border: 1px solid var(--bound); position: relative; } .fader i { position: absolute; left: 0; top: -6px; width: 3px; height: 14px; background: var(--text); }
 .body { display: grid; grid-template-columns: 430px 1fr; min-height: 0; }
 .ledger { border-right: 1px solid var(--line); display: flex; flex-direction: column; }
 .ledger .head { padding: 0 16px; height: var(--headh); display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
 .lrow { display: flex; gap: 10px; align-items: center; padding: 0 16px; height: 30px; font: 12px var(--mono); }
 .lrow .n { color: var(--faint); width: 18px; text-align: right; } .lrow .who { width: 44px; color: var(--muted); }
-.lrow.sel { background: #1c1012; box-shadow: inset 3px 0 0 var(--ph); }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text); } .dot.sam { background: #7fb8ff; } .dot.ag { border-radius: 1px; background: #ffe6a3; }
+.lrow.sel { background: #1f1415; box-shadow: inset 3px 0 0 var(--ph); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text); } .dot.sam { background: var(--sam); } .dot.ag { border-radius: 1px; background: var(--agent); }
 .ask { margin-top: auto; padding: 12px 16px; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
 .ask .field { flex: 1; color: var(--muted); }
 .pane { display: flex; flex-direction: column; min-width: 0; }
@@ -66,7 +68,7 @@ p b { color: var(--text); font-weight: 600; }
 .seg { display: inline-flex; gap: var(--gap); }
 .grid { flex: 1; overflow: hidden; padding: 4px 16px 0; }
 .grow-row { display: flex; align-items: center; height: 22px; } .grow-row .nm { width: 196px; font: 11px var(--mono); color: var(--faint); } .grow-row .nm.t { color: var(--text); }
-.cells { display: flex; flex: 1; justify-content: space-between; } .cells i { width: 12px; height: 12px; border-radius: 50%; background: var(--hole); } .cells i.a { background: var(--hole2); } .cells i.n { background: #ffe6a3; }
+.cells { display: flex; flex: 1; justify-content: space-between; } .cells i { width: 12px; height: 12px; border-radius: 50%; background: var(--hole); } .cells i.a { background: var(--hole2); } .cells i.n { background: #dfc07f; }
 .status { padding: 6px 16px; font: 11px var(--mono); color: var(--muted); border-top: 1px solid var(--line); }
 
 /* ---- 0: as it is now ---- */
@@ -92,6 +94,7 @@ p b { color: var(--text); font-weight: 600; }
 <main>
 <h1>Controls</h1>
 <p>The same window four ways. All four use the Blood colours: black ground, grey ink, one red. Only the buttons, tabs and row heights differ. Tap a window to see it full size, and scroll the strip under it for the controls at their real size.</p>
+<p><b>Tony chose 2, Compact, on 2026-12-24, and the Mac app is built that way.</b> The colours here are the app's tokens as they are now. The other three are kept for the record.</p>
 <p class="note">The phone keeps 44-point targets in every option. These are the Mac window.</p>
 
 <h2>Now</h2>
@@ -103,7 +106,7 @@ p b { color: var(--text); font-weight: 600; }
 <div id="m1"></div>
 
 <h2>2. Compact</h2>
-<p>Controls 26 points tall with 3-point corners; tabs and choices joined into one strip; Play is the only large button. <b>Seven more rows of notes fit.</b> My pick.</p>
+<p>Controls 26 points tall with 3-point corners; tabs and choices joined into one strip; Play is the only large button. <b>Chosen and built.</b></p>
 <div id="m2"></div>
 
 <h2>3. Flat</h2>
@@ -112,7 +115,7 @@ p b { color: var(--text); font-weight: 600; }
 </main>
 
 <script>
-const hues = ['#ff93ae', '#ffe6a3', '#c5b0ce', '#9fc3d6'];
+const hues = ['#f1accc', '#dfc07f', '#cdb7f6', '#85cff3'];
 const names = ['DRUMS', 'BASS', 'PAD', 'PLUCK'];
 const lanes = [[[0,2],[2,1],[3,.5],[3.5,.5],[4,2],[6,1],[7,.5],[7.5,.5]], [[0,2],[2,2],[4,2],[6,2]], [[0,4],[4,4]], [[0,1],[1,1],[2,1],[3,1],[4,1],[5,1],[6,1],[7,1]]];
 const rows = ['G4','E4','D4','C4','A3','G3','E3','D3','C3','A2','G2','E2','D2','C2','A1','G1','E1','D1','C1','A0','G0','E0','D0','C0'];
@@ -157,7 +160,7 @@ function win(v) {
       <div class="head">${lab('Ledger')}<span class="cap">tab</span></div>
       <div class="lrow sel"><span class="n">4</span><span class="dot ag"></span><span class="who">tony</span><span>Wrote 8 notes · Bass bar 3</span></div>
       <div class="lrow"><span class="n">3</span><span class="dot"></span><span class="who">tony</span><span style="color:var(--faint);text-decoration:line-through">Muted · Drums</span></div>
-      <div class="lrow"><span class="n">2</span><span class="dot sam"></span><span class="who" style="color:#7fb8ff">sam</span><span>Pad volume 65%</span></div>
+      <div class="lrow"><span class="n">2</span><span class="dot sam"></span><span class="who" style="color:var(--sam)">sam</span><span>Pad volume 65%</span></div>
       <div class="lrow"><span class="n">1</span><span class="dot"></span><span class="who">tony</span><span>Tempo 122 BPM</span></div>
       <div class="ask"><span class="cap">/</span><span class="field">Ask for a change</span>${btn('Ask', '', 'return')}</div>
     </div>

@@ -43,7 +43,6 @@ pub fn w_position(bar: u64, beat: u64) -> str { "$bar.$beat" }
 pub const W_FOLLOW: str = "Follow"
 pub const W_FOLLOWING: str = "Following"
 pub const W_SOMEONE: str = "Someone"
-pub const W_SERVER: str = "Server"
 pub const W_SERVER_HINT: str = "Type an address"
 pub const W_CONNECT: str = "Connect"
 pub const W_RECONNECT: str = "Reconnect"
@@ -52,11 +51,7 @@ pub const W_RECONNECT: str = "Reconnect"
 pub fn w_peer_bar(bar: u64) -> str { "bar $bar" }
 
 // Keys, printed beside the control they work. Only bindings that exist.
-pub const W_KEY_PLAY: str = "space"
-pub const W_KEY_UNDO: str = "⌘Z"
-pub const W_KEY_REDO: str = "⇧⌘Z"
 pub const W_KEY_DUPLICATE: str = "⌘D"
-pub const W_KEY_CONNECT: str = "return"
 pub const W_KEY_LEFT: str = "←"
 pub const W_KEY_RIGHT: str = "→"
 pub const W_KEY_UP: str = "↑"

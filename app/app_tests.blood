@@ -426,8 +426,9 @@ test "the page hears the home row, and the server field keeps what is typed in i
 
         // Click the server field, hold a key down while doing it, and type: nothing plays,
         // the held note is let go, and the text goes in the field.
-        let .Some(field) = w.rect_of(ui.key("root").child("top").child("c-server").child("server")) else { assert false; return }
-        let .Some(play) = w.rect_of(ui.key("root").child("top").child("c-play").child("play")) else { assert false; return }
+        // At 1180 points the connection has the face's second row.
+        let .Some(field) = w.rect_of(ui.key("root").child("top2").child("server")) else { assert false; return }
+        let .Some(play) = w.rect_of(ui.key("root").child("top").child("play")) else { assert false; return }
         let fx = ((field.x + 20.0) * 16.0).to_i32()
         let fy = ((field.y + 20.0) * 16.0).to_i32()
         let px = ((play.x + 20.0) * 16.0).to_i32()
@@ -863,9 +864,9 @@ test "every editor row is on screen in the default window, and rows never shrink
         assert top.h >= STEP_MIN && last.h >= STEP_MIN
         assert last.y + last.h <= view.y + view.h + 0.5 && view.y + view.h <= WINDOW_H - EDGE
         // The strip above them is whole too: its faders on a row of their own.
-        let .Some(delay) = w.rect_of(main_node().child("editor-wrap").child("editor").child("strip2").child("delay")) else { assert false; return }
+        let .Some(delay) = w.rect_of(main_node().child("editor-wrap").child("editor").child("strip2").child("delay").child("f")) else { assert false; return }
         let .Some(gone) = w.rect_of(main_node().child("editor-wrap").child("editor").child("strip").child("del-track")) else { assert false; return }
-        assert delay.h == TOUCH && delay.x + delay.w < WINDOW_W - EDGE && gone.x + gone.w <= WINDOW_W - EDGE + 0.5 && gone.h == TOUCH
+        assert delay.h == CTRL && delay.w == FADER_W && delay.x + delay.w < WINDOW_W - EDGE && gone.x + gone.w <= WINDOW_W - EDGE + 0.5 && gone.h == CTRL
 
         // The nine drum rows as well.
         let drums = tracks(s.session.replica.project)[0].id
@@ -874,12 +875,12 @@ test "every editor row is on screen in the default window, and rows never shrink
         let d = laid_out(s, WINDOW_W, WINDOW_H)
         let .Some(kick) = d.rect_of(rows.index(8)) else { assert false; return }
         let .Some(dview) = d.rect_of(rows) else { assert false; return }
-        assert kick.h >= DRUM_STEP_MIN && kick.h <= TOUCH && kick.y + kick.h <= dview.y + dview.h + 0.5
+        assert kick.h >= DRUM_STEP_MIN && kick.h <= STEP_MAX && kick.y + kick.h <= dview.y + dview.h + 0.5
 
-        // A tall window gives rows up to a full touch size, and no more.
+        // A tall window gives rows up to `STEP_MAX`, and no more.
         let tall = laid_out(s, 1180.0, 1400.0)
         let .Some(big) = tall.rect_of(rows.index(8)) else { assert false; return }
-        assert big.h == TOUCH
+        assert big.h == STEP_MAX
 
         // A short window keeps rows at their floor and scrolls them instead.
         s.armed = .Some(pluck)
@@ -898,6 +899,11 @@ test "every editor row is on screen in the default window, and rows never shrink
         let .Some(far) = narrow.rect_of(strip.child("strip2").child("delay")) else { assert false; return }
         let .Some(del) = narrow.rect_of(strip.child("strip").child("del-track")) else { assert false; return }
         assert far.x + far.w <= 900.0 - EDGE && del.x + del.w <= 900.0 - EDGE
+        // In a window as narrow as a phone they are two rows of two, each as tall as a finger needs.
+        let slim = laid_out(s, 420.0, 860.0)
+        let .Some(pan) = slim.rect_of(strip.child("strip2").child("pan").child("f")) else { assert false; return }
+        let .Some(last) = slim.rect_of(strip.child("strip3").child("delay")) else { assert false; return }
+        assert pan.h == TOUCH && last.x + last.w <= 420.0 - EDGE && slim.rect_of(strip.child("strip2").child("delay")) is .None
 
         // Many tracks: the track list scrolls in its share of the window and the editor keeps the rest.
         let player = std.sync.Mutex.new(stem.engine.Player.new())
@@ -907,7 +913,7 @@ test "every editor row is on screen in the default window, and rows never shrink
         let .Some(list) = busy.rect_of(main_node().child("timeline").child("tracks")) else { assert false; return }
         // The grid's node is named anew for each clip opened: ask the editor where it is.
         let .Some(bview) = busy.rect_of(rows_node(s)) else { assert false; return }
-        assert list.h < 10.0 * TOUCH && list.h >= 3.0 * TOUCH
+        assert list.h < 10.0 * LANE && list.h >= 3.0 * LANE
         assert bview.h >= 3.0 * DRUM_STEP_MIN && bview.y + bview.h <= 860.0 - EDGE
     }
 }
@@ -935,10 +941,10 @@ test "dragging a fader in the real window moves it, once, and a ring shows who e
         let .Some(riff) = s.selected else { assert false; return }
         assert w.rect_of(clip_node(0, beat).child("ring").child("clip").child("label").child("who")) is .Some(_)
         assert w.rect_of(clip_node(1, riff).child("ring").child("clip").child("label").child("who")) is .None
-        let .Some(pill) = w.rect_of(ui.key("root").child("top").child("c-peer").index(4).child("peer")) else { assert false; return }
-        assert pill.h == TOUCH
+        let .Some(pill) = w.rect_of(ui.key("root").child("top2").child("peer").index(4)) else { assert false; return }
+        assert pill.h == CTRL
 
-        let .Some(f) = w.rect_of(main_node().child("editor-wrap").child("editor").child("strip2").child("gain")) else { assert false; return }
+        let .Some(f) = w.rect_of(main_node().child("editor-wrap").child("editor").child("strip2").child("gain").child("f")) else { assert false; return }
         let y = ((f.y + f.h / 2.0) * 16.0).to_i32()
         let x0 = ((f.x + f.w * 0.5) * 16.0).to_i32()
         let x1 = ((f.x + f.w * 0.25) * 16.0).to_i32()
@@ -1330,9 +1336,9 @@ test "in the real window, a drag across cells makes a long note and a drag upwar
             let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
         }
         assert notes_with_vel(s.session.replica.project, clip).len() == 0
-        let .Some(f) = w.rect_of(ui.key("root").child("top").child("c-swing").child("swing")) else { assert false; return }
-        let .Some(click) = w.rect_of(ui.key("root").child("top").child("c-click").child("click")) else { assert false; return }
-        assert f.h == TOUCH && click.x + click.w < f.x
+        let .Some(f) = w.rect_of(ui.key("root").child("top").child("swing")) else { assert false; return }
+        let .Some(click) = w.rect_of(ui.key("root").child("top").child("click")) else { assert false; return }
+        assert f.h == CTRL && click.x + click.w < f.x
         let fx = ((f.x + f.w / 2.0) * 16.0).to_i32()
         let fy = ((f.y + f.h / 2.0) * 16.0).to_i32()
         for ev in [host(ui.engine.EV_DOWN, 0, fx, fy), host(ui.engine.EV_UP, 0, fx, fy)] {
@@ -1374,24 +1380,26 @@ test "the top bar is one row when it fits and two when it does not, and nothing 
         s.session.peers.push(stem.wire.Peer { client: 4, name: "sam" })
         s.midi_sources = 1
         let top = ui.key("root").child("top")
-        let wide = laid_out(s, WINDOW_W, WINDOW_H)
-        let .Some(connect) = wide.rect_of(top.child("c-settings").child("settings")) else { assert false; return }
-        let .Some(redo) = wide.rect_of(top.child("c-redo").child("redo")) else { assert false; return }
-        let .Some(pill) = wide.rect_of(top.child("c-peer").index(4).child("peer")) else { assert false; return }
-        assert connect.x + connect.w <= WINDOW_W - EDGE + 0.5 && redo.x + redo.w <= pill.x
+        // With someone here the face needs more than the window it opens in: `TOP_W` and
+        // the width of their name.
+        let wide = laid_out(s, TOP_W + 160.0, WINDOW_H)
+        let .Some(connect) = wide.rect_of(top.child("settings")) else { assert false; return }
+        let .Some(redo) = wide.rect_of(top.child("history").child("redo")) else { assert false; return }
+        let .Some(pill) = wide.rect_of(top.child("peer").index(4)) else { assert false; return }
+        assert connect.x + connect.w <= TOP_W + 160.0 - EDGE + 0.5 && redo.x + redo.w <= pill.x
         assert wide.rect_of(ui.key("root").child("top2")) is .None
         // Beside the ledger there is no button for it.
-        assert wide.rect_of(top.child("c-ledger")) is .None
+        assert wide.rect_of(top.child("ledger")) is .None
 
         let narrow = laid_out(s, 900.0, 860.0)
         let second = ui.key("root").child("top2")
         // A window this narrow shows one pane at a time: the Ledger button turns the page.
-        assert narrow.rect_of(second.child("c-ledger").child("ledger")) is .Some(_)
-        let .Some(c2) = narrow.rect_of(second.child("c-settings").child("settings")) else { assert false; return }
-        let .Some(r2) = narrow.rect_of(top.child("c-redo").child("redo")) else { assert false; return }
-        let .Some(swing) = narrow.rect_of(top.child("c-swing").child("swing")) else { assert false; return }
+        assert narrow.rect_of(second.child("ledger")) is .Some(_)
+        let .Some(c2) = narrow.rect_of(second.child("settings")) else { assert false; return }
+        let .Some(r2) = narrow.rect_of(top.child("history").child("redo")) else { assert false; return }
+        let .Some(swing) = narrow.rect_of(top.child("swing")) else { assert false; return }
         assert c2.x + c2.w <= 900.0 - EDGE + 0.5 && r2.x + r2.w <= 900.0 - EDGE && c2.y >= r2.y + r2.h
-        assert swing.w == SWING_W && swing.h == TOUCH
+        assert swing.w == SWING_W && swing.h == CTRL
     }
 }
 
@@ -1416,9 +1424,9 @@ test "the timeline and the editor share their edges: bar 1 over step 1, and the 
             assert std.f32.abs(last.x + last.w - (width - EDGE)) < 0.5 && std.f32.abs(c15.x + c15.w - (width - EDGE)) < 0.5
             // Nothing on the face is squeezed: it ends at the edge, in one row or in two.
             let row = if width >= TOP_W { "top" } else { "top2" }
-            let .Some(connect) = w.rect_of(ui.key("root").child(row).child("c-settings").child("settings")) else { assert false; return }
-            let .Some(faster) = w.rect_of(ui.key("root").child("top").child("c-tempo").child("tempo").child("faster")) else { assert false; return }
-            assert connect.x + connect.w <= width - EDGE + 0.5 && faster.w == TOUCH
+            let .Some(connect) = w.rect_of(ui.key("root").child(row).child("settings")) else { assert false; return }
+            let .Some(faster) = w.rect_of(ui.key("root").child("top").child("tempo").child("faster")) else { assert false; return }
+            assert connect.x + connect.w <= width - EDGE + 0.5 && faster.w == CTRL - 2.0 * HAIR
         }
     }
 }
@@ -1710,15 +1718,17 @@ test "the face is one row at its narrowest, with every control clear of the next
         let top = ui.key("root").child("top")
         let w = laid_out(s, TOP_W, 860.0)
         assert w.rect_of(ui.key("root").child("top2")) is .None
-        let .Some(play) = w.rect_of(top.child("c-play").child("play")) else { assert false; return }
-        let .Some(redo) = w.rect_of(top.child("c-redo")) else { assert false; return }
-        let .Some(server) = w.rect_of(top.child("c-server").child("server")) else { assert false; return }
-        let .Some(connect) = w.rect_of(top.child("c-connect").child("connect")) else { assert false; return }
-        // The controls are `TOUCH` tall on the centre line of the window's own buttons.
-        assert play.w == TOUCH && play.h == TOUCH && play.y + play.h / 2.0 == SP4 + TOUCH / 2.0 && play.x >= TRAFFIC_W
-        let .Some(settings) = w.rect_of(top.child("c-settings").child("settings")) else { assert false; return }
-        assert redo.x + redo.w + SP8 <= server.x && server.y == play.y && connect.h == TOUCH
-        assert connect.x + connect.w + SP8 <= settings.x && settings.h == TOUCH && settings.x + settings.w <= TOP_W - EDGE + 0.5
+        let .Some(play) = w.rect_of(top.child("play")) else { assert false; return }
+        let .Some(redo) = w.rect_of(top.child("history")) else { assert false; return }
+        let .Some(server) = w.rect_of(top.child("server")) else { assert false; return }
+        let .Some(connect) = w.rect_of(top.child("connect")) else { assert false; return }
+        // Play is the one large control, on the centre line of the window's own buttons;
+        // the rest are `CTRL` tall on the same line.
+        assert play.w == PLAY && play.h == PLAY && play.y + play.h / 2.0 == TRAFFIC_Y && play.x >= TRAFFIC_W
+        assert redo.h == CTRL && redo.y + redo.h / 2.0 == TRAFFIC_Y && server.h == CTRL
+        let .Some(settings) = w.rect_of(top.child("settings")) else { assert false; return }
+        assert redo.x + redo.w + SP8 <= server.x && server.y == connect.y && connect.h == CTRL
+        assert connect.x + connect.w + SP8 <= settings.x && settings.h == CTRL && settings.x + settings.w <= TOP_W - EDGE + 0.5
     }
 }
 

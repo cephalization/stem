@@ -187,6 +187,9 @@ pub struct HeldKey { pub key: u32, pub track: stem.model.Id, pub kind: stem.mode
 pub struct State {
     pub session: stem.client.Session
     pub playing: bool = false
+    /// Whether a finger does the pressing: the phone sets it, and every control is then
+    /// `TOUCH` tall (`sizes` in `theme.blood`).
+    pub touch: bool = false
     pub tick: u64 = 0
     pub selected: Option<stem.model.Id> = .None
     /// The track the keys play. Selecting a clip selects its track.

@@ -4,42 +4,49 @@ namespace stem
 /// red (the Blood website's colours), monospaced data, labelled hardware. Every colour, size and radius the UI uses comes from
 /// here; `docs/DESIGN.md` explains what each is for and records the contrast ratios.
 pub const BG: u32 = 0x0a0a0a
-/// The face (top bar) and the editor pane.
-pub const PANEL: u32 = 0x101010
+/// The face (top bar), the ledger and the editor pane.
+pub const PANEL: u32 = 0x111111
 /// Buttons, the armed track's header, a lane under the pointer.
 pub const RAISED: u32 = 0x1c1c1c
-/// Hairline rules, outlines of buttons and key caps.
-pub const LINE: u32 = 0x2a2a2a
+/// Hairline rules, outlines of buttons, displays and key caps.
+pub const LINE: u32 = 0x333333
+/// The outline of something you type in or drag: a text field, a fader's groove. 3:1 on
+/// `BG` and `PANEL`, so an empty one is found by its outline. A button keeps the quieter `LINE`: its
+/// fill and its label say where it is.
+pub const BOUND: u32 = 0x616161
 /// Inset displays: the readouts of the face, text fields, a fader's groove.
 pub const LCD: u32 = 0x050505
 /// Ink: names, the lit state of a control, your own selection ring.
 pub const TEXT: u32 = 0xf2f2f2
-/// Secondary text. At least 4.5:1 on `BG`, `PANEL`, `RAISED` and `LCD`.
+/// Secondary text. At least 4.5:1 on every ground it is written on.
 pub const MUTED: u32 = 0xa2a2a2
 /// Marks that should recede: the numbers of bars past the end of the loop, a lamp that is
-/// off. About 3.5:1 on `BG`; never the only way to read something.
-pub const FAINT: u32 = 0x707070
-/// Phosphor: the numbers in a display, a fader's level, a toggle that is on.
+/// off. At least 3:1 on every ground; never the only way to read something.
+pub const FAINT: u32 = 0x787878
+/// Phosphor: the numbers in a display, a fader's level, a lamp that is lit.
 pub const PHOSPHOR: u32 = 0xff4258
-/// The labels inside a display. At least 4.5:1 on `LCD`.
+/// The labels inside a display. At least 4.5:1 on every ground.
 pub const PHOSPHOR_DIM: u32 = 0x8a8a8a
-/// Play, and your own playhead. Nothing else.
-pub const ACCENT: u32 = 0xdc1f3a
-pub const OK: u32 = 0xb9d6a8
-pub const BAD: u32 = 0xff5e90
+/// Play, and your own playhead. Nothing else. `BG` ink on it is 4.7:1.
+pub const ACCENT: u32 = 0xe8324c
+pub const OK: u32 = 0x6ed889
+/// Errors, a muted track, deleting. Orange, so it is never taken for the red that means
+/// lit or live.
+pub const BAD: u32 = 0xfc9e47
 /// The shared agent's lines and marks: its square in the ledger, the name of whoever asked,
 /// the outline on what its selected line changed, a question it asks.
 pub const AGENT: u32 = 0xffe6a3
 /// An empty hole of the step grid on beats 1 and 3, and on beats 2 and 4.
-pub const HOLE: u32 = 0x262626
-pub const HOLE_ALT: u32 = 0x1c1c1c
+pub const HOLE: u32 = 0x2a2a2a
+pub const HOLE_ALT: u32 = 0x202020
 
-/// Fills for a track's clips and notes. The first four are concept C's; the last two keep
-/// six tracks apart.
-pub const TRACK_HUES: [u32; 6] = [0xff93ae, 0xffe6a3, 0xc5b0ce, 0x9fc3d6, 0xffb08a, 0xb9d6a8]
-/// Outlines and marks for other people. Never a fill for music, and none near red or pink, so a
-/// person is never mistaken for your own ink or for the primary action.
-pub const PERSON_HUES: [u32; 4] = [0x7fb8ff, 0x5fe3c0, 0xd0a0ff, 0xffd166]
+/// Fills for a track's clips and notes: one lightness and one chroma (OKLCH), six hues
+/// spread apart and kept clear of the red.
+pub const TRACK_HUES: [u32; 6] = [0xf1accc, 0xdfc07f, 0xcdb7f6, 0x85cff3, 0xf4b390, 0x9ad5a5]
+/// Outlines and marks for other people: one lightness and one chroma again, stronger than
+/// the tracks'. Never a fill for music, and none near red, so a person is never mistaken
+/// for your own ink or for what is lit.
+pub const PERSON_HUES: [u32; 4] = [0x71b4ff, 0x00cdbd, 0xcc97f3, 0xc6b236]
 
 /// The window as it opens.
 pub const WINDOW_W: f32 = 1240.0
@@ -49,15 +56,15 @@ pub const WINDOW_H: f32 = 896.0
 /// see `side_w` in `view.blood`.
 pub const SIDE_W: f32 = 430.0
 pub const SIDE_FROM_W: f32 = 1100.0
-/// A line of the ledger, and the columns of one: its number and the name of who did it.
-pub const LEDGER_ROW: f32 = 32.0
+/// The columns of a line of the ledger: its number and the name of who did it.
 pub const LEDGER_NUM_W: f32 = 24.0
 pub const LEDGER_WHO_W: f32 = 52.0
 /// The most of a script an open line shows before it scrolls.
 pub const SCRIPT_MAX_H: f32 = 168.0
-/// How much phosphor the selected line of a list is washed with, and the block opened under it.
-pub const SELECTED: f32 = 0.16
-pub const OPENED: f32 = 0.07
+/// How much phosphor the selected line of a list is washed with, and the block opened
+/// under it: a trace, so the bar at its left is the red that is seen.
+pub const SELECTED: f32 = 0.06
+pub const OPENED: f32 = 0.03
 /// The settings page: the width of its column, and of the labels at the head of its rows.
 pub const SETTINGS_W: f32 = 640.0
 pub const SETTINGS_LABEL_W: f32 = 96.0
@@ -65,6 +72,8 @@ pub const SETTINGS_LABEL_W: f32 = 96.0
 /// narrowest pane whose strip holds a synth's sounds beside its name.
 pub const FOOT_W: f32 = 700.0
 pub const PATCH_W: f32 = 700.0
+/// The narrowest timeline whose capture strip also names the track and draws its pips.
+pub const CAPTURE_W: f32 = 1120.0
 
 /// The spacing scale. Every gap and padding is one of these: 4 between the parts of one
 /// control, 8 between controls of a group and between the sections of the window, 12
@@ -78,15 +87,33 @@ pub const SP32: f32 = 32.0
 /// A hairline.
 pub const HAIR: f32 = 1.0
 
-/// Corners of a display, a field and a hovered surface.
-pub const RADIUS: f32 = 4.0
+/// Corners of a button, a strip of buttons, a display, a field and a hovered surface.
+pub const RADIUS: f32 = 3.0
 /// Corners of a clip and of a key cap.
 pub const CLIP_RADIUS: f32 = 2.0
 /// The rule between a track's header and its lanes, between lanes, and between a row's
 /// label and its steps: a hairline of `LINE` showing through.
 pub const GAP: f32 = HAIR
-/// The smallest side of anything you press.
+/// A control under a finger: the smallest side of anything pressed on a phone, and in a
+/// window narrower than `NARROW_W`.
 pub const TOUCH: f32 = 44.0
+/// A control under a pointer: a button, a field, a tab. See `sizes`.
+pub const CTRL: f32 = 26.0
+/// Play, the one large control, and the display beside it.
+pub const PLAY: f32 = 38.0
+/// A lane of the timeline, and a line of a list (the ledger, the providers).
+pub const LANE: f32 = 36.0
+pub const LIST_ROW: f32 = 30.0
+/// Mute and Solo: the square, and the square a finger gets inside a `TOUCH` one.
+pub const TOGGLE: f32 = 20.0
+pub const TOGGLE_TOUCH: f32 = 28.0
+/// The head of the ledger column.
+pub const HEAD_H: f32 = 34.0
+/// What a button keeps clear at each end of its label.
+pub const CTRL_PAD: f32 = 10.0
+/// The line the window's close, minimise and zoom buttons are centred on. The face is
+/// twice as tall, so its controls centre there too.
+pub const TRAFFIC_Y: f32 = 26.0
 /// The window's gutter: the left and right edge everything keeps to.
 pub const EDGE: f32 = SP16
 /// Where ink starts inside something that starts at `EDGE`: row labels, the status line.
@@ -101,7 +128,7 @@ pub const LABEL_W: f32 = 84.0
 pub const NARROW_W: f32 = 600.0
 /// The bar of a track's colour at the head of its channel: `STRIPE` wide, `SWATCH_H` tall.
 pub const STRIPE: f32 = 4.0
-pub const SWATCH_H: f32 = 28.0
+pub const SWATCH_H: f32 = 22.0
 /// A lamp: capture listening, the connection, a person.
 pub const LAMP: f32 = 9.0
 /// A selection ring, a person's outline, the glow on a hole someone just changed, the
@@ -111,8 +138,6 @@ pub const RING: f32 = 2.0
 pub const MINI_H: f32 = 8.0
 /// The rulers: bar numbers over the timeline, beat numbers over the editor.
 pub const RULER_H: f32 = 18.0
-/// The round face of Mute and Solo, inside a `TOUCH` square.
-pub const ROUND_SMALL: f32 = 28.0
 /// A hole of the step grid: a synth row's, and a drum row's.
 pub const HOLE_D: f32 = 16.0
 pub const HOLE_DRUM_D: f32 = 22.0
@@ -120,25 +145,18 @@ pub const HOLE_DRUM_D: f32 = 22.0
 pub const GROOVE_H: f32 = 4.0
 pub const THUMB_W: f32 = 4.0
 pub const THUMB_H: f32 = 14.0
-/// A fader on the track strip, and the strip's name field.
-pub const FADER_W: f32 = 96.0
+/// A fader on the track strip, the value beside it, and the strip's name field.
+pub const FADER_W: f32 = 72.0
+pub const FADER_VALUE_W: f32 = 28.0
 pub const NAME_W: f32 = 124.0
 /// The swing fader on the face, and the server field.
 pub const SWING_W: f32 = 64.0
 pub const SERVER_W: f32 = 132.0
-/// The columns of the face that hold a round button over a label and a key cap. Each is as
-/// wide as its legend needs, so nothing on the face moves when a label changes.
-pub const PLAY_W: f32 = 68.0
-pub const UNDO_W: f32 = 58.0
-pub const REDO_W: f32 = 64.0
-/// The readouts of the display: room for three, four and five characters of `TYPE_BIG`.
-pub const READ_3: f32 = 38.0
-pub const READ_4: f32 = 50.0
-pub const READ_5: f32 = 62.0
+/// The readouts of the display: room for three and four characters of `TYPE_BIG`.
+pub const READ_3: f32 = 30.0
+pub const READ_4: f32 = 40.0
 /// The key readout: room for eleven characters, `A# min pent`.
-pub const READ_KEY: f32 = 136.0
-/// The line under a face control that holds its label and key cap.
-pub const LEGEND_H: f32 = 16.0
+pub const READ_KEY: f32 = 108.0
 /// The play triangle and the stop square inside the Play button.
 pub const GLYPH: f32 = 14.0
 /// How solid the softest note is drawn (1 is the hardest): velocity is the fill's strength.
@@ -152,6 +170,8 @@ pub const PRESSED: f32 = 0.16
 pub const NOW: f32 = 0.28
 /// How strong the dark note ticks are on a clip's colour.
 pub const TICK: f32 = 0.7
+/// How strong the outline of a key cap is inside a button filled with ink.
+pub const CAP_RULE: f32 = 0.45
 /// The timeline's lanes. A selection ring stands `RING` clear of its clip, so a lane keeps
 /// `LANE_LEAD` before bar 1 and every clip gives up `CLIP_TRIM` at its right end: the ring
 /// of one clip never lies over the next.
@@ -171,34 +191,38 @@ pub const UNHEARD: f32 = 0.3
 pub const PIP_W: f32 = 3.0
 pub const PIP_GAP: f32 = 2.0
 /// The narrowest timeline and editor in which a synth track's strip fits on one row.
-pub const STRIP_W: f32 = 1160.0
+pub const STRIP_W: f32 = 1220.0
 /// The same for a drum track's strip, which has no sounds to choose from.
-pub const DRUM_STRIP_W: f32 = 780.0
+pub const DRUM_STRIP_W: f32 = 960.0
 /// The narrowest window whose face is one row when nobody else is here: transport, display,
 /// tempo and history on the left, the connection on the right. Each person here needs the
 /// width of their lamp on top of it. Below that the people and the connection take a
 /// second row.
-pub const TOP_W: f32 = 1120.0
+pub const TOP_W: f32 = 1220.0
 /// The track list shows at least `TRACKS_MIN` tracks and at most `TRACKS_SHARE` of the
 /// window's height less `TRACKS_LESS` (the face); past that it scrolls.
 pub const TRACKS_MIN: f32 = 3.0
 pub const TRACKS_SHARE: f32 = 0.42
-pub const TRACKS_LESS: f32 = 84.0
+pub const TRACKS_LESS: f32 = 60.0
 /// Editor rows share the height there is. A synth row is never shorter than `STEP_MIN`
-/// and a drum row never shorter than `DRUM_STEP_MIN`; neither is taller than `TOUCH`.
+/// and a drum row never shorter than `DRUM_STEP_MIN`; neither is taller than `STEP_MAX`.
 /// When even the shortest rows do not fit, the editor scrolls.
 pub const STEP_MIN: f32 = 22.0
 pub const DRUM_STEP_MIN: f32 = 32.0
+pub const STEP_MAX: f32 = 44.0
 /// Type sizes: data (names, statuses, values), small data (bar numbers, tags), key caps,
-/// the big numbers of the display, and the two sizes of uppercase label.
+/// the big numbers of the display, the mark on a square button, and the two sizes of
+/// uppercase label.
 pub const TYPE: f32 = 12.0
 pub const TYPE_TINY: f32 = 11.0
 pub const TYPE_CAP: f32 = 10.0
-pub const TYPE_BIG: f32 = 20.0
+pub const TYPE_BIG: f32 = 16.0
+pub const TYPE_MARK: f32 = 14.0
 pub const TYPE_LABEL: f32 = 11.0
 pub const TYPE_LEGEND: f32 = 10.0
-/// What a field's one line of `TYPE` needs above and below it to make the field `TOUCH` tall.
-pub const FIELD_PAD_Y: f32 = 15.0
+/// The height of a field's one line of `TYPE`: what is left of the field is shared above
+/// and below it.
+pub const FIELD_LINE: f32 = 14.0
 
 /// Font faces. `MONO` is the monospaced face for all data: numbers, note names, track and
 /// clip names, statuses. `LABEL` is the grotesque for the small uppercase labels. `ui`
@@ -240,14 +264,47 @@ pub fn label_style(mut v: ui.View<Msg>, color: u32, size: f32) -> ui.StyleId {
 
 priv fn lit(fill: u32, by: f32) -> ui.Color { blend(fill, TEXT, by) }
 
-/// What kind of button a pill or a round button is.
+/// The sizes that depend on what does the pressing. A pointer gets the compact set. A
+/// finger (`touch`: the phone) gets `TOUCH`, and so does a window narrower than
+/// `NARROW_W`, which is the phone's layout on a Mac. This is the only place that decides;
+/// every control takes its height from what it returns.
+@derive(Copy)
+pub struct Sizes {
+    /// A button, a tab, a field, a fader.
+    pub ctrl: f32
+    /// Play and the display.
+    pub play: f32
+    /// A lane of the timeline.
+    pub lane: f32
+    /// A line of a list that is pressed.
+    pub row: f32
+    /// Mute and Solo: the square that takes the press, and the square drawn in it.
+    pub toggle: f32
+    pub toggle_face: f32
+    /// The head of the ledger column.
+    pub head: f32
+    /// What a button keeps clear at each end of its label.
+    pub pad: f32
+    /// Between a track's name, Mute and Solo.
+    pub gap: f32
+}
+
+pub fn sizes(touch: bool, window_w: f32) -> Sizes {
+    if touch || window_w < NARROW_W {
+        Sizes { ctrl: TOUCH, play: TOUCH, lane: TOUCH, row: TOUCH, toggle: TOUCH, toggle_face: TOGGLE_TOUCH, head: TOUCH, pad: SP12, gap: 0.0 }
+    } else {
+        Sizes { ctrl: CTRL, play: PLAY, lane: LANE, row: LIST_ROW, toggle: TOGGLE, toggle_face: TOGGLE, head: HEAD_H, pad: CTRL_PAD, gap: SP4 }
+    }
+}
+
+/// What kind of button a button is.
 @derive(Eq, Copy)
 pub enum Press {
     /// `RAISED` with a hairline outline.
     Plain,
     /// The one thing to press here: filled with ink.
     Primary,
-    /// A toggle that is on: lit phosphor.
+    /// A choice that is chosen, a toggle that is on: filled with ink.
     Lit,
     /// Play: the accent.
     Go,
@@ -257,6 +314,17 @@ pub enum Press {
     Danger,
     /// Would do nothing now: the plain button at `DISABLED` strength, deaf to the pointer.
     Off,
+}
+
+/// Where a button sits among the buttons it is joined to. Choices that belong together
+/// are one strip: a rounded frame of `LINE` with the buttons inside it a hairline apart,
+/// so they share their rules and only the ends of the strip have corners.
+@derive(Eq, Copy)
+pub enum Seat { Alone, First, Mid, Last }
+
+/// The seat of the `i`th of `n` buttons in a strip.
+pub fn seat_of(i: u64, n: u64) -> Seat {
+    if n < 2 { Seat.Alone } else if i == 0 { Seat.First } else if i + 1 == n { Seat.Last } else { Seat.Mid }
 }
 
 priv fn press_fill(kind: Press) -> u32 {
@@ -279,23 +347,73 @@ pub fn press_ink(kind: Press) -> u32 {
     }
 }
 
-/// The body of a button: a capsule (a disc when it is square). Its label is a child drawn
-/// with `press_text`.
+/// A button's fill under the pointer (`by` is `HOVER`) and pressed (`PRESSED`): a dark
+/// fill lightens, a fill of ink darkens.
+priv fn press_over(kind: Press, by: f32) -> ui.Color {
+    let fill = press_fill(kind)
+    match kind {
+        .Off => rgb(fill),
+        .Danger => if by > HOVER { blend(BAD, BG, PRESSED) } else { rgb(BAD) },
+        .Primary | .Lit => blend(fill, BG, by),
+        _ => lit(fill, by),
+    }
+}
+
+/// The body of a button that stands alone: a box with `RADIUS` corners. Its label is a
+/// child drawn with `press_text`.
 pub fn press_style(mut v: ui.View<Msg>, kind: Press, pad: f32) -> ui.StyleId {
     let fill = press_fill(kind)
     let plain = kind is .Plain || kind is .Off
     let danger = kind is .Danger
     v.style(ui.Style {
-        corners: .Capsule,
+        radius: RADIUS,
         pad: ui.Insets.xy(pad, 0.0),
         bg: .Some(rgb(fill)),
-        hover_bg: .Some(if danger { rgb(BAD) } else if kind is .Off { rgb(fill) } else { lit(fill, HOVER) }),
-        pressed_bg: .Some(if danger { blend(BAD, BG, PRESSED) } else if kind is .Off { rgb(fill) } else { lit(fill, PRESSED) }),
+        hover_bg: .Some(press_over(kind, HOVER)),
+        pressed_bg: .Some(press_over(kind, PRESSED)),
         border_w: HAIR,
         border: .Some(rgb(if plain || danger { LINE } else { fill })),
         hover_border: .Some(rgb(if danger { BAD } else if plain { LINE } else { fill })),
         opacity: if kind is .Off { DISABLED } else { 1.0 },
     })
+}
+
+/// The frame of a strip of joined buttons. It shows between them and round them as their
+/// hairlines.
+pub fn strip_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(LINE)), pad: ui.Insets.all(HAIR) })
+}
+
+/// The corners of something seated in a strip: rounded only where it meets the frame's own.
+priv fn seat_radii(seat: Seat) -> Option<ui.CornerRadii> {
+    let r = RADIUS - HAIR
+    match seat {
+        .First => .Some(ui.CornerRadii { tl: r, bl: r }),
+        .Last => .Some(ui.CornerRadii { tr: r, br: r }),
+        _ => .None,
+    }
+}
+
+/// The body of a button seated in a strip. One that is off keeps a solid ground, darker
+/// than its neighbours, so the frame does not show through it; its label is dimmed by
+/// `seg_off_style`.
+pub fn seg_style(mut v: ui.View<Msg>, kind: Press, pad: f32, seat: Seat) -> ui.StyleId {
+    let off = kind is .Off
+    v.style(ui.Style {
+        radii: seat_radii(seat),
+        pad: ui.Insets.xy(pad, 0.0),
+        bg: .Some(if off { blend(BG, RAISED, DISABLED) } else { rgb(press_fill(kind)) }),
+        hover_bg: .Some(if off { blend(BG, RAISED, DISABLED) } else { press_over(kind, HOVER) }),
+        pressed_bg: .Some(if off { blend(BG, RAISED, DISABLED) } else { press_over(kind, PRESSED) }),
+    })
+}
+
+/// What dims the label and key of a seated button that is off.
+pub fn seg_off_style(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { opacity: DISABLED }) }
+
+/// A value seated in a strip between the buttons that change it: a small display.
+pub fn seg_value_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(LCD)), pad: ui.Insets.xy(SP4, 0.0) })
 }
 
 /// A button's label: its ink, which turns with the button under the pointer.
@@ -306,6 +424,20 @@ pub fn press_text(mut v: ui.View<Msg>, kind: Press) -> ui.StyleId {
         hover_color: .Some(rgb(if kind is .Danger { BG } else { ink })),
         inherit_hover: true,
         font: ui.Font.sized(TYPE_LABEL, LABEL),
+    })
+}
+
+/// Mute or Solo: a small square, filled with `lit` when it is on.
+pub fn toggle_style(mut v: ui.View<Msg>, on: bool, lit: u32) -> ui.StyleId {
+    let fill = if on { lit } else { RAISED }
+    v.style(ui.Style {
+        radius: RADIUS,
+        bg: .Some(rgb(fill)),
+        hover_bg: .Some(blend(fill, TEXT, HOVER)),
+        pressed_bg: .Some(blend(fill, TEXT, PRESSED)),
+        inherit_hover: true,
+        border_w: HAIR,
+        border: .Some(rgb(if on { lit } else { LINE })),
     })
 }
 
@@ -320,12 +452,23 @@ pub fn cap_style(mut v: ui.View<Msg>) -> ui.StyleId {
     })
 }
 
+/// A key printed inside a button that is filled with ink or a colour: the same cap with
+/// no ground of its own, outlined in the button's dark ink at `CAP_RULE` strength.
+pub fn cap_on_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: CLIP_RADIUS + HAIR,
+        pad: ui.Insets.xy(SP4, RING),
+        border_w: HAIR,
+        border: .Some(ui.Color.from_rgb(BG, CAP_RULE)),
+    })
+}
+
 /// A person: a lamp and a name on a surface that answers the pointer, outlined in their
 /// colour while you follow them. Their colour is never a fill.
 pub fn person_style(mut v: ui.View<Msg>, hue: u32, following: bool) -> ui.StyleId {
     v.style(ui.Style {
-        corners: .Capsule,
-        pad: ui.Insets.xy(SP12, 0.0),
+        radius: RADIUS,
+        pad: ui.Insets.xy(SP8, 0.0),
         border_w: RING,
         border: .Some(if following { rgb(hue) } else { ui.Color.clear() }),
         hover_bg: .Some(rgb(RAISED)),
@@ -335,22 +478,26 @@ pub fn person_style(mut v: ui.View<Msg>, hue: u32, following: bool) -> ui.StyleI
 
 /// An inset display: the darkest surface, with a hairline round it.
 pub fn display_style(mut v: ui.View<Msg>) -> ui.StyleId {
-    v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(LCD)), border_w: HAIR, border: .Some(rgb(LINE)), pad: ui.Insets { left: SP8, top: 0.0, right: SP8, bottom: SP4, specified: true } })
+    v.style(ui.Style { radius: RADIUS, bg: .Some(rgb(LCD)), border_w: HAIR, border: .Some(rgb(LINE)), pad: ui.Insets.xy(SP12, 0.0) })
 }
 
-/// A text field: a display you type in, as tall as a button. A field puts its text at the
-/// top of its padding, so the padding is what centres the line. `id` is the field's own
-/// id: it wears the focus ring when the keyboard reaches it.
-pub fn field_style(mut v: ui.View<Msg>, id: ui.Id) -> ui.StyleId {
+/// What a field `h` tall keeps above and below its one line. A field puts its text at
+/// the top of its padding, so the padding is what centres the line.
+priv fn field_pad(h: f32) -> ui.Insets { ui.Insets.xy(SP8, std.f32.max((h - FIELD_LINE) / 2.0, 0.0)) }
+
+/// A text field: a display you type in, `h` tall (a button's height), outlined in `BOUND`
+/// so it is found while empty. `id` is the field's own id: it wears the focus ring when
+/// the keyboard reaches it.
+pub fn field_style(mut v: ui.View<Msg>, id: ui.Id, h: f32) -> ui.StyleId {
     v.style(ui.Style {
         radius: RADIUS,
         bg: .Some(rgb(LCD)),
         hover_bg: .Some(lit(LCD, HOVER / 2.0)),
         border_w: HAIR,
-        border: .Some(rgb(LINE)),
+        border: .Some(rgb(BOUND)),
         color: .Some(rgb(TEXT)),
         caret_ink: .Some(rgb(TEXT)),
-        pad: ui.Insets.xy(SP12, FIELD_PAD_Y),
+        pad: field_pad(h),
         font: ui.Font.sized(TYPE, MONO),
         focus_for: id,
     })
@@ -363,6 +510,9 @@ pub fn fader_style(mut v: ui.View<Msg>) -> ui.StyleId {
 
 /// A flat fill, for rules, swatches, levels and lamps.
 pub fn fill_style(mut v: ui.View<Msg>, color: u32) -> ui.StyleId { v.style(ui.Style { bg: .Some(rgb(color)) }) }
+
+/// A fader's groove: a slot of the display's ground, outlined in `BOUND` like a field.
+pub fn groove_style(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { bg: .Some(rgb(LCD)), border_w: HAIR, border: .Some(rgb(BOUND)) }) }
 
 /// A filled disc. Give it a square box.
 pub fn disc_style(mut v: ui.View<Msg>, color: u32) -> ui.StyleId { v.style(ui.Style { corners: .Circle, bg: .Some(rgb(color)) }) }
@@ -386,18 +536,18 @@ pub fn block_style(mut v: ui.View<Msg>) -> ui.StyleId {
 }
 
 /// A field whose text is never shown: its ink is its ground. For a key.
-pub fn secret_style(mut v: ui.View<Msg>, id: ui.Id) -> ui.StyleId {
+pub fn secret_style(mut v: ui.View<Msg>, id: ui.Id, h: f32) -> ui.StyleId {
     v.style(ui.Style {
         radius: RADIUS,
         bg: .Some(rgb(LCD)),
         hover_bg: .Some(rgb(LCD)),
         border_w: HAIR,
-        border: .Some(rgb(LINE)),
+        border: .Some(rgb(BOUND)),
         color: .Some(rgb(LCD)),
         hover_color: .Some(rgb(LCD)),
         pressed_color: .Some(rgb(LCD)),
         caret_ink: .Some(rgb(TEXT)),
-        pad: ui.Insets.xy(SP12, FIELD_PAD_Y),
+        pad: field_pad(h),
         font: ui.Font.sized(TYPE, MONO),
         focus_for: id,
     })
@@ -427,7 +577,7 @@ pub const OFF_LEAST: f32 = 2.0
 pub const GRID_MARK: u32 = MUTED
 pub const GRID_MARK_OVER: f32 = 16.0
 /// In a window shorter than this the editor opens with its tab's row of controls folded
-/// away, so the grid has the height: about eight rows at 700 points, where five showed.
+/// away, so the grid has the height.
 pub const ED_FOLD_H: f32 = 800.0
 /// A number in a row of the editor's controls: two digits, a percent, a note name.
 pub const VALUE_W: f32 = 36.0
