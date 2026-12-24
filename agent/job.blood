@@ -14,14 +14,17 @@ pub struct Reply {
 /// How one request ended.
 pub enum Outcome {
     /// The script ran and these are its edits. Nothing is changed yet: set the asking
-    /// replica's `next_seq`, then commit `edits` in order.
-    Changed { script: str, edits: Vec<stem.model.Body>, lines: Vec<str>, next_seq: u32 },
+    /// replica's `next_seq`, then commit `edits` in order. `line` is the one line for the
+    /// ledger (`stem.script.summary`); `lines` has one for each call that changed something.
+    Changed { script: str, edits: Vec<stem.model.Body>, line: str, lines: Vec<str>, next_seq: u32 },
     /// The script ran and changed nothing.
     Unchanged { script: str },
     /// The agent asked a question instead of changing anything.
     Question { text: str },
-    /// Nothing happened. `message` is the line to show a person; `detail` is what the
-    /// script said went wrong, if it got that far, and `script` the last script tried.
+    /// Nothing happened. `message` is the short line to show a person. `detail` is what the
+    /// script said went wrong, if it got that far: it was written for the model to correct
+    /// the script from and is long, so show it only beside the script. `script` is the
+    /// last script tried.
     Failed { message: str, detail: str, script: str },
 }
 
@@ -95,12 +98,12 @@ pub fn Job.take(mut j: Job, project: stem.model.Project, ctx: stem.script.Contex
         .Script { code } => match stem.script.run(project, code, ctx, stem.script.Limits {}) {
             .Ok(run) => {
                 if run.edits.is_empty() { return .Some(j.report(.Unchanged { script: code })) }
-                let stem.script.Run { edits, lines, next_seq, .. } = move run
-                .Some(j.report(.Changed { script: code, edits, lines, next_seq }))
+                let stem.script.Run { edits, line, lines, next_seq, .. } = move run
+                .Some(j.report(.Changed { script: code, edits, line, lines, next_seq }))
             }
             .Err(e) => {
                 if j.again(r.text, script_failed(e)) { return .None }
-                .Some(j.report(.Failed { message: FAILED_SCRIPT, detail: e.message.clone(), script: code }))
+                .Some(j.report(.Failed { message: e.words(), detail: e.message.clone(), script: code }))
             }
         },
     }

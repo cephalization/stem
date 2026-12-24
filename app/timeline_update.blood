@@ -7,8 +7,9 @@ namespace stem
 
 /// A beat, in ticks: what a clip's start snaps to with Shift held.
 pub const BEAT: u64 = stem.model.PPQ
-/// The most bars a song holds. The timeline shows `BARS` of them at a time.
-pub const SONG_BARS: u64 = 64
+/// The most bars a song holds: the model's number, which the script API uses too. The
+/// timeline shows `BARS` of them at a time.
+pub const SONG_BARS: u64 = stem.model.SONG_BARS
 pub const SONG_TICKS: u64 = SONG_BARS * BAR
 /// The steps a new clip has: one bar of sixteenths.
 pub const NEW_STEPS: u64 = 16
@@ -176,9 +177,46 @@ pub fn prev_free(p: stem.model.Project, clip: Option<stem.model.Id>, rec: stem.m
     }
 }
 
-/// The clip a press on an empty place of `lane` makes: it starts on the grid line before
-/// `tick`, or where the clip before it ends if that is later, and is one bar of sixteenths
-/// or as many as fit before the next clip. `.None` over a clip, or with no room for a step.
+/// The key a clip made now would take, and so the key the face shows and the home row
+/// plays when no clip says otherwise: the open clip's, if it is on a synth track; else
+/// what `Project.key_near` gives at the playhead on the selected track, which is the clip
+/// under the playhead when there is one.
+pub fn key_here(s: State) -> (stem.model.Scale, u8) {
+    let p = s.session.replica.project
+    if s.selected is .Some(id) {
+        if p.live_clip(id) is .Some(c) {
+            if kind_of(p, c.track) is .Synth { return (c.scale, c.key()) }
+        }
+    }
+    key_at_playhead(s)
+}
+
+/// The key a clip made at the playhead on the selected track would take. A drum track
+/// has no key of its own: there it is the key of the nearest synth clip.
+pub fn key_at_playhead(s: State) -> (stem.model.Scale, u8) {
+    s.session.replica.project.key_near(s.armed ?? stem.model.SETTINGS, s.tick)
+}
+
+/// A clip a person is making, in the key it takes from the clips around it
+/// (`Project.key_near`). Every clip made by hand goes through here: a press on a lane,
+/// Keep, a new track's first clip.
+pub fn new_clip(p: stem.model.Project, rec: stem.model.ClipRec) -> stem.model.ClipRec { p.in_key(rec) }
+
+/// A played pitch as it is kept: as played, moved by whole octaves into the range the
+/// editor has rows for. The editor shows a row for any pitch that holds a note, so a note
+/// outside the clip's scale is kept as it was played and shown as such.
+pub fn kept_pitch(kind: stem.model.TrackKind, pitch: u8) -> u8 {
+    if kind is .Drums { return pitch }
+    let p = pitch.to_i64()
+    while p > SYNTH_HIGH.to_i64() { p -= 12 }
+    while p < SYNTH_LOW.to_i64() { p += 12 }
+    p.to_u8()
+}
+
+/// The place a press on an empty part of `lane` makes a clip: it starts on the grid line
+/// before `tick`, or where the clip before it ends if that is later, and is one bar of
+/// sixteenths or as many as fit before the next clip. `.None` over a clip, or with no room
+/// for a step. The key is not set here: pass what this gives through `new_clip`.
 pub fn new_place(lane: Vec<(stem.model.Id, stem.model.ClipRec)>, track: stem.model.Id, tick: u64, unit: u64) -> Option<stem.model.ClipRec> requires unit > 0 {
     if tick >= SONG_TICKS { return .None }
     let start = tick / unit * unit
@@ -231,7 +269,7 @@ priv fn drag_to(p: stem.model.Project, d: ClipDrag, tick: u64, rows: i32, slop: 
             ClipDrag { now: stem.model.ClipRec { steps: steps.to_u8(), ..d.before }, moved, ..d }
         }
         .Fresh => match new_place(lane_clips(p, d.before.track), d.before.track, tick, unit) {
-            .Some(rec) => ClipDrag { now: rec, lands: true, moved, ..d },
+            .Some(rec) => ClipDrag { now: new_clip(p, rec), lands: true, moved, ..d },
             .None => ClipDrag { lands: false, moved, ..d },
         },
     }
@@ -272,7 +310,10 @@ priv fn lane_pointer(mut s: State, track: stem.model.Id, phase: LanePhase, tick:
             .None => {
                 let blank = stem.model.ClipRec { track, start: tick / unit * unit }
                 s.clip_drag = .Some(match new_place(lane_clips(p, track), track, tick, unit) {
-                    .Some(rec) => ClipDrag { clip: .None, grip: .Fresh, at: tick, before: rec, now: rec },
+                    .Some(place) => {
+                        let rec = new_clip(p, place)
+                        ClipDrag { clip: .None, grip: .Fresh, at: tick, before: rec, now: rec }
+                    }
                     .None => ClipDrag { clip: .None, grip: .Fresh, at: tick, before: blank, now: blank, lands: false },
                 })
             }
@@ -320,9 +361,9 @@ priv fn press_bar(mut s: State, track: stem.model.Id, bar: u64, player: std.sync
     match clip_under(s.session.replica.project, track, bar * BAR) {
         .Some(id) => select(mut s, .Some(id)),
         .None => {
-            let .Some(rec) = new_place(lane_clips(s.session.replica.project, track), track, bar * BAR, BAR) else { return }
+            let .Some(place) = new_place(lane_clips(s.session.replica.project, track), track, bar * BAR, BAR) else { return }
             let id = s.session.replica.fresh_id()
-            edit(mut s, .Clip { id, rec })
+            edit(mut s, .Clip { id, rec: new_clip(s.session.replica.project, place) })
             select(mut s, .Some(id))
             resync(s, player)
         }
@@ -425,7 +466,7 @@ priv fn duplicate(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
         if sooner { to = .Some(start) }
     }
     let .Some(dest) = to else {
-        s.status = W_NO_ROOM_AFTER
+        s.status = w_no_room(track_name(p, rec.track))
         return
     }
     let copy = s.session.replica.fresh_id()
@@ -618,7 +659,8 @@ priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>
     // The clips the notes may land in, as they will be once this is done.
     let into: Vec<(stem.model.Id, stem.model.ClipRec)> = []
     if fresh is .Some(start) {
-        let rec = stem.model.ClipRec { start, ..whole }
+        // Its key comes from the clips as they stand, the empty one it replaces included.
+        let rec = new_clip(p, stem.model.ClipRec { start, ..whole })
         for c in lane {
             if c.1.start < rec.end() && rec.start < c.1.end() { bodies.push(.Clip { id: c.0, rec: stem.model.ClipRec { deleted: true, ..c.1 } }) }
         }
@@ -631,9 +673,9 @@ priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>
     let taken: Vec<(stem.model.Id, u8, u64)> = []
     let first: Option<(stem.model.Id, u64)> = .None
     for hit in kept.hits {
-        // A pitch the editor has no row for (a MIDI keyboard plays them all) is kept on
-        // the nearest row, so everything kept can be seen and edited.
-        let pitch = editor_pitch(kind, hit.pitch)
+        // Kept as played: the home row played the key the clip takes, and a MIDI
+        // keyboard's other notes get rows of their own in the editor.
+        let pitch = kept_pitch(kind, hit.pitch)
         let to: Option<Landed> = match fresh {
             .Some(_) => .Some(Landed { clip: into[0].0, start: hit.at, room: into[0].1.len() - std.num.min(hit.at, into[0].1.len()) }),
             .None => if kept.heard { heard_in(mut s, mut into, mut bodies, track, kept.from + hit.at) } else {
@@ -695,7 +737,8 @@ priv fn heard_in(mut s: State, mut into: Vec<(stem.model.Id, stem.model.ClipRec)
         if later { found = .Some(c) }
     }
     if found is .None {
-        let .Some(rec) = new_place(into, track, tick, BAR) else { return .None }
+        let .Some(place) = new_place(into, track, tick, BAR) else { return .None }
+        let rec = new_clip(s.session.replica.project, place)
         let id = s.session.replica.fresh_id()
         bodies.push(.Clip { id, rec })
         into.push((id, rec))

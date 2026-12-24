@@ -1,9 +1,9 @@
 ```js
-// A bar of eighth-note triplets on the bass in D minor at bar 2, the last note left to chance.
-song.addClip("Bass", 2, { steps: 12, stepSize: "1/8T", scale: "Minor", root: "D" });
+// A bar of eighth-note triplets on the bass in D minor at bar 9, the last note left to chance.
+song.addClip("Bass", 9, { steps: 12, stepSize: "1/8T", scale: "Minor", root: "D" });
 const line = ["D2", "F2", "A2", "D3"];
-song.setNotes("Bass", 2, line.map((note, i) => ({ note, step: 1 + i * 3, length: 3 })));
-song.changeNotes("Bass", 2, { note: "D3" }, { chance: 60, repeats: 3 });
+song.setNotes("Bass", 9, line.map((note, i) => ({ note, step: 1 + i * 3, length: 3 })));
+song.changeNotes("Bass", 9, { note: "D3" }, { chance: 60, repeats: 3 });
 ```
 ---
 ```js

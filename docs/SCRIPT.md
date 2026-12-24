@@ -27,11 +27,12 @@ request depends on what is there.
 ### Units
 
 - track: a track's name (case does not matter) or its number, counting from 1 at the top.
-- clip: 1 to 64 steps of one step size, and exactly that long. It can start anywhere, but
-  clips on one track must not overlap. With no options a clip is 16 steps of "1/16": one bar.
+- clip: 1 to 64 steps of one step size, and exactly that long. It can start anywhere in the
+  song's 64 bars and must end inside them, and clips on one track must not overlap. With
+  no options a clip is 16 steps of "1/16": one bar.
 - step size: "1/8", "1/16", "1/32", and the triplets "1/8T" and "1/16T". A beat is 2, 4, 8,
   3 and 6 of them, and a bar is 4 beats: 12 steps of "1/8T" are one bar.
-- at: where a clip starts. A bar number, 1 to 16, is the clip that starts in that bar. Off
+- at: where a clip starts. A bar number, 1 to 64, is the clip that starts in that bar. Off
   the bar line it is `{ bar, beat }` with beats from 1, fractions allowed: `{ bar: 2, beat: 3 }`.
   A Clip is such an object, so one can be passed as `at`.
 - step: 1 to the clip's step count, on the clip's own grid. In a bar of "1/16" the beats are
@@ -44,9 +45,10 @@ request depends on what is there.
 - chance: 1 to 100, the percent of passes on which the note plays. 100 if left out.
 - repeats: 1 to 4 strikes spread evenly over the note's length. 1 if left out.
 - scale: "Chromatic", "Minor pentatonic", "Minor", "Major", "Dorian", "Mixolydian". root:
-  "C", "C#", "D" and so on. A new clip is in A minor pentatonic. The editor shows a clip's
-  scale as its rows; a note outside the scale still plays and is shown marked. Use the
-  notes of the clip's scale unless asked for others.
+  "C", "C#", "D" and so on. A new clip given neither takes the key of the clip before it
+  on its track, else of the nearest clip; in an empty song that is A minor pentatonic. The
+  editor shows a clip's scale as its rows; a note outside the scale still plays and is
+  shown marked. Use the notes of the clip's scale unless asked for others.
 - volume, reverb, delay, swing: 0 to 100. pan: -100 (left) to 100 (right), 0 is the centre.
 - tempo: 40 to 240 BPM.
 - sound: "Drums" makes a drum track; "Bass", "Keys", "Pad", "Lead" and "Pluck" are synths.
@@ -185,10 +187,16 @@ in `script/run.blood` is the only entry.
   New tracks, clips and notes get `Id { client, seq }` from there. After a run, set the
   replica's `next_seq` to `Run.next_seq`, then `commit` each of `Run.edits` in order.
 - `Run` has `edits: Vec<stem.model.Body>`, `lines` (one plain line per call that changed
-  something), `console`, `result` (the returned value as text), `next_seq`, `duration_ns`
-  and `after` (the copy as the script left it, for a preview).
+  something), `line` (one line for the whole run: see The lines), `told` (what each call
+  did, which `line` is made from), `console`, `result` (the returned value as text),
+  `next_seq`, `duration_ns` and `after` (the copy as the script left it, for a preview).
 - `RunError` has `kind` (`Syntax`, `Limit`, `NotFound`, `BadValue`, `Script`), `message`,
   `line` when the VM knows it, `console` and `duration_ns`. A failed run returns no edits.
+  `message` is written for the model to correct the script from and is long: `stem-cli`
+  prints it and the app shows it under Show script. `RunError.words()` is the line for a
+  person: `Script failed. Ask another way.`, `Script did too much. Ask for less.` for a
+  limit, and the first sentence when it names something missing in few words
+  (`No track "Basse". Ask another way.`).
 - It allocates and takes time. Call it from the UI or a worker thread, never the audio thread.
 
 Try a script from a shell (`scripts/build` builds the tool):
@@ -246,7 +254,8 @@ from these.
 
 A file of canned replies for `STEM_AGENT_STUB` (see `AGENTS.md`) looks like this: a
 script in a `js` block, or one line starting with `ASK:`, separated by `---` lines.
-`scripts/stub/` has three: `script.txt`, `question.txt` and `triplets.txt` (a triplet clip,
+`scripts/stub/` has three, written against the app's demo song: `script.txt` (bass notes
+in bars 3 and 4, and a tempo), `question.txt` and `triplets.txt` (a triplet clip at bar 9,
 then chance and repeats on the hats).
 
 ````
@@ -256,6 +265,29 @@ song.setTempo(98)
 ---
 ASK: Louder, or busier?
 ````
+
+### The lines
+
+Every call that changes something writes one line (`script/words.blood`), and those are
+also the lines of the app's ledger for the same action done by hand
+(`app/words_ledger.blood` calls them). Change a line there and both change.
+
+A run is one ledger line, `Run.line`, made by `summary` in `script/told.blood`:
+
+- Lines are first put together (`told_together`). A track added or removed takes in
+  everything else the run did to that track. A clip added and then given notes is the
+  notes' line. Notes added, written, changed, removed or quantized in several clips are
+  one line with the total and the place they share: the clip, else the track, else
+  `3 tracks`.
+- One line left: that line. `Added 6 notes · Bass bar 7`.
+- Several: the most telling (a track added or removed, else the one with most notes,
+  else the first), then how many more: `Added 16 notes · Drums · +1`. The app's open line
+  lists them all.
+- None: `Changed nothing`.
+
+`setNotes` says `Added` when the clip held no notes, `Wrote` when it replaced some and
+`Removed` when it was given none. The app does the same for a person's action that did
+several unlike things (`ledger_line` in `app/undo.blood`).
 
 ### How PsychoScript is brought in
 
@@ -327,8 +359,8 @@ to be: the model call beside it takes a thousand times longer.
 ### Constants copied from elsewhere
 
 `script/music.blood` repeats limits that live in packages `script` cannot depend on: the
-last bar a clip may start in, tempo range and the synth pitch range (`app/`), default
-velocity, the length of a drum hit, and the drum pieces (`engine/drums.blood`). A test
-checks the drum table against the engine. The others have no test: change them together.
-Step sizes, scales, roots and the limits of steps, chance and repeats come from
-`stem.model`, which `script` does depend on.
+tempo range and the synth pitch range (`app/`), default velocity, the length of a drum
+hit, and the drum pieces (`engine/drums.blood`). A test checks the drum table against the
+engine. The others have no test: change them together. The length of the song (`BARS`,
+64), the bar, step sizes, scales, roots and the limits of steps, chance and repeats come
+from `stem.model`, which `script` does depend on.

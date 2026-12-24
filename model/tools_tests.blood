@@ -459,3 +459,51 @@ test "edits saved before clips had steps are read as plain clips and notes" {
     let undo = p.undo_edits(lines[0].id, "sam")
     assert undo.len() == 2 && undo[0] == Body.Note { id: n, rec: NoteRec { clip: c, pitch: 45, vel: 101, start: 720, len: 480, deleted: true } }
 }
+
+test "a new clip takes the key of the clip before it, else the one after, else the nearest on any track" {
+    let r = Replica.new(1)
+    let drums = r.fresh_id()
+    r.commit(.Track { id: drums, rec: TrackRec { name: "Drums", kind: .Drums, order: 0 } })
+    let bass = r.fresh_id()
+    r.commit(.Track { id: bass, rec: TrackRec { name: "Bass", kind: .Synth, order: 1 } })
+    let pad = r.fresh_id()
+    r.commit(.Track { id: pad, rec: TrackRec { name: "Pad", kind: .Synth, order: 2 } })
+    // Nothing anywhere: the usual key.
+    assert r.project.key_near(bass, 0) == (Scale.MinorPentatonic, ROOT_USUAL)
+    // A drum clip has a key in its record, and it never counts.
+    let beat = r.fresh_id()
+    r.commit(.Clip { id: beat, rec: ClipRec { track: drums, start: 0, scale: .Major, root: 4 } })
+    assert r.project.key_near(bass, 0) == (Scale.MinorPentatonic, ROOT_USUAL)
+    assert r.project.key_near(drums, BAR) == (Scale.MinorPentatonic, ROOT_USUAL)
+
+    // Bass: D major at bar 3 and E dorian at bar 6. Pad: G mixolydian at bar 1.
+    let d = r.fresh_id()
+    r.commit(.Clip { id: d, rec: ClipRec { track: bass, start: 2 * BAR, scale: .Major, root: 2 } })
+    let e = r.fresh_id()
+    r.commit(.Clip { id: e, rec: ClipRec { track: bass, start: 5 * BAR, scale: .Dorian, root: 4 } })
+    let g = r.fresh_id()
+    r.commit(.Clip { id: g, rec: ClipRec { track: pad, start: 0, scale: .Mixolydian, root: 7 } })
+    // The clip before on the track, however far back, and not a nearer one ahead.
+    assert r.project.key_near(bass, 2 * BAR) == (Scale.Major, 2u8)
+    assert r.project.key_near(bass, 4 * BAR + 3 * PPQ) == (Scale.Major, 2u8)
+    assert r.project.key_near(bass, 7 * BAR) == (Scale.Dorian, 4u8)
+    // None before: the first after, not the Pad's clip that starts nearer.
+    assert r.project.key_near(bass, 0) == (Scale.Major, 2u8)
+    // A track with no clips takes the nearest clip on any synth track: the earlier of two as near.
+    let lead = r.fresh_id()
+    r.commit(.Track { id: lead, rec: TrackRec { name: "Lead", kind: .Synth, order: 3 } })
+    assert r.project.key_near(lead, 0) == (Scale.Mixolydian, 7u8)
+    assert r.project.key_near(lead, 6 * BAR) == (Scale.Dorian, 4u8)
+    assert r.project.key_near(lead, BAR) == (Scale.Mixolydian, 7u8)
+    // A drum track too, though nothing shows it.
+    assert r.project.key_near(drums, 5 * BAR) == (Scale.Dorian, 4u8)
+    // A deleted clip, and a clip on a deleted track, no longer count.
+    r.commit(.Clip { id: d, rec: ClipRec { track: bass, start: 2 * BAR, scale: .Major, root: 2, deleted: true } })
+    assert r.project.key_near(bass, 3 * BAR) == (Scale.Dorian, 4u8)
+    r.commit(.Track { id: pad, rec: TrackRec { name: "Pad", kind: .Synth, order: 2, deleted: true } })
+    assert r.project.key_near(lead, 0) == (Scale.Dorian, 4u8)
+    // `in_key` is the same rule on a record.
+    let made = r.project.in_key(ClipRec { track: bass, start: 6 * BAR, steps: 8 })
+    assert made.scale is .Dorian && made.root == 4 && made.steps == 8 && made.start == 6 * BAR
+    assert SONG_BARS == 64 && BAR == 4 * PPQ
+}

@@ -89,3 +89,15 @@ What Tony has decided, newest last. Each entry: the decision, then why or what i
 - **Kept phrases keep the player's timing; Quantize is a button** with a strength.
 - **First tools:** shift and rotate, double and halve, all 12 notes with scales, per-note
   chance and repeats. The plan and the open points are in `docs/SEQUENCER.md`.
+
+## 2026-12-24: finishing the sequencer
+
+Passed on by the coordinating agent as Tony's, with the work on `s6-song-finish`:
+
+- **Weak spots are made right, not listed.** An agent that finds wording or a rough edge
+  in its own area fixes it and says what it chose, instead of handing back a list to review.
+- **A new clip takes the key of the clips around it:** the nearest earlier clip on its
+  track, else the nearest later one there, else the nearest on any track, else the
+  default. One rule, wherever a person makes a clip.
+- **An agent run's ledger line says what was done, in a person's words.** One change is
+  its own line; several are the most telling and a count.

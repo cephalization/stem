@@ -15,16 +15,17 @@ priv fn track(mut s: Session, name: str, kind: stem.model.TrackKind, order: u32,
     id
 }
 
-/// A one-bar clip on `track` at bar `bar`. The app's editor works on one bar at a time, so
-/// everything here is built from one-bar clips.
+/// A one-bar clip of sixteenths on `track` at bar `bar`.
 priv fn bar_clip(mut s: Session, track: stem.model.Id, bar: u64) -> stem.model.Id {
     let id = s.replica.fresh_id()
     s.edit(.Clip { id, rec: stem.model.ClipRec { track, start: bar * BAR } })
     id
 }
 
-/// Fills an empty project with a drum track and a bass track holding a one-bar idea each,
-/// so a new session starts with something playing instead of a blank timeline.
+/// Fills an empty project with a drum track and a bass track holding a one-bar idea each:
+/// the smallest song there is. It is what `stem-cli starter` adds and what most tests
+/// start from, so it stays plain on purpose: two clips of sixteen sixteenths in the usual
+/// key. The song a person first sees is `add_demo`.
 pub fn Session.add_starter(mut s: Session) {
     let drums = track(mut s, "Drums", .Drums, 0, 0, stem.model.MixRec { gain_milli: 800, reverb_milli: 70 })
     let beat = bar_clip(mut s, drums, 0)
@@ -44,12 +45,77 @@ pub fn Session.add_starter(mut s: Session) {
     hit(mut s, line, 43, 95, 14, 200)
 }
 
+/// A clip of `steps` steps of `size` on `track`, starting at tick `start`.
+priv fn clip_of(mut s: Session, track: stem.model.Id, start: u64, steps: u8, size: stem.model.StepSize) -> stem.model.Id {
+    let id = s.replica.fresh_id()
+    s.edit(.Clip { id, rec: stem.model.ClipRec { track, start, steps, size } })
+    id
+}
+
+/// A note at tick `start` of its clip.
+priv fn note(mut s: Session, clip: stem.model.Id, pitch: u8, vel: u8, start: u64, len: u64) {
+    let id = s.replica.fresh_id()
+    s.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel, start, len } })
+}
+
+/// A note that plays `chance` percent of the times it comes round.
+priv fn maybe(mut s: Session, clip: stem.model.Id, pitch: u8, vel: u8, start: u64, len: u64, chance: u8) {
+    let id = s.replica.fresh_id()
+    s.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel, start, len, chance } })
+}
+
+/// A note struck `repeats` times across its length.
+priv fn roll(mut s: Session, clip: stem.model.Id, pitch: u8, vel: u8, start: u64, len: u64, repeats: u8) {
+    let id = s.replica.fresh_id()
+    s.edit(.Note { id, rec: stem.model.NoteRec { clip, pitch, vel, start, len, repeats } })
+}
+
+/// The demo's beat for bar `bar` (from 0), written into `clip` from tick `from` of it: the
+/// sixteenths before `upto`. Kick on every beat, clap on two and four, closed and open
+/// hats; in the second half a snare under the clap and ghost hats that come and go.
+priv fn demo_beat(mut s: Session, clip: stem.model.Id, from: u64, bar: u64, upto: u64) {
+    let second_half = bar >= 4
+    for q in 0..4 {
+        if q * 4 >= upto { break }
+        note(mut s, clip, 36, 120, from + q * 4 * SIXTEENTH, 120)
+        note(mut s, clip, 42, 52, from + q * 4 * SIXTEENTH, 60)
+        // Chance: a ghost hat on seven passes in ten.
+        if second_half { maybe(mut s, clip, 42, 40, from + (q * 4 + 1) * SIXTEENTH, 60, 70) }
+        note(mut s, clip, 46, 80, from + (q * 4 + 2) * SIXTEENTH, 120)
+    }
+    if upto > 4 {
+        note(mut s, clip, 39, 105, from + 4 * SIXTEENTH, 120)
+        if second_half { note(mut s, clip, 38, 90, from + 4 * SIXTEENTH, 120) }
+    }
+    if upto > 12 {
+        note(mut s, clip, 39, 108, from + 12 * SIXTEENTH, 120)
+        if second_half { note(mut s, clip, 38, 94, from + 12 * SIXTEENTH, 120) }
+    }
+    if upto > 15 {
+        // A pickup kick into the next bar, six passes in ten.
+        if bar == 1 || bar == 5 { maybe(mut s, clip, 36, 88, from + 15 * SIXTEENTH, 120, 60) }
+        // Repeats: a hat struck three times in the last sixteenth before the fill bar.
+        if bar == 2 || bar == 6 { roll(mut s, clip, 42, 64, from + 15 * SIXTEENTH, SIXTEENTH, 3) }
+    }
+}
+
 /// Fills an empty project with an eight-bar loop in A minor that shows off the instruments
-/// and effects: drums, bass, a pad and a plucked line that plays against its own echo.
-/// The chords move A, C, G, D, then A, C, E, G, with a drum fill at the end of each half.
+/// and effects, and what a clip can be: drums, bass, a pad and a plucked line that plays
+/// against its own echo. The chords move A, C, G, D, then A, C, E, G, with a drum fill at
+/// the end of each half. It is the song a new project opens with.
 ///
-/// It only uses what the app's step editor shows: one-bar clips, sixteenth-note steps,
-/// drum rows 36, 38, 39, 42 and 46, and the A minor pentatonic synth rows from 33 to 67.
+/// - Drums: two-bar clips, then a bar, then half a bar and a fill that starts on beat 3 on
+///   a triplet grid: eighth-note triplets the first time, sixteenth-note triplets the
+///   second. Ghost hats and a pickup kick have a chance; a hat before each fill is struck
+///   three times.
+/// - Bass: four two-bar phrases of sixteenths. A passing note in the second half has a
+///   chance, and the last note of each half is struck twice.
+/// - Pad: two four-bar clips of thirty-two eighths, in A minor: seven notes to the octave.
+/// - Pluck: a one-bar clip of sixteenths in every bar, as every clip once was. A pickup
+///   in the second half plays every other pass.
+///
+/// Everything else is in A minor pentatonic, from 33 to 67, which the notes of the pad
+/// stay inside too. The pitches are the ones the loop had when every clip was one bar.
 pub fn Session.add_demo(mut s: Session) {
     let drums = track(mut s, "Drums", .Drums, 0, 0, stem.model.MixRec { gain_milli: 820, reverb_milli: 70 })
     let bass = track(mut s, "Bass", .Synth, 1, stem.model.PATCH_BASS, stem.model.MixRec { gain_milli: 760, reverb_milli: 0 })
@@ -69,58 +135,86 @@ pub fn Session.add_demo(mut s: Session) {
         [64, 60, 67, 64, 57, 60], [64, 62, 67, 64, 60, 62], [62, 57, 67, 62, 55, 57], [62, 57, 64, 62, 57, 64],
         [67, 64, 60, 67, 64, 57], [67, 62, 64, 67, 62, 60], [64, 62, 67, 64, 55, 62], [62, 57, 62, 67, 62, 64],
     ]
+    let triplet_8: u64 = stem.model.StepSize.EighthTriplet.ticks()
+    let triplet_16: u64 = stem.model.StepSize.SixteenthTriplet.ticks()
 
+    // Drums. Each half: two bars in one clip, a bar, then half a bar and the fill.
+    for half in 0..2 {
+        let at = half * 4
+        let two = clip_of(mut s, drums, at * BAR, 32, .Sixteenth)
+        demo_beat(mut s, two, 0, at, 16)
+        demo_beat(mut s, two, BAR, at + 1, 16)
+        let one = clip_of(mut s, drums, (at + 2) * BAR, 16, .Sixteenth)
+        demo_beat(mut s, one, 0, at + 2, 16)
+        let lead = clip_of(mut s, drums, (at + 3) * BAR, 8, .Sixteenth)
+        demo_beat(mut s, lead, 0, at + 3, 8)
+        let from = (at + 3) * BAR + 2 * stem.model.PPQ
+        if half == 0 {
+            // Six eighth-note triplets over beats 3 and 4: the snare climbs into the clap.
+            let fill = clip_of(mut s, drums, from, 6, .EighthTriplet)
+            note(mut s, fill, 36, 120, 0, 120)
+            note(mut s, fill, 42, 52, 0, 60)
+            note(mut s, fill, 38, 70, triplet_8, 120)
+            note(mut s, fill, 38, 80, 2 * triplet_8, 120)
+            note(mut s, fill, 36, 120, 3 * triplet_8, 120)
+            note(mut s, fill, 39, 108, 3 * triplet_8, 120)
+            note(mut s, fill, 38, 94, 4 * triplet_8, 120)
+            note(mut s, fill, 38, 108, 5 * triplet_8, 120)
+        } else {
+            // Twelve sixteenth-note triplets: the last kick gives way to a roll that climbs.
+            let fill = clip_of(mut s, drums, from, 12, .SixteenthTriplet)
+            note(mut s, fill, 36, 120, 0, 120)
+            note(mut s, fill, 42, 52, 0, 60)
+            note(mut s, fill, 38, 68, 2 * triplet_16, 80)
+            note(mut s, fill, 38, 74, 4 * triplet_16, 80)
+            note(mut s, fill, 39, 108, 6 * triplet_16, 120)
+            note(mut s, fill, 38, 84, 6 * triplet_16, 80)
+            note(mut s, fill, 38, 84, 8 * triplet_16, 80)
+            note(mut s, fill, 38, 94, 9 * triplet_16, 80)
+            note(mut s, fill, 38, 104, 10 * triplet_16, 80)
+            note(mut s, fill, 38, 114, 11 * triplet_16, 80)
+        }
+    }
+
+    // Bass: a clip every two bars.
+    for pair in 0..4 {
+        let low = clip_of(mut s, bass, pair * 2 * BAR, 32, .Sixteenth)
+        for k in 0..2 {
+            let bar = pair * 2 + k
+            let from = k * BAR
+            note(mut s, low, roots[bar], 112, from, 440)
+            note(mut s, low, roots[bar], 96, from + 3 * SIXTEENTH, 200)
+            note(mut s, low, octaves[bar], 100, from + 6 * SIXTEENTH, 200)
+            note(mut s, low, roots[bar], 108, from + 8 * SIXTEENTH, 440)
+            note(mut s, low, roots[bar], 94, from + 11 * SIXTEENTH, 200)
+            // The phrase that ends each half of the song ends on a note struck twice.
+            if bar == 3 || bar == 7 {
+                roll(mut s, low, octaves[bar], 102, from + 14 * SIXTEENTH, SIXTEENTH, 2)
+            } else {
+                note(mut s, low, octaves[bar], 102, from + 14 * SIXTEENTH, 200)
+            }
+            // A passing note in the second half, three passes in four.
+            if bar >= 4 { maybe(mut s, low, octaves[bar], 86, from + 10 * SIXTEENTH, 200, 75) }
+        }
+    }
+
+    // Pad: four bars to a clip, on a grid of eighths, in A minor.
+    for half in 0..2 {
+        let eighths = s.replica.fresh_id()
+        s.edit(.Clip { id: eighths, rec: stem.model.ClipRec { track: pad, start: half * 4 * BAR, steps: 32, size: .Eighth, scale: .Minor, root: stem.model.ROOT_USUAL } })
+        for k in 0..4 {
+            for pitch in chords[half * 4 + k] { note(mut s, eighths, pitch, 88, k * BAR, BAR) }
+        }
+    }
+
+    // Pluck: a bar to a clip.
     for bar in 0..8 {
-        let second_half = bar >= 4
-        let fill = bar == 3 || bar == 7
-
-        let beat = bar_clip(mut s, drums, bar)
-        for q in 0..4 {
-            // The big fill drops the last kick to make room for the snare.
-            if !(bar == 7 && q == 3) { hit(mut s, beat, 36, 120, q * 4, 120) }
-            hit(mut s, beat, 42, 52, q * 4, 60)
-            if second_half { hit(mut s, beat, 42, 40, q * 4 + 1, 60) }
-            let open_step = q * 4 + 2
-            if !(fill && open_step == 14) && !(bar == 7 && open_step == 10) { hit(mut s, beat, 46, 80, open_step, 120) }
-        }
-        hit(mut s, beat, 39, 105, 4, 120)
-        hit(mut s, beat, 39, 108, 12, 120)
-        if second_half {
-            hit(mut s, beat, 38, 90, 4, 120)
-            hit(mut s, beat, 38, 94, 12, 120)
-        }
-        if bar == 1 || bar == 5 { hit(mut s, beat, 36, 88, 15, 120) }
-        if bar == 3 {
-            hit(mut s, beat, 38, 70, 11, 120)
-            hit(mut s, beat, 38, 82, 13, 120)
-            hit(mut s, beat, 38, 94, 14, 120)
-            hit(mut s, beat, 38, 108, 15, 120)
-        }
-        if bar == 7 {
-            hit(mut s, beat, 38, 74, 10, 120)
-            hit(mut s, beat, 38, 68, 11, 120)
-            hit(mut s, beat, 38, 84, 13, 120)
-            hit(mut s, beat, 38, 98, 14, 120)
-            hit(mut s, beat, 38, 114, 15, 120)
-        }
-
-        let low = bar_clip(mut s, bass, bar)
-        hit(mut s, low, roots[bar], 112, 0, 440)
-        hit(mut s, low, roots[bar], 96, 3, 200)
-        hit(mut s, low, octaves[bar], 100, 6, 200)
-        hit(mut s, low, roots[bar], 108, 8, 440)
-        hit(mut s, low, roots[bar], 94, 11, 200)
-        hit(mut s, low, octaves[bar], 102, 14, 200)
-        if second_half { hit(mut s, low, octaves[bar], 86, 10, 200) }
-
-        let chord = bar_clip(mut s, pad, bar)
-        for pitch in chords[bar] { hit(mut s, chord, pitch, 88, 0, BAR) }
-
         let line = bar_clip(mut s, pluck, bar)
         for i in 0..6 {
             let vel: u8 = if steps[i] % 8 == 0 { 104 } else { 88 }
-            hit(mut s, line, lines[bar][i], vel, steps[i], 200)
+            note(mut s, line, lines[bar][i], vel, steps[i] * SIXTEENTH, 200)
         }
-        if second_half { hit(mut s, line, lines[bar][0], 76, 15, 200) }
+        // A pickup in the second half, every other pass.
+        if bar >= 4 { maybe(mut s, line, lines[bar][0], 76, 15 * SIXTEENTH, 200, 50) }
     }
 }

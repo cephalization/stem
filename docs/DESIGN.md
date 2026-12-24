@@ -172,7 +172,7 @@ head is SETTINGS and Done; each section is an uppercase title over rows of a
   the key store and empties the field. Remove key shows only for a key in the Keychain.
   The text is held in `State.key_draft` from the first character until it is saved, the
   provider changes, or the page is left. A subscription has no key row.
-- Use the server's model: lit when on. Then any trouble in `BAD`, then Save, primary when
+- Use server model: lit when on. Then any trouble in `BAD`, then Save, primary when
   there is something to save.
 
 **Scale.** Every gap and padding is `SP4` to `SP32`: 4 between the parts of one control, 8
@@ -377,8 +377,10 @@ every package shows (step sizes, scales, keys) are in `model/words.blood`.
   something good`), no exclamation marks, no "please", no ellipsis for effect.
 - Placeholder text is a short imperative for what to type: `Ask for a change`.
 - A ledger line says what happened in the past tense, verb first, then where:
-  `Added 6 notes · Bass bar 7`, `Moved clip · Bass bar 4`, `Pad volume −3 dB`.
-  The agent's lines read the same way as a person's.
+  `Added 6 notes · Bass bar 7`, `Moved clip · Bass bar 1 to bar 5`, `Set sound Keys · Bass`.
+  A setting that is a number is the thing and its value: `Tempo 98 BPM`, `Pad volume 65%`.
+  The agent's lines are the same lines as a person's: both are in `script/words.blood`.
+  Several unlike things in one action are the most telling and a count: `Added track · Lead · +2`.
 - Errors say what failed and what to do: `No API key. Add one in Settings.`
 - Sentence case. No full stop on a label. Numbers carry their unit.
 - When unsure of a string, use the shortest plain one and list it in the hand-off for Tony.

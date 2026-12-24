@@ -135,6 +135,8 @@ pub const REDO_W: f32 = 64.0
 pub const READ_3: f32 = 38.0
 pub const READ_4: f32 = 50.0
 pub const READ_5: f32 = 62.0
+/// The key readout: room for eleven characters, `A# min pent`.
+pub const READ_KEY: f32 = 136.0
 /// The line under a face control that holds its label and key cap.
 pub const LEGEND_H: f32 = 16.0
 /// The play triangle and the stop square inside the Play button.

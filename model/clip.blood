@@ -142,3 +142,57 @@ pub fn Project.overlaps(p: Project, clip: Id, as_if: ClipRec) -> bool {
     }
     false
 }
+
+/// The key a new clip takes, so that a song in D major does not get a clip in A minor
+/// pentatonic every time someone makes one. `tick` is where the clip will start. In order:
+/// the key of the clip that starts last at or before `tick` on `track`; else of the first
+/// clip after it on `track`; else of the clip on any track that starts nearest `tick` (the
+/// earlier of two as near, then the lowest id); else the usual key. Only clips on synth
+/// tracks count: a drum clip has a key in its record that nothing shows or sets.
+pub fn Project.key_near(p: Project, track: Id, tick: u64) -> (Scale, u8) {
+    let before: Option<ClipRec> = .None
+    let after: Option<ClipRec> = .None
+    let near: Option<(u64, ClipRec, Id)> = .None
+    for id in p.clips.keys_view() {
+        let .Some(c) = p.live_clip(id) else { continue }
+        let synth = match p.tracks.get_view(c.track) {
+            .Some(t) => t.rec.kind is .Synth,
+            .None => false,
+        }
+        if !synth { continue }
+        if c.track == track {
+            if c.start <= tick {
+                let later = match before {
+                    .Some(b) => c.start > b.start,
+                    .None => true,
+                }
+                if later { before = .Some(c) }
+            } else {
+                let sooner = match after {
+                    .Some(a) => c.start < a.start,
+                    .None => true,
+                }
+                if sooner { after = .Some(c) }
+            }
+        }
+        let far = if c.start > tick { c.start - tick } else { tick - c.start }
+        let nearer = match near {
+            .Some(n) => far < n.0 || (far == n.0 && (c.start < n.1.start || (c.start == n.1.start && id < n.2))),
+            .None => true,
+        }
+        if nearer { near = .Some((far, c, id)) }
+    }
+    if before is .Some(c) { return (c.scale, c.key()) }
+    if after is .Some(c) { return (c.scale, c.key()) }
+    match near {
+        .Some(n) => (n.1.scale, n.1.key()),
+        .None => (Scale.MinorPentatonic, ROOT_USUAL),
+    }
+}
+
+/// `rec` in the key a new clip takes where it starts: `key_near`. Everything that makes a
+/// clip for a person, and a script that names no key, passes the clip through this.
+pub fn Project.in_key(p: Project, rec: ClipRec) -> ClipRec {
+    let (scale, root) = p.key_near(rec.track, rec.start)
+    ClipRec { scale, root, ..rec }
+}

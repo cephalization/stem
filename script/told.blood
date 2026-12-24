@@ -1,0 +1,131 @@
+namespace stem.script
+
+// A run reports one change line for each call that changed something. A ledger line is
+// one line, so several have to be told as one: `summary`. The wording is all in
+// `script/words.blood`; this only decides which line, and what is counted together.
+
+/// What a change line is about, as far as telling several in one line needs to know.
+@derive(Copy, Eq)
+pub enum Deed {
+    TrackAdded, TrackRemoved,
+    /// A clip made empty. One made to hold notes is told by its notes.
+    ClipAdded,
+    /// Notes, counted: a clip's notes replaced, added, changed, removed, quantized.
+    Wrote, Added, Changed, Removed, Quantized,
+    /// Anything else: one line that stands for itself.
+    Other,
+}
+
+/// One change line and what it is about.
+@derive(Eq)
+pub struct Told {
+    /// The line, from `script/words.blood`.
+    pub text: str
+    pub deed: Deed = .Other
+    /// How many notes it counts; 0 for a deed that counts none.
+    pub notes: u64 = 0
+    /// The name of the track it is on; empty for the song's own settings.
+    pub track: str = ""
+    /// The tick at which its clip starts, when it is about a clip.
+    pub start: Option<u64> = .None
+}
+
+priv fn counts_notes(d: Deed) -> bool { d is .Wrote | .Added | .Changed | .Removed | .Quantized }
+
+priv fn notes_line(d: Deed, n: u64, place: str) -> str {
+    match d {
+        .Wrote => line_notes_set(n, place),
+        .Added => line_notes_added(n, place),
+        .Removed => line_notes_removed(n, place),
+        .Quantized => line_quantized(n, place),
+        _ => line_notes_changed(n, place),
+    }
+}
+
+/// Lines of one deed that counts notes, added up.
+priv struct Sum { deed: Deed, notes: u64, tracks: Vec<str>, start: Option<u64>, one_clip: bool }
+
+/// What is left to tell once the lines that say the same kind of thing are told together,
+/// in the order they first came:
+///
+/// - a track added or removed stands for everything else done on it;
+/// - a clip made and then given notes is told by its notes;
+/// - notes added (or written, changed, removed, quantized) in several calls are one line
+///   with the total: on one clip `Added 10 notes · Drums bar 3`, on several clips of one
+///   track `Added 32 notes · Drums`, on several tracks `Added 40 notes · 3 tracks`.
+pub fn told_together(told: Vec<Told>) -> Vec<Told> {
+    let whole: Vec<str> = []
+    for t in told { if t.deed is .TrackAdded | .TrackRemoved { whole.push(t.track.clone()) } }
+    let out: Vec<Told> = []
+    let sums: Vec<Sum> = []
+    for t in told {
+        let own = t.deed is .TrackAdded | .TrackRemoved
+        if !own && whole.contains(t.track) { continue }
+        if t.deed is .ClipAdded {
+            let filled = false
+            for o in told { if o.deed is .Wrote | .Added { if o.track == t.track && o.start == t.start { filled = true } } }
+            if filled { continue }
+        }
+        if !counts_notes(t.deed) {
+            out.push(t.clone())
+            continue
+        }
+        let at = sums.find_index { s => s.deed == t.deed }
+        match at {
+            .Some(i) => {
+                sums[i].notes += t.notes
+                if !sums[i].tracks.contains(t.track) { sums[i].tracks.push(t.track.clone()) }
+                if sums[i].start != t.start { sums[i].one_clip = false }
+            }
+            .None => {
+                sums.push(Sum { deed: t.deed, notes: t.notes, tracks: [t.track.clone()], start: t.start, one_clip: true })
+                // Its place in the order; the text is filled in below.
+                out.push(Told { text: "", deed: t.deed })
+            }
+        }
+    }
+    let done: Vec<Told> = []
+    for o in out {
+        if !counts_notes(o.deed) || !o.text.is_empty() {
+            done.push(o.clone())
+            continue
+        }
+        let .Some(i) = sums.find_index { s => s.deed == o.deed } else { continue }
+        let s = sums[i]
+        let one_track = s.tracks.len() == 1
+        let place = if !one_track { tracks_name(s.tracks.len()) } else {
+            match s.start {
+                .Some(start) => if s.one_clip { clip_name(s.tracks[0], start) } else { s.tracks[0].clone() },
+                .None => s.tracks[0].clone(),
+            }
+        }
+        done.push(Told {
+            text: notes_line(s.deed, s.notes, place), deed: s.deed, notes: s.notes,
+            track: if one_track { s.tracks[0].clone() } else { "" },
+            start: if one_track && s.one_clip { s.start } else { .None },
+        })
+    }
+    done
+}
+
+/// The one line that says what a run did, for the ledger. With one thing to tell, its own
+/// line, which is the line a person's action would have written. With several, the most
+/// telling and how many more: `Added track · Lead · +2`. The most telling is a
+/// track added or removed; else the line that counts the most notes; else the first.
+pub fn summary(told: Vec<Told>) -> str {
+    let items = told_together(told)
+    if items.is_empty() { return LINE_NOTHING }
+    let best: u64 = 0
+    let found = false
+    for i in 0..items.len() {
+        if items[i].deed is .TrackAdded | .TrackRemoved {
+            best = i
+            found = true
+            break
+        }
+    }
+    if !found {
+        for i in 0..items.len() { if items[i].notes > items[best].notes { best = i } }
+    }
+    line_more(items[best].text, items.len() - 1)
+}

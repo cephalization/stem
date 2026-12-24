@@ -65,8 +65,9 @@ pub struct Agent {
     /// What the agent asked instead of doing the last request; empty if it did not. It is
     /// also the newest ledger line.
     pub question: str = ""
-    /// Why the last request did nothing; empty if it did something. `error_detail` is what
-    /// the script said went wrong, when it got that far, and `error_script` the script.
+    /// Why the last request did nothing, in a short line; empty if it did something.
+    /// `error_script` is the script that failed, when it got that far, and `error_detail`
+    /// what it said went wrong: long, written for the model, shown only with the script.
     pub error: str = ""
     pub error_detail: str = ""
     pub error_script: str = ""
@@ -182,27 +183,27 @@ priv fn agent_send(mut s: State, move run: AgentRunning) {
     s.agent.run = .Some(move run)
 }
 
-/// Where the person is looking, as a script counts: the track the keys play, and the bar
-/// of the clip that is open.
+/// Where the person is looking, as a script counts: the track the keys play, and the tick
+/// at which the clip that is open starts.
 priv fn agent_looking(s: State) -> (Option<u64>, Option<u64>) {
     let p = s.session.replica.project
-    let place: Option<(stem.model.Id, u64)> = match s.selected {
-        .Some(clip) => clip_place(p, clip),
+    let open: Option<stem.model.ClipRec> = match s.selected {
+        .Some(clip) => p.live_clip(clip),
         .None => .None,
     }
-    let track: Option<stem.model.Id> = match place {
-        .Some((t, _)) => .Some(t),
+    let track: Option<stem.model.Id> = match open {
+        .Some(c) => .Some(c.track),
         .None => s.armed,
     }
     let number: Option<u64> = match track {
         .Some(t) => stem.script.track_number(p, t),
         .None => .None,
     }
-    let bar: Option<u64> = match place {
-        .Some((_, b)) => .Some(b + 1),
+    let start: Option<u64> = match open {
+        .Some(c) => .Some(c.start),
         .None => .None,
     }
-    (number, bar)
+    (number, start)
 }
 
 /// A request typed into the ask box. One at a time: while one is in flight another is not
@@ -221,9 +222,9 @@ priv fn agent_ask(mut s: State, text: str) needs { std.sys.Clock } {
             return
         }
     }
-    let (track, bar) = agent_looking(s)
+    let (track, start) = agent_looking(s)
     let asker = s.session.name.clone()
-    let job = stem.agent.Job.new(s.session.replica.project, stem.agent.Ask { text: request.clone(), asker: asker.clone(), track, bar })
+    let job = stem.agent.Job.new(s.session.replica.project, stem.agent.Ask.at(request, asker, track, start))
     agent_send(mut s, AgentRunning { request, asker, source: route.source, model: route.model.clone(), started: s.frames, id: 0, job: move job })
 }
 
@@ -254,9 +255,11 @@ priv fn agent_answer(mut s: State, id: u32, move reply: Result<stem.agent.Reply,
     s.agent.last_calls = calls
     let took = std.num.min(ms, 0xffff_ffffu64).to_u32()
     let line: Option<stem.model.Id> = match move outcome {
-        .Changed { script, edits, next_seq, .. } => {
+        // The line is the script's own account of what it did, in the words a person's
+        // action writes: a tool is told as a tool, not as so many notes changed.
+        .Changed { script, edits, line, next_seq, .. } => {
             s.session.replica.next_seq = std.num.max(next_seq, s.session.replica.next_seq)
-            .Some(record_agent_run(mut s, move edits, AgentRun { request: r.request.clone(), script, ms: took, asker: r.asker.clone() }, player))
+            .Some(record_agent_run(mut s, move edits, AgentRun { request: r.request.clone(), script, ms: took, line, asker: r.asker.clone() }, player))
         }
         .Unchanged { script } => .Some(record_agent_run(mut s, [], AgentRun { request: r.request.clone(), script, ms: took, asker: r.asker.clone() }, player)),
         .Question { text } => {

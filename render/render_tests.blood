@@ -26,34 +26,69 @@ priv fn demo() -> stem.model.Project {
     std.mem.replace(mut s.replica.project, stem.model.Project.new())
 }
 
-test "the demo is four tracks of eight one-bar clips, on the rows and steps the editor shows" {
+/// The clips of `track`, by start: steps, step size and start.
+priv fn shapes(p: stem.model.Project, track: stem.model.Id) -> Vec<(u64, stem.model.StepSize, u64)> {
+    let all: Vec<stem.model.ClipRec> = []
+    for c in p.clips.values_view() { if c.rec.track == track && !c.rec.deleted { all.push(c.rec) } }
+    all.sort_by { a, b => a.start.cmp(b.start) }
+    [(c.count(), c.size, c.start) for c in all]
+}
+
+test "the demo is eight bars on four tracks, in clips of several lengths, grids and a second key" {
     let p = demo()
-    assert length(p) == 8 * BAR && p.tempo.rec == 120_000
+    assert length(p) == 8 * BAR && p.tempo.rec == 120_000 && p.song_end() == 8 * BAR
     let lanes = stem.engine.arrange(p).lanes
     assert lanes.len() == 4
     assert lanes[0].kind is .Drums && lanes[1].patch == stem.model.PATCH_BASS
     assert lanes[2].patch == stem.model.PATCH_PAD && lanes[3].patch == stem.model.PATCH_PLUCK
     assert lanes[3].delay > 0.0 && lanes[2].reverb > lanes[0].reverb
 
-    for lane in lanes {
-        let clips: u64 = 0
-        for c in p.clips.values_view() {
-            if c.rec.track == lane.track {
-                clips += 1
-                assert c.rec.len() == BAR && c.rec.is_plain() && c.rec.start % BAR == 0
+    let beat = stem.model.PPQ
+    // Drums, each half: two bars, a bar, half a bar, and a fill from beat 3 on a triplet grid.
+    assert shapes(p, lanes[0].track) == [
+        (32, stem.model.StepSize.Sixteenth, 0), (16, stem.model.StepSize.Sixteenth, 2 * BAR), (8, stem.model.StepSize.Sixteenth, 3 * BAR), (6, stem.model.StepSize.EighthTriplet, 3 * BAR + 2 * beat),
+        (32, stem.model.StepSize.Sixteenth, 4 * BAR), (16, stem.model.StepSize.Sixteenth, 6 * BAR), (8, stem.model.StepSize.Sixteenth, 7 * BAR), (12, stem.model.StepSize.SixteenthTriplet, 7 * BAR + 2 * beat),
+    ]
+    // Bass: two-bar phrases. Pad: four bars of eighths. Pluck: a bar at a time.
+    assert shapes(p, lanes[1].track) == [(32, stem.model.StepSize.Sixteenth, 0), (32, stem.model.StepSize.Sixteenth, 2 * BAR), (32, stem.model.StepSize.Sixteenth, 4 * BAR), (32, stem.model.StepSize.Sixteenth, 6 * BAR)]
+    assert shapes(p, lanes[2].track) == [(32, stem.model.StepSize.Eighth, 0), (32, stem.model.StepSize.Eighth, 4 * BAR)]
+    assert shapes(p, lanes[3].track).len() == 8
+    // No clip lies over another, and every one ends inside the eight bars.
+    let ends = p.heard_ends()
+    let chancy: u64 = 0
+    let struck: u64 = 0
+    for id in p.clips.keys_view() {
+        let .Some(c) = p.live_clip(id) else { continue }
+        assert ends.get_view(id) is .Some(e) && e + 0 == c.end() && c.end() <= 8 * BAR
+        // The pad is in A minor; everything else in the usual key.
+        let minor = c.track == lanes[2].track
+        assert c.key() == stem.model.ROOT_USUAL && (c.scale is .Minor) == minor && (minor || c.scale is .MinorPentatonic)
+        for n in p.clip_notes(id) {
+            // Every note is on its clip's grid, inside it, and a note of its scale.
+            assert n.1.start % c.step() == 0 && n.1.start < c.len()
+            if !(lanes[0].track == c.track) { assert stem.model.scale_has(c.scale, c.root, n.1.pitch) && n.1.pitch >= 33 && n.1.pitch <= 67 }
+            if n.1.odds() < 100 { chancy += 1 }
+            if n.1.strikes() > 1 {
+                struck += 1
+                // Long enough to hear each strike apart.
+                assert n.1.len >= stem.model.PPQ / 4
             }
         }
-        assert clips == 8
-        let rows: Vec<u8> = if lane.kind is .Drums { [36, 38, 39, 42, 46] } else { [33, 36, 38, 40, 43, 45, 48, 50, 52, 55, 57, 60, 62, 64, 67] }
-        for e in lane.events {
-            assert rows.contains(e.pitch)
-            assert e.start % (stem.model.PPQ / 4) == 0
-        }
+    }
+    // A few notes are left to chance and a few are struck more than once: not many.
+    assert chancy >= 6 && chancy <= 30 && struck >= 3 && struck <= 6
+
+    for lane in lanes {
+        let hits: Vec<u8> = [36, 38, 39, 42, 46]
+        if lane.kind is .Drums { for e in lane.events { assert hits.contains(e.pitch) } }
         // Something happens in every bar.
         for bar in 0..8 {
             assert lane.events.any { e => e.start / BAR == bar }
         }
     }
+    // The fills are off the sixteenth grid: triplets.
+    assert lanes[0].events.any { e => e.start == 3 * BAR + 2 * beat + 320 }
+    assert lanes[0].events.any { e => e.start == 7 * BAR + 2 * beat + 11 * 160 }
 }
 
 test "the demo plays in stereo without leaving full scale" {

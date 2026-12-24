@@ -98,8 +98,9 @@ test "a request becomes a script, its edits, and one ledger line that says all o
         assert rows[0].agent && rows[0].name == "Agent" && rows[0].asked_by == "t" && rows[0].mine
         assert rows[0].request == "a bass note on every beat of bar 2, and slow down"
         assert rows[0].script == "song.setNotes(\"Bass\", 2, [1, 5, 9, 13].map(step => ({ note: \"A1\", step })));\nsong.setTempo(98);"
-        assert rows[0].line == "Made 2 changes"
-        assert rows[0].changes == ["Bass bar 2 · clip added", "Bass bar 2 · 4 notes added", "Tempo 98 bpm"]
+        // One line: what the script did most of, in a person's words, and that there was more.
+        assert rows[0].line == "Added 4 notes · Bass bar 2 · +1"
+        assert rows[0].changes == ["Bass bar 2 · clip added", "Bass bar 2 · 4 notes added", "Tempo 98 BPM"]
         assert s.agent.last_calls == 1
 
         // Anyone can take it back, all of it, and bring it back.
@@ -161,7 +162,8 @@ test "a script that fails is corrected by a second call; one that fails twice ch
         turn(mut s, .Tick, desk, player)
         assert work(desk) == 1
         turn(mut s, .Tick, desk, player)
-        assert !agent_busy(s) && s.agent.error == "Script failed. Ask another way."
+        // A short line for the person; the script's own message stays with the script.
+        assert !agent_busy(s) && s.agent.error == "No track \"Basse\". Ask another way."
         assert s.agent.error_detail.starts_with("No track \"Basse\".") && s.agent.error_script == "song.setMute(\"Basse\", true)"
         assert ledger_rows(s).len() == lines
         let _ = std.sync.Mutex.into_inner(move player)
@@ -340,4 +342,22 @@ test "the words for a request the server turned away" {
     assert w_model_fault(.Failed { words: "Claude is busy. Try again." }) == "Claude is busy. Try again."
     assert w_agent_working(1234) == "Working · 1.2 s"
     assert w_key_source(.Environment) == "From environment" && w_key_source(.Store) == "In Keychain" && w_key_source(.Nowhere) == "No key"
+}
+
+test "the agent is told the clip that is open, by bar, and by beat when it starts off the bar line" {
+    let s = with_stub()
+    let low = tracks(s.session.replica.project)[1].id
+    // Nothing open, a track selected: the track, and no clip.
+    s.selected = .None
+    s.armed = .Some(low)
+    assert agent_looking(s) == (.Some(2u64), .None)
+    // A clip that starts on the third beat of bar 3.
+    let id = s.session.replica.fresh_id()
+    s.session.edit(.Clip { id, rec: stem.model.ClipRec { track: low, start: 2 * BAR + 2 * BEAT, steps: 8 } })
+    s.selected = .Some(id)
+    let (track, start) = agent_looking(s)
+    assert track == .Some(2u64) && start == .Some(2 * BAR + 2 * BEAT)
+    let ask = stem.agent.Ask.at("x", "t", track, start)
+    assert ask.bar == .Some(3u64) && ask.beat == 3.0
+    assert stem.agent.user_message(s.session.replica.project, ask).contains("Looking at: track 2 \"Bass\", the clip at { bar: 3, beat: 3 }.\n")
 }

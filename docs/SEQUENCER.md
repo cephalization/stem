@@ -39,8 +39,9 @@ so it can change, and list it in your hand-off.
   or triplet clip should ignore swing.
 - Scale per clip: a root (12) and a scale (at least chromatic, minor pentatonic, minor,
   major, dorian, mixolydian). The editor shows every pitch in range for chromatic and only
-  scale pitches otherwise, never hiding a row that holds a note. New clips are A minor
-  pentatonic so today's songs look the same. The home row plays the clip's scale.
+  scale pitches otherwise, never hiding a row that holds a note. A new clip takes the
+  key of the clips around it, and A minor pentatonic in an empty song (the rule is under
+  `s6-song-finish` below). The home row plays the clip's scale.
 - The `song` script API, the agent's prompt, the ledger words and the CLI all speak of
   "bar N of a track" today and must change to clips with a start and steps.
 - Wire and save formats change again: every machine is rebuilt together.
@@ -86,6 +87,8 @@ sixteenths in A minor pentatonic. There is no stored length. Ask the record:
 | `scale.degrees()`, `.name()` | semitones above the root; `Minor pentatonic` |
 | `scale_has`, `scale_pitches`, `nearest_scale_pitch`, `scale_moved` | `model/scales.blood` |
 | `root_name(root)`, `key_name(scale, root)` | `A`; `A minor pentatonic` (`model/words.blood`) |
+| `key_brief(scale, root)` | `A min pent`: the key in the width of the face's display |
+| `p.key_near(track, tick)`, `p.in_key(rec)` | the key a new clip there takes; a record given it (see `s6-song-finish`) |
 | `p.clip_notes(clip)` | a clip's live notes with ids, by start, pitch, id |
 | `p.live_clip(clip)`, `p.song_end()` | a clip not deleted on a track not deleted; where the last one ends |
 | `p.heard_ends()`, `p.overlaps(clip, as_if)` | the overlap rule below; whether a clip placed so would overlap |
@@ -351,9 +354,8 @@ selected notes before it does anything else.
   the fold is at the home row's top key, and Z and X refold a folded grid to the keys.
   The rest scrolls. Drums keep the kit's nine rows.
 - Home row: the clip's scale upward from its root in the octave Z and X choose
-  (`clip_key_pitch`). With no clip open it is A minor pentatonic as before. A played note
-  is put on the open clip's scale by `clip_pitch`; `editor_pitch` (A minor pentatonic) is
-  what Keep still calls for a new clip.
+  (`clip_key_pitch`). With no clip open it is the key a new clip there would take (see
+  `s6-song-finish` below). A played note is put on the open clip's scale by `clip_pitch`.
 - Selected notes: a press on a row's name selects that row's notes, a press on a step in
   the ruler that step's, and again lets go. A note just made or dragged is the selection.
   While the Notes tab shows, a press in the grid selects or lets go of one note instead of
@@ -376,8 +378,56 @@ selected notes before it does anything else.
 - The grid cannot be scrolled to a note: `ui` has no call for it. Folding is what puts
   the notes in view when a clip opens.
 - Deleting selected notes writes the ledger's own line (`Removed 2 notes`), not a tool's.
-- The face's Key readout is still fixed text. Keep makes new clips in A minor pentatonic.
 - Presets do not show which counts would not fit before the next clip; the press grows
   the clip as far as it can.
 - Only tests and `STEM_SHOW` screenshots have driven this: no real click or key, nothing
   listened to, not on two machines, not on the phone (it links).
+
+## Built on `s6-song-finish` (2026-12-24)
+
+What S1 to S4 left unjoined, joined. No record and no wire message changed.
+
+**A new clip's key.** `Project.key_near(track, tick)` (`model/clip.blood`) is the one rule,
+and `Project.in_key(rec)` gives a new clip record that key:
+
+1. the clip on that track that starts latest at or before `tick`;
+2. else the first clip after it on that track;
+3. else the nearest clip on any track (the earlier one on a tie);
+4. else A minor pentatonic.
+
+A drum track's clips have no key and are never the source. Everything that makes a clip
+for a person goes through it: a press on a lane and the older press on a bar, a new
+track's first clip, each clip Keep makes (`new_clip` in `app/timeline_update.blood`), and
+a script's `addClip`, `setNotes`, `addNotes` and `hits` when they make a clip with no
+`scale` or `root` (`script/desk.blood`). Duplicate copies its clip's key, as before.
+
+**The face's Key.** `key_here(s)`: the open clip's key; with a drum clip or none open,
+`key_near` at the playhead on the selected track. That is also the key the home row plays
+with no clip open (`play_pitch`), so the display says what the keys will do. The names
+are `stem.model.key_brief`: `A min pent`, `D major`, `F# dorian`, `G mixo`, `C chrom`.
+The readout is `READ_KEY` wide, which holds the longest of them.
+
+**Keep keeps the pitch.** A kept note has the pitch that sounded, folded by octaves into
+the editor's range (`kept_pitch`). It used to be pulled to a row of A minor pentatonic,
+which moved notes played on the home row of a clip in any other key.
+
+**One length for the song.** `stem.model.SONG_BARS` (64), `BAR` and `BEATS_PER_BAR` are in
+`model/records.blood`; the app's `SONG_BARS` and `stem.script.BARS` are that number. A
+script's clip must end inside the song, as a person's must.
+
+**The demo song** (`Session.add_demo`, `client/starter.blood`) is the same eight bars and
+the same pitches, in clips that show what a clip can be: drums in two bars, a bar, half a
+bar and a fill from beat 3 on a triplet grid (1/8T, then 1/16T); bass in two-bar phrases;
+the pad in four bars of eighths in A minor; the pluck a bar at a time. Ghost hats, a
+pickup kick, a passing bass note and a pluck pickup have a chance; a hat before each fill
+and the bass note that ends each half are struck more than once. `render_tests` holds its
+shape. `add_starter` (two one-bar clips, `stem-cli starter`) is left plain on purpose:
+most tests start from it and count its steps.
+
+**Not done.**
+
+- Nobody has listened to the new demo. Its chance and repeats were chosen on paper.
+- `stem.script.demo()`, the song the script tests and `stem-script` run against, is still
+  one-bar clips: forty tests address it by bar.
+- The key rule does not look at notes: a chromatic clip full of D major is `C chrom`.
+

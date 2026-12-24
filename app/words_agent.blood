@@ -33,7 +33,7 @@ pub const W_SET_KEY: str = "API key"
 pub const W_SET_KEY_HINT: str = "Paste a key"
 pub const W_SET_KEY_SAVE: str = "Save key"
 pub const W_SET_KEY_REMOVE: str = "Remove key"
-pub const W_SET_DEFER: str = "Use the server's model"
+pub const W_SET_DEFER: str = "Use server model"
 pub const W_SET_SAVE: str = "Save"
 /// Beside a provider that cannot be called yet.
 pub const W_SET_UNAVAILABLE: str = "Not available yet"

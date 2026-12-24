@@ -298,6 +298,18 @@ Things that have already cost time here:
   Anything that lengthens a clip checks it; the step count goes through `stretch`.
 - A person's ledger line and a script's for the same action must read the same: write the
   line in `script/words.blood` and call it from `app/words_ledger.blood`.
+- Make a clip for a person with `new_clip` (`app/timeline_update.blood`) or
+  `Project.in_key` (`model/clip.blood`), never a bare `ClipRec`: that is what gives it the
+  key of the clips around it.
+- The length of the song is `stem.model.SONG_BARS`. Do not write 16 or 64.
+- `std.text.find` does not return an `Option`: it fails with `std.NotFound`. Write
+  `std.text.find(s, ". ") ?? s.len()`. A fixed array (`[36u8, 38]`) has no `.contains`;
+  bind it to a `Vec` first.
+- `scripts/check PKG` typechecks the whole workspace before it tests the one package, so
+  a caller you broke elsewhere stops it. The log of the tests is stale when that happens.
+- The app opens on `Session.add_demo` (`client/starter.blood`), whose clips are of several
+  lengths and grids; tests start from `add_starter`, two one-bar clips. `scripts/stub/`
+  and the `STEM_OPEN` numbers in `scripts/preview` are written against the demo.
 
 ## Rules of the codebase
 

@@ -99,6 +99,30 @@ test "the description keeps velocities, mutes and odd values, and an empty song 
     assert user_message(r.project, Ask { text: "x", track: .Some(1) }).contains("Looking at: track 1 \"Drums\".")
 }
 
+test "a clip that starts off the bar line is given to the model as a bar and a beat" {
+    let song = stem.script.demo()
+    // On the bar line: a bar, as before.
+    let on = Ask.at("louder", "tony", .Some(2), .Some(stem.script.BAR))
+    assert on.bar == .Some(2) && on.beat == 1.0
+    assert user_message(song, on).contains("Looking at: track 2 \"Bass\", bar 2.\n")
+    // Beat 3 of bar 2, and half a beat after beat 2 of bar 5: the form a script passes as `at`.
+    let third = Ask.at("louder", "tony", .Some(2), .Some(stem.script.BAR + 2 * stem.script.BEAT))
+    assert third.bar == .Some(2) && third.beat == 3.0
+    assert user_message(song, third).contains("Looking at: track 2 \"Bass\", the clip at { bar: 2, beat: 3 }.\n")
+    let half = Ask.at("louder", "tony", .Some(2), .Some(4 * stem.script.BAR + stem.script.BEAT + stem.script.BEAT / 2))
+    assert user_message(song, half).contains("the clip at { bar: 5, beat: 2.5 }.")
+    // A triplet step into the bar is told finely enough to land on its tick.
+    let fine = Ask.at("louder", "tony", .Some(2), .Some(320))
+    assert user_message(song, fine).contains("the clip at { bar: 1, beat: 1.333 }.")
+    // No clip open: the track alone.
+    let none = Ask.at("louder", "tony", .Some(2), .None)
+    assert none.bar is .None && user_message(song, none).contains("Looking at: track 2 \"Bass\".\n")
+    // The rules say what the form means, and a script can use it as given.
+    assert system_prompt().contains("`{ bar, beat }` when the")
+    let made = provide { std.sys.Clock.Fixed } { stem.script.run(song, "song.addClip('Pad', { bar: 2, beat: 3 }, { steps: 8 }); return song.clip('Pad', { bar: 2, beat: 3 }).steps", ASKER, stem.script.Limits {}) }
+    assert made is .Ok(r) && r.result == "8"
+}
+
 test "the description gives each clip's start, steps, step size and key, and what is off the grid or left to chance" {
     let code = """
 song.addClip("Pad", { bar: 2, beat: 3 }, { steps: 12, stepSize: "1/8T", scale: "Major", root: "D" });
@@ -117,7 +141,8 @@ song.setNotes("Drums", 2, [{ note: "Kick", step: 1 }, { note: "Hat", step: 2.5, 
     let text = stem.script.describe(done.after)
     // A drum clip's key is not said: it has no rows to choose.
     assert text.contains("  bar 2, 8 steps of 1/8: Kick 1; Hat 2.5%40 8+1v70x2\n")
-    assert text.contains("  bar 2 beat 3, 12 steps of 1/8T, D major: D3@1+3 F#3@4.25+1.5v90%50 A3@7x3\n  bar 5, 32 steps of 1/16: empty\n  bar 8, C chromatic: empty\n")
+    // The clip at bar 5 was given no key: it took the key of the clip before it on its track.
+    assert text.contains("  bar 2 beat 3, 12 steps of 1/8T, D major: D3@1+3 F#3@4.25+1.5v90%50 A3@7x3\n  bar 5, 32 steps of 1/16, D major: empty\n  bar 8, C chromatic: empty\n")
     // Every mark the description uses is in the key the model is given.
     let key = stem.script.DESCRIBE_KEY
     assert key.contains("`A2@5`") && key.contains("`@5.25`") && key.contains("`+3`") && key.contains("`v90`") && key.contains("`%50`") && key.contains("`x3`")
@@ -133,13 +158,23 @@ test "a good script comes back as edits, change lines and the time it took" {
         let got = job.take(song, ASKER, says("```js\nsong.setNotes(\"Bass\", 2, [1, 5, 9, 13].map(step => ({ note: \"A1\", step })));\n```"))
         let .Some(report) = move got else { assert false; return }
         assert report.calls == 1 && report.input == 1000 && report.output == 20 && report.ms >= 900 && report.ms < 2000
-        let .Changed { script, edits, lines, next_seq } = report.outcome else { assert false; return }
+        let .Changed { script, edits, line, lines, next_seq } = report.outcome else { assert false; return }
         assert script == "song.setNotes(\"Bass\", 2, [1, 5, 9, 13].map(step => ({ note: \"A1\", step })));"
         assert edits.len() == 4 && next_seq == 5 && lines.len() == 1
         assert stem.script.describe(applied(song, edits)).contains("  bar 2: A1@1 A1@5 A1@9 A1@13\n")
         // The song it was given is untouched.
         assert stem.script.describe(song).contains("  bar 2: empty\n")
-        assert lines == ["Wrote 4 notes · Bass bar 2"]
+        // Notes put in an empty clip were added, as a person's would be; and one change
+        // is its own ledger line.
+        assert lines == ["Added 4 notes · Bass bar 2"] && line == "Added 4 notes · Bass bar 2"
+    }
+}
+
+test "a run that did several things has one line for the ledger: the most telling, and how many more" {
+    provide { std.sys.Clock.Fixed } {
+        let (report, _) = play(stem.script.demo(), request("a beat in bars 3 and 4, and faster"), [says("```js\nfor (const bar of [3, 4]) { song.hits('Drums', bar, 'Kick', [1, 5, 9, 13]); song.hits('Drums', bar, 'Hat', [3, 7, 11, 15]); }\nsong.setTempo(128);\n```")])
+        let .Changed { line, lines, .. } = report.outcome else { assert false; return }
+        assert lines.len() == 5 && line == "Added 16 notes · Drums · +1"
     }
 }
 
@@ -180,7 +215,9 @@ test "a script that fails again after the retry is a failure that changes nothin
         // Two calls and no more, and the edit the second script made before it failed is not kept.
         assert report.calls == 2 && turns == 3
         let .Failed { message, detail, script } = report.outcome else { assert false; return }
-        assert message == "Script failed. Ask another way."
+        // A person gets a short line: what was not there, and what to do. The script's own
+        // message, written for the model, is kept beside the script.
+        assert message == "No track \"Basse\". Ask another way."
         assert detail == "No track \"Basse\". Tracks: 1 \"Drums\", 2 \"Bass\", 3 \"Pad\"."
         assert script == "song.setTempo(120); song.setMute(\"Basse\", true)"
     }
@@ -192,7 +229,11 @@ test "a syntax error and a runaway script are sent back like any other failure" 
         assert fixed.calls == 2 && fixed.outcome is .Changed { .. }
         let (stuck, _) = play(stem.script.demo(), request("faster"), [says("```js\nwhile (true) {}\n```"), says("```js\nwhile (true) {}\n```")])
         let .Failed { message, detail, .. } = stuck.outcome else { assert false; return }
-        assert message == FAILED_SCRIPT && detail == "The script ran too long and was stopped."
+        assert message == "Script did too much. Ask for less." && detail == "The script ran too long and was stopped."
+        // A script that is wrong in a way only the model can act on: the plain line.
+        let (wrong, _) = play(stem.script.demo(), request("faster"), [says("```js\nsong.setTempo('fast')\n```"), says("```js\nsong.setTempo(999)\n```")])
+        let .Failed { message: plain, detail: long, .. } = wrong.outcome else { assert false; return }
+        assert plain == "Script failed. Ask another way." && long == "Tempo 999 is out of range. Use 40 to 240."
     }
 }
 
