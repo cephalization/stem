@@ -1,0 +1,76 @@
+namespace stem.llm
+
+// Every string this package shows a person. Nothing user-facing is written anywhere else
+// in `llm/`, so it can all be read and edited here. The rules are in `docs/DESIGN.md`
+// under Words: an error says what failed and what to do.
+
+/// The name of a provider, as a settings page lists it.
+pub fn Provider.label(p: Provider) -> str {
+    match p {
+        .Claude => "Claude",
+        .OpenAi => "OpenAI",
+        .OpenAiSubscription => "OpenAI subscription",
+        .OpenAiCompatible => "OpenAI-compatible",
+    }
+}
+
+/// What to show a person when a call or the settings file fails. It never holds a key, a
+/// path or anything the server wrote.
+pub fn Error.words(e: Error) -> str {
+    match e {
+        .NoKey => "No API key. Add one in Settings.",
+        .NotAvailable { provider } => match provider {
+            .Claude => "Claude is not available yet.",
+            .OpenAi => "OpenAI is not available yet. Choose Claude in Settings.",
+            .OpenAiSubscription => "OpenAI subscription is not available yet. Choose Claude in Settings.",
+            .OpenAiCompatible => "OpenAI-compatible endpoints are not available yet. Choose Claude in Settings.",
+        },
+        .Api { problem, .. } => match problem {
+            .KeyRejected => "API key rejected. Check it in Settings.",
+            .NotAllowed => "Key not allowed. Check it in Settings.",
+            .Billing => "Billing problem. Check the Claude Console.",
+            .SpendLimit => "Spend limit reached. Raise it in the Claude Console.",
+            .ModelNotFound => "Model not found. Check it in Settings.",
+            .RateLimited => "Rate limit reached. Try again in a minute.",
+            .Busy => "Claude is busy. Try again.",
+            .TooLarge => "Request too large. Shorten it.",
+            .Rejected => "Request rejected. Check the model in Settings.",
+            .ServerError => "Claude had an error. Try again.",
+        },
+        .Refused => "Claude declined. Ask another way.",
+        .CutShort => "Reply cut short. Raise the reply limit in Settings.",
+        .Empty => "Empty reply. Try again.",
+        .Unreadable => "Unreadable reply. Try again.",
+        .TimedOut => "No reply in time. Try again.",
+        .Insecure => "Secure connection failed. Check the network.",
+        .Unreachable => "Cannot reach Claude. Check the connection.",
+        .BadAddress => "Bad endpoint address. Check it in Settings.",
+        .SettingsUnreadable => "Settings file unreadable. Fix or delete settings.json.",
+        .SettingsNotSaved => "Settings not saved. Check the folder.",
+        .KeyNotSaved => "Key not saved. Unlock the Keychain.",
+    }
+}
+
+/// Where a model comes from, as a settings page lists it.
+pub fn Source.label(s: Source) -> str {
+    match s {
+        .Server => "Server",
+        .Local { provider } => provider.label(),
+    }
+}
+
+/// One line of the model list: `Server · claude-sonnet-5-6`.
+pub fn ModelChoice.label(c: ModelChoice) -> str {
+    if c.model.is_empty() { c.source.label() } else { "${c.source.label()} · ${c.model}" }
+}
+
+// `stem-ask`, the command-line tool.
+
+pub fn ask_usage() -> str { "usage: stem-ask \"prompt\"" }
+
+/// The line under a reply: how long it took and what it cost in tokens.
+pub fn ask_summary(ms: u64, r: Reply) -> str {
+    let secs = ms / 1000
+    let tenths = (ms % 1000) / 100
+    "${secs}.${tenths} s · ${r.model} · ${r.usage.input + r.usage.cache_read + r.usage.cache_write} tokens in, ${r.usage.output} out"
+}

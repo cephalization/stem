@@ -1,0 +1,124 @@
+namespace stem.llm
+
+// Whether there is an agent to ask, and through what. The agent is optional: with no key
+// and no server model the app simply has no ask box. Nothing here does I/O; the caller
+// gathers which keys exist (`keys_present`) and what the connected server offers.
+
+/// Which providers have a key, wherever it was found.
+@derive(Copy, Eq)
+pub struct Present {
+    pub claude: bool = false
+    pub openai: bool = false
+    pub openai_subscription: bool = false
+    pub openai_compatible: bool = false
+}
+
+pub fn Present.has(k: Present, p: Provider) -> bool {
+    match p {
+        .Claude => k.claude,
+        .OpenAi => k.openai,
+        .OpenAiSubscription => k.openai_subscription,
+        .OpenAiCompatible => k.openai_compatible,
+    }
+}
+
+/// Looks for every provider's key in the environment and the store.
+pub fn keys_present() -> Present needs { std.sys.Env, KeyStore } {
+    Present {
+        claude: find_key_for(.Claude).is_set(),
+        openai: find_key_for(.OpenAi).is_set(),
+        openai_subscription: find_key_for(.OpenAiSubscription).is_set(),
+        openai_compatible: find_key_for(.OpenAiCompatible).is_set(),
+    }
+}
+
+/// The model a connected stem server offers to its clients. The server makes the call
+/// with its own key; the key never reaches a client.
+@derive(Eq)
+pub struct ServerModel {
+    pub model: str
+}
+
+/// Where a model call is made.
+@derive(Copy, Eq)
+pub enum Source {
+    /// By the connected server, on this client's behalf.
+    Server,
+    /// From this machine, with this machine's key.
+    Local { provider: Provider },
+}
+
+/// A way to reach a model.
+@derive(Eq)
+pub struct Route {
+    pub source: Source
+    pub model: str
+}
+
+@derive(Eq)
+pub enum Availability {
+    Ready { route: Route },
+    /// No agent. `why.words()` says what a person can do about it; it is a state to show,
+    /// not a failure.
+    Off { why: Error },
+}
+
+pub fn Availability.is_ready(a: Availability) -> bool { a is .Ready { .. } }
+
+/// Whether a provider can be called from this machine, and if not, why.
+priv fn local_trouble(p: Provider, keys: Present) -> Option<Error> {
+    if !(p is .Claude) { return .Some(Error.NotAvailable { provider: p }) }
+    if !keys.has(p) { return .Some(Error.NoKey) }
+    .None
+}
+
+priv fn model_of(s: Settings, p: Provider) -> str {
+    match p {
+        .Claude => s.claude.model.clone(),
+        .OpenAi => s.openai.model.clone(),
+        .OpenAiSubscription => s.openai_subscription.model.clone(),
+        .OpenAiCompatible => s.openai_compatible.model.clone(),
+    }
+}
+
+/// Is the agent available, and through what? A connected server's model is used when the
+/// settings defer to it (the default); otherwise the chosen local provider, if it has a
+/// key. A server model is not a fallback for someone who chose not to defer.
+pub fn availability(s: Settings, keys: Present, server: Option<ServerModel>) -> Availability {
+    if s.defer_to_server {
+        if server is .Some(offer) { return .Ready { route: Route { source: .Server, model: offer.model.clone() } } }
+    }
+    match local_trouble(s.provider, keys) {
+        .Some(why) => .Off { why },
+        .None => .Ready { route: Route { source: .Local { provider: s.provider }, model: model_of(s, s.provider) } },
+    }
+}
+
+/// One line of the list of models a settings page shows.
+@derive(Eq)
+pub struct ModelChoice {
+    pub source: Source
+    pub model: str
+    /// It could be used right now.
+    pub ready: bool
+    /// It is the one `availability` picks.
+    pub chosen: bool
+}
+
+/// Every model there is to choose from: the connected server's first, when it offers one,
+/// then each local provider with the model set for it.
+pub fn model_choices(s: Settings, keys: Present, server: Option<ServerModel>) -> Vec<ModelChoice> {
+    let picked: Option<Source> = match availability(s, keys, server) {
+        .Ready { route } => .Some(route.source),
+        .Off { .. } => .None,
+    }
+    let out: Vec<ModelChoice> = []
+    if server is .Some(offer) {
+        out.push(ModelChoice { source: .Server, model: offer.model.clone(), ready: true, chosen: picked == .Some(Source.Server) })
+    }
+    for p in [Provider.Claude, Provider.OpenAi, Provider.OpenAiSubscription, Provider.OpenAiCompatible] {
+        let source = Source.Local { provider: p }
+        out.push(ModelChoice { source, model: model_of(s, p), ready: local_trouble(p, keys) is .None, chosen: picked == .Some(source) })
+    }
+    out
+}

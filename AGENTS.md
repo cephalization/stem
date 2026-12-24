@@ -30,6 +30,7 @@ build/midi-probe [SECONDS]      # prints incoming MIDI; build it with: blood bui
 build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem)
 build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch | note TRACK PITCH STEP
 build/stem-render OUT.wav [PROJECT.stem] [PASSES]
+build/stem-ask "prompt"         # one reply from the model in $STEM_HOME/settings.json. Environment only: ANTHROPIC_API_KEY, STEM_MODEL, STEM_ASK_SYSTEM
 ```
 
 ## Before you say something is done
@@ -126,6 +127,38 @@ Things that have already cost time here:
   root: a workspace with no root `package.blood` refuses it. A binary is named after the
   namespace that holds `main`, so an entry `x.app.main` would try to write `./app` over the
   `app/` folder.
+
+- HTTPS is Blood's `http` package (`llm/client.blood`). `http.Client.Host` is the bundle a
+  `main` provides; library code takes `needs { http.Client }`; tests provide
+  `http.Client.Stub(config)` and read what was sent with `http.ClientStubCtrl.requests()`.
+  The client refuses `http://` and private addresses (127.0.0.1 included) unless a
+  `ClientFetchConfig`/`ClientReactorConfig` allows them, and its TLS is 1.3 only: a server
+  that stops at TLS 1.2 fails the handshake, which is not a certificate failure.
+- A package from Blood's own set needs its capabilities on the `Dep` and a `Grant` per
+  package it pulls in, in `workspace.blood`. `blood pkg add NAME` run inside the package
+  prints the exact lines and changes nothing; paste them, then `blood pkg lock`.
+- `match try f() { .. }` and `assert try f() == x` do not parse. Bind first:
+  `let r = try f()`, then match or assert on `r`.
+- A `catch` arm names a variant for an enum error (`http.ClientError.Request { kind, .. }`)
+  and the type for a struct error (`std.sys.IoError { .. }`); `_ =>` takes either.
+- `str` has no `.bytes()` or `.to_str()`: a `str` passes where `[u8]` is wanted,
+  `std.bytes.of_str(s)` gives a `Vec<u8>`, and `.trim()` already returns a `str`.
+- `[a, b, c]` in a `let` is a fixed array with no `push`; write `let v: Vec<T> = [a, b, c]`.
+- `std.sys.Env` is not `shareable`, so a forked task cannot read the environment. Read it
+  before the fork and pass the value in (`stem.llm.find_key`, then `complete_with`).
+- A service of our own is `pub shareable service S { fn op(..) -> T fails { E } }` and a
+  provider is `pub layer S.Name: S { fn op(..) { .. } }`, or `pub layer Name(move x: T): S
+  needs { Other }` when it holds a value or calls another service (`KeyStore` in
+  `llm/settings.blood`, `Store` in `keychain/store.blood`). A layer may live in another
+  package than its service. An unused parameter is silenced with `let _ = name`, one per
+  line: `let _ = (a, b)` tries to move them.
+- The Keychain tests file and remove real items under the service `stem-test`. They pass
+  without testing anything where the Keychain is locked (ssh with no screen session).
+- A linear value cannot be moved in both an `errdefer` and the normal path. Bind
+  `let r = try op(x)`, then consume `x` in each arm of a `match r` (`write_private` in
+  `llm/settings.blood`). A `TempDir` in a test wants `defer TempDir.close_quiet(move t)`.
+- `std.sys.AtomicFile.create(path, 0o600u32)` makes a file with a chosen mode;
+  `Fs.write_atomic` has no mode argument.
 
 ## Rules of the codebase
 

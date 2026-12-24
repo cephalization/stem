@@ -15,7 +15,30 @@ of 2026-12-23). Four branches run in parallel, then get joined.
   printed beside controls, all strings in `app/words.blood`. `l2-look`
 - L3. `script` package: PsychoScript embedded, a `song` API whose calls become model edits. `l3-script`
 - L4. `llm` package: provider settings (Claude, OpenAI, OpenAI subscription, OpenAI-compatible)
-  and a Claude client. `l4-llm`
+  and a Claude client. `l4-llm` (built; no call with a real key has been made yet)
+  - For L5, the app's side: provide `stem.keychain.Keychain` and
+    `stem.keychain.Store(stem.keychain.SERVICE)`; call `availability(settings,
+    keys_present(), server's offer)` to show or hide the ask box; on `Source.Local` run
+    `complete_with` in a forked task with a key from `find_key`; on `Source.Server` send the
+    request over the wire (not built: the messages, and the server answering with
+    `complete` and its own environment key, belong to the wire, hub and server branch).
+  - Not done or not known:
+    - The default model (`claude-sonnet-5-6`, effort `low`) is a guess from the docs. Time
+      it against `claude-haiku-5-5` and `claude-opus-5-6` on real script prompts and pick.
+    - The reply does not stream: nothing shows until the whole script is back.
+    - Refusal fallback (`fallbacks: "default"` and its beta header) is sent by default and
+      has never met the live API. If the first real call is rejected, set
+      `"refusal_fallback": false` in `settings.json` and report it.
+    - A retry that then succeeds is not tested: the `http` stub gives one answer per route.
+    - OpenAI, OpenAI subscription and OpenAI-compatible only store their settings and
+      keys; a call fails with "not available yet". A local endpoint (`http://127.0.0.1`)
+      will also need the `http` client told to allow cleartext and private addresses.
+    - Keychain: works on this Mac from a terminal. Not tried: the app bundle, a rebuilt
+      binary reading an item an older build filed (macOS may ask the person to allow it),
+      a locked Keychain over ssh, and iOS (the same C should compile there; the package
+      only links it for macOS so far).
+    - Blood's TLS is pre-alpha and unaudited by its own README, and speaks TLS 1.3 only.
+    - The phone build does not include `llm` or `keychain`; nobody has tried `http` on iOS.
 - L5. Join them (unclaimed until L1 to L4 land): the ledger column and ask box in the
   window, the agent run (prompt, model call off the UI thread, script, ledger line), and a
   settings page.

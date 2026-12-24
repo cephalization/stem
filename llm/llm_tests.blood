@@ -1,0 +1,442 @@
+namespace stem.llm
+
+priv fn test_key() -> Key { Key { secret: "sk-test-not-a-real-key", source: .Store } }
+
+priv fn one_prompt() -> Vec<Message> { [Message.user("Add a bass line")] }
+
+// Requests, against https://platform.claude.com/docs/en/api/messages/create.
+
+test "a request is the documented POST" {
+    let r = build_request(Settings.new(), test_key(), "You write PsychoScript.", one_prompt())?
+    assert r.url == "https://api.anthropic.com/v1/messages"
+    assert r.header("content-type") == .Some("application/json")
+    assert r.header("anthropic-version") == .Some("2026-10-21")
+    assert r.header("x-api-key") == .Some("sk-test-not-a-real-key")
+    assert r.header("anthropic-beta") == .Some("server-side-fallback-2026-07-01")
+    assert r.timeout_ms == 60_000
+    assert r.body == "{\"model\":\"claude-sonnet-5-6\",\"max_tokens\":4096,\"system\":[{\"type\":\"text\",\"text\":\"You write PsychoScript.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"messages\":[{\"role\":\"user\",\"content\":\"Add a bass line\"}],\"output_config\":{\"effort\":\"low\"},\"fallbacks\":\"default\"}"
+}
+
+test "a request leaves out what is switched off" {
+    let s = Settings { effort: .Default, cache_system: false, refusal_fallback: false, max_tokens: 512, ..Settings.new() }
+    let r = build_request(s, test_key(), "", one_prompt())?
+    assert r.body == "{\"model\":\"claude-sonnet-5-6\",\"max_tokens\":512,\"messages\":[{\"role\":\"user\",\"content\":\"Add a bass line\"}]}"
+    assert r.header("anthropic-beta") is .None
+    let cached = build_request(Settings { cache_system: false, ..Settings.new() }, test_key(), "sys", one_prompt())?
+    assert !cached.body.contains("cache_control") && cached.body.contains("\"system\":[{\"type\":\"text\",\"text\":\"sys\"}]")
+}
+
+test "a Haiku request carries no fallback, which that model rejects" {
+    let s = Settings { claude: Endpoint { model: "claude-haiku-5-5" }, ..Settings.new() }
+    let r = build_request(s, test_key(), "sys", one_prompt())?
+    assert !r.body.contains("fallbacks") && r.header("anthropic-beta") is .None
+    assert r.body.contains("\"model\":\"claude-haiku-5-5\"")
+}
+
+test "a request keeps every turn in order and escapes what a person typed" {
+    let turns = [Message.user("say \"hi\"\nthen stop\\"), Message.assistant("hi"), Message.user("tab\there")]
+    let r = build_request(Settings.new(), test_key(), "", turns)?
+    let c = std.json.Cursor.new(std.bytes.of_str(r.body))
+    let m = c.field("messages")?
+    assert m.index(0)?.field("role")?.as_str()? == "user"
+    assert m.index(0)?.field("content")?.as_str()? == "say \"hi\"\nthen stop\\"
+    assert m.index(1)?.field("role")?.as_str()? == "assistant"
+    assert m.index(2)?.field("content")?.as_str()? == "tab\there"
+}
+
+test "another address replaces the usual one" {
+    let s = Settings { claude: Endpoint { model: "m", base_url: " https://proxy.example/claude// " }, ..Settings.new() }
+    assert build_request(s, test_key(), "", one_prompt())?.url == "https://proxy.example/claude/v1/messages"
+}
+
+test "no key fails before anything is built, and so does a key that cannot be a header" {
+    let r1 = try build_request(Settings.new(), Key.none(), "", one_prompt())
+    assert r1 == .Err(Error.NoKey)
+    let broken = Key { secret: "sk-one\nx-evil: two", source: .Store }
+    let got = try build_request(Settings.new(), broken, "", one_prompt())
+    assert got is .Err(.Api { problem: .KeyRejected, .. })
+}
+
+test "the other providers say they are not available yet" {
+    for p in [Provider.OpenAi, Provider.OpenAiSubscription, Provider.OpenAiCompatible] {
+        let s = Settings { provider: p, ..Settings.new() }
+        let r2 = try build_request(s, test_key(), "", one_prompt())
+        assert r2 == .Err(Error.NotAvailable { provider: p })
+        assert (Error.NotAvailable { provider: p }).words().contains("not available yet")
+    }
+}
+
+// Responses. The first body is the example in the API reference, as printed there.
+
+priv fn documented_reply() -> str {
+    "{\"id\":\"msg_013Zva2CMHLNnXjNJJKqJ2EF\",\"container\":{\"id\":\"container_011CpZohnwH4vuy7gazohgSP\",\"expires_at\":\"2019-12-27T18:11:19.117Z\",\"skills\":[{\"skill_id\":\"pdf\",\"type\":\"anthropic\",\"version\":\"latest\"}]},\"content\":[{\"citations\":null,\"text\":\"Hi! My name is Claude.\",\"type\":\"text\"}],\"diagnostics\":null,\"model\":\"claude-opus-5-5\",\"role\":\"assistant\",\"stop_details\":null,\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"cache_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"cache_creation_input_tokens\":2051,\"cache_read_input_tokens\":2051,\"inference_geo\":\"global\",\"input_tokens\":2095,\"output_tokens\":503,\"output_tokens_details\":{\"thinking_tokens\":0},\"server_tool_use\":{\"web_fetch_requests\":2,\"web_search_requests\":0},\"service_tier\":\"standard\",\"speed\":\"standard\"}}"
+}
+
+test "the documented reply is read" {
+    let r = parse_response(200, std.bytes.of_str(documented_reply()))?
+    assert r.text == "Hi! My name is Claude."
+    assert r.stop == Stop.EndTurn
+    assert r.model == "claude-opus-5-5"
+    assert r.usage == Usage { input: 2095, output: 503, cache_read: 2051, cache_write: 2051 }
+    assert r.checked()?.text == "Hi! My name is Claude."
+}
+
+test "text blocks are joined; thinking and unknown blocks are skipped; null counts are zero" {
+    let body = "{\"type\":\"message\",\"model\":\"claude-sonnet-5-6\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"x\"},{\"type\":\"text\",\"text\":\"song.tempo(120)\\n\"},{\"type\":\"fallback\",\"from\":{\"model\":\"a\"},\"to\":{\"model\":\"b\"}},{\"type\":\"text\",\"text\":\"song.play()\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":12,\"output_tokens\":9,\"cache_read_input_tokens\":null,\"cache_creation_input_tokens\":null}}"
+    let r = parse_response(200, std.bytes.of_str(body))?
+    assert r.text == "song.tempo(120)\nsong.play()"
+    assert r.usage == Usage { input: 12, output: 9 }
+}
+
+test "a reply that was declined, cut short or blank is an error to the caller" {
+    let refused = "{\"type\":\"message\",\"model\":\"m\",\"content\":[],\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":null,\"explanation\":null},\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}"
+    let r3 = try parse_response(200, std.bytes.of_str(refused))?.checked()
+    assert r3 == .Err(Error.Refused)
+    let cut = "{\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"song.te\"}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":1,\"output_tokens\":4}}"
+    assert parse_response(200, std.bytes.of_str(cut))?.stop == Stop.MaxTokens
+    let r4 = try parse_response(200, std.bytes.of_str(cut))?.checked()
+    assert r4 == .Err(Error.CutShort)
+    let blank = "{\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\" \\n\"}],\"stop_reason\":\"end_turn\",\"usage\":{}}"
+    let r5 = try parse_response(200, std.bytes.of_str(blank))?.checked()
+    assert r5 == .Err(Error.Empty)
+}
+
+priv fn problem_of(status: u16, body: str) -> Option<Problem> {
+    let got = try parse_response(status, std.bytes.of_str(body))
+    match got {
+        .Err(.Api { problem, .. }) => .Some(problem),
+        _ => .None,
+    }
+}
+
+test "the documented error bodies are read, with their type, message and request id" {
+    let body = "{\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"The requested resource could not be found.\"},\"request_id\":\"req_011CSHoEeqs5C35K2UUqR7Fy\"}"
+    let got = try parse_response(404, std.bytes.of_str(body))
+    assert got == .Err(Error.Api { problem: .ModelNotFound, status: 404, kind: "not_found_error", code: "", message: "The requested resource could not be found.", request_id: "req_011CSHoEeqs5C35K2UUqR7Fy" })
+    let cap = "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"You have reached your API usage limits: ...\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}},\"request_id\":\"req_018EeWyXxfu5pfWkrYcMdjWG\"}"
+    let capped = try parse_response(429, std.bytes.of_str(cap))
+    assert capped is .Err(.Api { problem: .SpendLimit, code: "enforced_spend_limit_reached", .. })
+}
+
+priv fn err_body(kind: str) -> str { "{\"type\":\"error\",\"error\":{\"type\":\"${kind}\",\"message\":\"m\"},\"request_id\":\"req_1\"}" }
+
+test "each status maps to the trouble a person can act on" {
+    assert problem_of(400, err_body("invalid_request_error")) == .Some(Problem.Rejected)
+    assert problem_of(401, err_body("authentication_error")) == .Some(Problem.KeyRejected)
+    assert problem_of(402, err_body("billing_error")) == .Some(Problem.Billing)
+    assert problem_of(403, err_body("permission_error")) == .Some(Problem.NotAllowed)
+    assert problem_of(404, err_body("not_found_error")) == .Some(Problem.ModelNotFound)
+    assert problem_of(413, err_body("request_too_large")) == .Some(Problem.TooLarge)
+    assert problem_of(429, err_body("rate_limit_error")) == .Some(Problem.RateLimited)
+    assert problem_of(500, err_body("api_error")) == .Some(Problem.ServerError)
+    assert problem_of(504, err_body("timeout_error")) == .Some(Problem.ServerError)
+    assert problem_of(529, err_body("overloaded_error")) == .Some(Problem.Busy)
+    // A 503 that says it is overloaded, and a type nobody has seen yet.
+    assert problem_of(503, err_body("overloaded_error")) == .Some(Problem.Busy)
+    assert problem_of(418, err_body("some_new_error")) == .Some(Problem.Rejected)
+    // An error body under a 200 is still an error.
+    assert problem_of(200, err_body("overloaded_error")) == .Some(Problem.Busy)
+}
+
+test "a body that is not the documented JSON is unreadable, or an error by its status alone" {
+    let r6 = try parse_response(200, std.bytes.of_str("{\"type\":\"message\",\"content\":"))
+    assert r6 == .Err(Error.Unreadable)
+    let r7 = try parse_response(200, std.bytes.of_str(""))
+    assert r7 == .Err(Error.Unreadable)
+    let r8 = try parse_response(200, std.bytes.of_str("{\"type\":\"message\"}"))
+    assert r8 == .Err(Error.Unreadable)
+    let html = try parse_response(413, std.bytes.of_str("<html>Request Entity Too Large</html>"))
+    assert html == .Err(Error.Api { problem: .TooLarge, status: 413, kind: "", code: "", message: "", request_id: "" })
+    assert problem_of(502, "Bad Gateway") == .Some(Problem.ServerError)
+}
+
+// Retrying, against the Retries section of https://platform.claude.com/docs/en/api/errors.
+
+test "one more try for busy, rate limited and 5xx, after the wait the server names" {
+    assert retry_wait_ms(529, .None, .None) == .Some(500)
+    assert retry_wait_ms(429, .None, .Some("2")) == .Some(2000)
+    assert retry_wait_ms(429, .None, .Some(" 1.5 ")) == .Some(1500)
+    assert retry_wait_ms(500, .None, .None) == .Some(500)
+    assert retry_wait_ms(408, .None, .None) == .Some(500)
+    assert retry_wait_ms(409, .None, .None) == .Some(500)
+    assert retry_wait_ms(503, .None, .Some("soon")) == .Some(500)
+    for status in [400u16, 401, 403, 404, 413] { assert retry_wait_ms(status, .None, .None) is .None }
+}
+
+test "the server's own say on retrying wins, and a long wait is not worth making" {
+    assert retry_wait_ms(500, .Some("false"), .None) is .None
+    assert retry_wait_ms(400, .Some("true"), .None) == .Some(500)
+    assert retry_wait_ms(429, .None, .Some("60")) is .None
+    assert retry_wait_ms(429, .None, .Some("10")) == .Some(10_000)
+}
+
+// Settings.
+
+test "settings survive the file and back" {
+    let s = Settings {
+        provider: .OpenAiCompatible,
+        claude: Endpoint { model: "claude-haiku-5-5", base_url: "https://proxy.example" },
+        openai: Endpoint { model: "o-model" },
+        openai_subscription: Endpoint { model: "sub-model" },
+        openai_compatible: Endpoint { model: "local \"quoted\"", base_url: "http://127.0.0.1:8080/v1" },
+        max_tokens: 900,
+        effort: .High,
+        timeout_ms: 5000,
+        cache_system: false,
+        refusal_fallback: false,
+        defer_to_server: false,
+    }
+    assert Settings.decode(s.encode())? == s
+    assert Settings.decode(Settings.new().encode())? == Settings.new()
+}
+
+test "a settings file with fields missing or unknown keeps the defaults" {
+    assert Settings.decode("{}")? == Settings.new()
+    assert Settings.new().defer_to_server
+    let s = Settings.decode("{\"provider\":\"mystery\",\"claude\":{\"base_url\":\"https://x.example\"},\"effort\":\"extreme\",\"someday\":[1,2],\"max_tokens\":0}")?
+    assert s.provider is .Claude && s.effort is .Low && s.max_tokens == 1
+    assert s.claude == Endpoint { model: CLAUDE_MODEL, base_url: "https://x.example" }
+}
+
+test "a key is never part of the settings file, even one an older file held" {
+    let old = Settings.decode("{\"claude\":{\"model\":\"m\",\"api_key\":\"sk-test-stale\"}}")?
+    assert old.claude == Endpoint { model: "m" }
+    assert !old.encode().contains("sk-test-stale") && !old.encode().contains("api_key")
+}
+
+test "a settings file that is not JSON is unreadable" {
+    let r9 = try Settings.decode("provider = claude")
+    assert r9 == .Err(Error.SettingsUnreadable)
+    let r10 = try Settings.decode("{\"max_tokens\":\"many\"}")
+    assert r10 == .Err(Error.SettingsUnreadable)
+    let r11 = try Settings.decode("")
+    assert r11 == .Err(Error.SettingsUnreadable)
+}
+
+test "settings are saved for the owner alone and load back" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("stem-llm")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("deeper/stem")?
+        assert load(dir)? == Settings.new()
+        let s = Settings { claude: Endpoint { model: "claude-opus-5-6" }, defer_to_server: false, ..Settings.new() }
+        save(dir, s)?
+        let path = "${dir}/settings.json"
+        assert std.sys.Fs.stat(path)?.mode & 0o777u16 == 0o600u16
+        assert load(dir)? == s
+        // Saving again over a file somebody opened up closes it again.
+        save(dir, Settings.new())?
+        assert std.sys.Fs.stat(path)?.mode & 0o777u16 == 0o600u16
+        assert load(dir)? == Settings.new()
+        std.sys.Fs.write(path, std.bytes.of_str("not json"))?
+        let r12 = try load(dir)
+        assert r12 == .Err(Error.SettingsUnreadable)
+    }
+}
+
+priv fn stored() -> Vec<(str, str)> { [("claude", " sk-test-stored\n"), ("openai_subscription", "token-test")] }
+
+test "the environment's key wins over the store's" {
+    provide { std.sys.Env.Test, KeyStore.Fixed(stored()) } {
+        let from_store = find_key(Settings.new())
+        assert from_store.source is .Store && from_store.secret == "sk-test-stored"
+        std.sys.Env.Test.set("ANTHROPIC_API_KEY", "sk-test-env")
+        let from_env = find_key(Settings.new())
+        assert from_env.source is .Environment && from_env.secret == "sk-test-env"
+        // An empty variable is no key.
+        std.sys.Env.Test.set("ANTHROPIC_API_KEY", " ")
+        assert find_key(Settings.new()).source is .Store
+    }
+}
+
+test "each provider has its own key, and no key is an ordinary state" {
+    provide { std.sys.Env.Test, KeyStore.None } {
+        assert keys_present() == Present {}
+        assert !find_key(Settings.new()).is_set() && find_key(Settings.new()).source is .Nowhere
+        std.sys.Env.Test.set("ANTHROPIC_API_KEY", "sk-test-env")
+        assert keys_present() == Present { claude: true }
+        // The Claude variable is not a key for anybody else.
+        assert !find_key(Settings { provider: .OpenAi, ..Settings.new() }).is_set()
+        std.sys.Env.Test.set("OPENAI_API_KEY", "sk-test-openai")
+        assert keys_present() == Present { claude: true, openai: true, openai_compatible: true }
+    }
+    provide { std.sys.Env.Test, KeyStore.Fixed(stored()) } {
+        assert keys_present() == Present { claude: true, openai_subscription: true }
+    }
+}
+
+test "a store that keeps nothing says the key was not saved" {
+    provide { KeyStore.None } {
+        let r = try save_key(.Claude, "sk-test-entered")
+        assert r is .Err(.KeyNotSaved)
+        forget_key(.Claude)?
+    }
+}
+
+test "the environment can replace the model and the OpenAI address, for the call only" {
+    provide { std.sys.Env.Test } {
+        assert Settings.new().with_env() == Settings.new()
+        std.sys.Env.Test.set("STEM_MODEL", " claude-haiku-5-5 ")
+        std.sys.Env.Test.set("OPENAI_BASE_URL", "http://127.0.0.1:11434/v1")
+        let s = Settings.new().with_env()
+        assert s.claude.model == "claude-haiku-5-5" && s.openai.model == ""
+        assert s.openai_compatible.base_url == "http://127.0.0.1:11434/v1"
+        let other = Settings { provider: .OpenAiCompatible, ..Settings.new() }.with_env()
+        assert other.openai_compatible.model == "claude-haiku-5-5" && other.claude.model == CLAUDE_MODEL
+    }
+}
+
+// Is there an agent, and through what.
+
+priv fn offer() -> Option<ServerModel> { .Some(ServerModel { model: "claude-opus-5-6" }) }
+
+test "with nothing configured the agent is off, and says what to do" {
+    let a = availability(Settings.new(), Present {}, .None)
+    assert a == Availability.Off { why: Error.NoKey } && !a.is_ready()
+    let other = availability(Settings { provider: .OpenAi, ..Settings.new() }, Present { openai: true }, .None)
+    assert other == Availability.Off { why: Error.NotAvailable { provider: .OpenAi } }
+}
+
+test "a local key makes the agent available from this machine" {
+    let a = availability(Settings.new(), Present { claude: true }, .None)
+    assert a == Availability.Ready { route: Route { source: .Local { provider: .Claude }, model: CLAUDE_MODEL } }
+}
+
+test "a connected server's model is used by default, key or no key" {
+    let want = Availability.Ready { route: Route { source: .Server, model: "claude-opus-5-6" } }
+    assert availability(Settings.new(), Present {}, offer()) == want
+    assert availability(Settings.new(), Present { claude: true }, offer()) == want
+    assert availability(Settings { provider: .OpenAi, ..Settings.new() }, Present {}, offer()) == want
+}
+
+test "someone who does not defer to the server uses their own provider or nothing" {
+    let mine = Settings { defer_to_server: false, ..Settings.new() }
+    let a = availability(mine, Present { claude: true }, offer())
+    assert a == Availability.Ready { route: Route { source: .Local { provider: .Claude }, model: CLAUDE_MODEL } }
+    assert availability(mine, Present {}, offer()) == Availability.Off { why: Error.NoKey }
+}
+
+test "the model list is the server's model, then every local provider" {
+    let s = Settings { openai: Endpoint { model: "o-model" }, ..Settings.new() }
+    let list = model_choices(s, Present { claude: true, openai: true }, offer())
+    assert list.len() == 5
+    assert list[0] == ModelChoice { source: .Server, model: "claude-opus-5-6", ready: true, chosen: true }
+    assert list[1] == ModelChoice { source: .Local { provider: .Claude }, model: CLAUDE_MODEL, ready: true, chosen: false }
+    // OpenAI has a key but cannot be called yet.
+    assert list[2] == ModelChoice { source: .Local { provider: .OpenAi }, model: "o-model", ready: false, chosen: false }
+    assert list[0].label() == "Server · claude-opus-5-6" && list[1].label() == "Claude · claude-sonnet-5-6"
+    assert list[3].label() == "OpenAI subscription" && list[4].label() == "OpenAI-compatible"
+
+    let alone = model_choices(Settings.new(), Present { claude: true }, .None)
+    assert alone.len() == 4 && alone[0].chosen && alone[0].source == Source.Local { provider: .Claude }
+    let nothing = model_choices(Settings.new(), Present {}, .None)
+    for c in nothing { assert !c.ready && !c.chosen }
+}
+
+// The whole call, with the network replaced by a stub.
+
+priv fn stub(status: u16, body: str) -> http.ClientStubConfig {
+    http.ClientStubConfig.empty().with_route(http.StubRoute.text(http.Method.Post, http.StubMatch.Any, status, body))
+}
+
+test "complete sends the built request and returns the reply" {
+    provide { http.Client.Stub(stub(200, documented_reply())), std.sys.Clock.Test, std.sys.Env.Test, KeyStore.None } {
+        std.sys.Env.Test.set("ANTHROPIC_API_KEY", "sk-test-env")
+        let r = complete(Settings.new(), "sys", one_prompt())?
+        assert r.text == "Hi! My name is Claude."
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].url == "https://api.anthropic.com/v1/messages"
+        assert sent[0].headers.get("x-api-key") == .Some("sk-test-env")
+        assert sent[0].headers.get("anthropic-version") == .Some("2026-10-21")
+        assert sent[0].headers.get("content-type") == .Some("application/json")
+        assert sent[0].timeout.total_ms == 60_000
+    }
+}
+
+test "complete with no key sends nothing" {
+    provide { http.Client.Stub(stub(200, documented_reply())), std.sys.Clock.Test, std.sys.Env.Test, KeyStore.None } {
+        let r13 = try complete(Settings.new(), "sys", one_prompt())
+        assert r13 == .Err(Error.NoKey)
+        assert http.ClientStubCtrl.request_count() == 0
+        assert Error.NoKey.words() == "No API key. Add one in Settings."
+    }
+}
+
+test "a busy server is asked once more and no more; a rejected key is not asked again" {
+    provide { http.Client.Stub(stub(529, err_body("overloaded_error"))), std.sys.Clock.Test } {
+        let got = try complete_with(Settings.new(), test_key(), "sys", one_prompt())
+        assert got is .Err(.Api { problem: .Busy, .. })
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+    provide { http.Client.Stub(stub(401, err_body("authentication_error"))), std.sys.Clock.Test } {
+        let got = try complete_with(Settings.new(), test_key(), "sys", one_prompt())
+        assert got is .Err(.Api { problem: .KeyRejected, .. })
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a spend cap and a server that says not to retry are not asked again" {
+    let cap = "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"m\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}"
+    provide { http.Client.Stub(stub(429, cap)), std.sys.Clock.Test } {
+        let r14 = try complete_with(Settings.new(), test_key(), "sys", one_prompt())
+        assert r14 is .Err(.Api { problem: .SpendLimit, .. })
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+    let headers = http.ClientHeaders.new()
+    headers.set("x-should-retry", "false")?
+    let route = http.StubRoute.ok(http.Method.Post, http.StubMatch.Any, 500, move headers, std.bytes.of_str(err_body("api_error")))
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_route(move route)), std.sys.Clock.Test } {
+        let r15 = try complete_with(Settings.new(), test_key(), "sys", one_prompt())
+        assert r15 is .Err(.Api { problem: .ServerError, .. })
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+priv fn failing(move kind: http.RequestError) -> Result<Reply, Error> {
+    let config = http.ClientStubConfig.empty().with_route(http.StubRoute.err(http.Method.Post, http.StubMatch.Any, move kind))
+    provide { http.Client.Stub(move config), std.sys.Clock.Test } {
+        try complete_with(Settings.new(), test_key(), "sys", one_prompt())
+    }
+}
+
+test "a call that gets no response says why" {
+    assert failing(http.RequestError.Timeout { phase: .Total }) == .Err(Error.TimedOut)
+    assert failing(http.RequestError.Tls { kind: .UnknownCa, detail: "x" }) == .Err(Error.Insecure)
+    assert failing(http.RequestError.Dns { host: "h", detail: "x" }) == .Err(Error.Unreachable)
+    assert failing(http.RequestError.Connect { detail: "x" }) == .Err(Error.Unreachable)
+    assert failing(http.RequestError.Insecure) == .Err(Error.BadAddress)
+}
+
+test "a call can run in a forked task" {
+    provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic, http.Client.Stub(stub(200, documented_reply())), std.sys.Clock.Test } {
+        let s = Settings.new()
+        let key = test_key()
+        let turns = one_prompt()
+        let got = scope {
+            let t = fork { try complete_with(s, key, "sys", turns) }
+            std.tasks.Task.join_ok(move t)
+        }
+        assert got is .Ok(_)
+    }
+}
+
+// Words.
+
+priv fn every_error() -> Vec<Error> {
+    let all: Vec<Error> = [.NoKey, .Refused, .CutShort, .Empty, .Unreadable, .TimedOut, .Insecure, .Unreachable, .BadAddress, .SettingsUnreadable, .SettingsNotSaved, .KeyNotSaved]
+    for p in [Provider.OpenAi, Provider.OpenAiSubscription, Provider.OpenAiCompatible] { all.push(.NotAvailable { provider: p }) }
+    for p in [Problem.KeyRejected, Problem.NotAllowed, Problem.Billing, Problem.SpendLimit, Problem.ModelNotFound, Problem.RateLimited, Problem.Busy, Problem.TooLarge, Problem.Rejected, Problem.ServerError] {
+        all.push(.Api { problem: p, status: 400, kind: "kind-from-server", code: "code-from-server", message: "message-from-server sk-test-leak", request_id: "req_1" })
+    }
+    all
+}
+
+test "every error has short plain words that hold nothing the server or a key wrote" {
+    for e in every_error() {
+        let w = e.words()
+        assert w.ends_with(".") && w.len() <= 80
+        assert !w.contains("!") && !w.contains("lease") && !w.contains("...") && !w.contains("  ")
+        assert !w.contains("from-server") && !w.contains("sk-") && !w.contains("req_")
+    }
+}

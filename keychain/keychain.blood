@@ -1,0 +1,53 @@
+namespace stem.keychain
+
+/// The C shim in `keychain.c`. Use `get`, `set` and `remove` below instead.
+pub shareable extern service Keychain {
+    fn get(service: [u8], account: [u8], mut out: [u8]) -> i64 = "stem_keychain_get"
+    fn set(service: [u8], account: [u8], secret: [u8]) -> i32 = "stem_keychain_set"
+    fn remove(service: [u8], account: [u8]) -> i32 = "stem_keychain_remove"
+}
+
+/// Why the Keychain did not do what was asked.
+@derive(Copy, Eq)
+pub enum Refusal {
+    /// It is locked, or this process may not ask (a session with no screen, such as ssh).
+    Locked,
+    /// The person or the system said no.
+    Denied,
+    Failed,
+}
+
+/// The service name every stem item is filed under, as Keychain Access shows it.
+pub const SERVICE: str = "stem"
+/// The longest secret that can be read back. OAuth tokens run to a few thousand bytes.
+pub const SECRET_MOST: u64 = 16_384
+
+priv fn refusal(code: i64) -> Refusal {
+    match code {
+        -3 => .Locked,
+        -4 => .Denied,
+        _ => .Failed,
+    }
+}
+
+/// The secret filed under `account`, or `None` when there is none.
+pub fn get(service: str, account: str) -> Option<str> needs { Keychain } fails { Refusal } {
+    let buf = Vec.filled<u8>(SECRET_MOST, 0u8)
+    let n = Keychain.get(service, account, mut buf)
+    if n == -1 { return .None }
+    if n < 0 { fail refusal(n) }
+    let text = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) ?? fail Refusal.Failed
+    .Some(text)
+}
+
+/// Files `secret` under `account`, replacing what was there.
+pub fn set(service: str, account: str, secret: str) needs { Keychain } fails { Refusal } {
+    let code = Keychain.set(service, account, secret)
+    if code != 0 { fail refusal(code.to_i64()) }
+}
+
+/// Removes what is filed under `account`. Nothing there is not a failure.
+pub fn remove(service: str, account: str) needs { Keychain } fails { Refusal } {
+    let code = Keychain.remove(service, account)
+    if code != 0 { fail refusal(code.to_i64()) }
+}

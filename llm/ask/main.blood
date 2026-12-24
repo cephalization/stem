@@ -1,0 +1,40 @@
+namespace stem.llm.ask
+
+/// Where the app keeps its settings: `$STEM_HOME`, else `~/Library/Application Support/stem`.
+priv fn home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("STEM_HOME") is .Some(d) { return d }
+    let home = std.sys.home_dir() ?? "."
+    "$home/Library/Application Support/stem"
+}
+
+/// `stem-ask "prompt"`: sends the prompt to the model in the settings file and prints the
+/// reply, then how long it took. It reads the environment only: the key is
+/// `$ANTHROPIC_API_KEY`, `$STEM_MODEL` replaces the model, `$STEM_ASK_SYSTEM` sets a system
+/// prompt. It does not read the Keychain.
+pub fn main() -> u8 {
+    provide { http.Client.Host, stem.llm.KeyStore.None } {
+        let args = std.os.args()
+        if args.len() != 1 || args[0].trim().is_empty() {
+            std.sys.Stdio.eprintln(stem.llm.ask_usage())
+            return 2
+        }
+        let started = std.sys.Clock.now()
+        let got = try {
+            let settings = stem.llm.load(home())?.with_env()
+            let system = std.sys.Env.var("STEM_ASK_SYSTEM") ?? ""
+            stem.llm.complete(settings, system, [stem.llm.Message.user(args[0])])?
+        }
+        let ms = (std.sys.Clock.now() - started) / 1_000_000
+        match got {
+            .Ok(reply) => {
+                std.sys.Stdio.write_out("${reply.text.trim()}\n") ?? ()
+                std.sys.Stdio.eprintln(stem.llm.ask_summary(ms, reply))
+                0
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln(e.words())
+                1
+            }
+        }
+    }
+}
