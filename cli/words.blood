@@ -3,7 +3,7 @@ namespace stem.cli
 // Every string `stem-cli` prints for the agent and the ledger. It is a tool for trying a
 // server and the agent without the window; the app's own strings are in `app/words*.blood`.
 
-pub const USAGE: str = "usage: stem-cli IP[:PORT] show | starter | tempo BPM | note TRACK PITCH STEP | watch | ask [--local] \"REQUEST\" | ledger | undo N | redo N"
+pub const USAGE: str = "usage: stem-cli IP[:PORT] show | starter | tempo BPM | note TRACK PITCH STEP [CLIP] | watch | ask [--local] \"REQUEST\" | ledger | undo N | redo N"
 
 /// The ledger lines `stem-cli ask` writes, which must read as the app's do
 /// (`app/words_ledger.blood`): a script's own change line when it made one, else these.
@@ -17,7 +17,19 @@ pub const FAULT_NO_MODEL: str = "Server has no model. Choose one in Settings."
 pub const FAULT_BUSY: str = "Agent busy. Try again."
 pub const FAULT_TOO_LARGE: str = "Request too large. Shorten it."
 
+/// `stem-cli show`: a clip under its track. `at` is `stem.script.spot_name`, `shape`
+/// `stem.script.shape_name` and `key` `stem.model.key_name`, or empty on a drum track:
+/// `  clip bar 2 beat 3 · 12 steps of 1/8T · D major · 6 notes`
+pub fn show_clip(at: str, shape: str, key: str, notes: u64) -> str {
+    let n = if notes == 1 { "1 note" } else { "$notes notes" }
+    if key.is_empty() { "  clip $at · $shape · $n" } else { "  clip $at · $shape · $key · $n" }
+}
+
 pub const NO_AGENT_STUB: str = "stub model: canned replies from STEM_AGENT_STUB, not a real model"
+/// `note` named a clip or a step that is not there.
+pub fn no_clip(clip: u64, track: u64) -> str { "stem: no clip $clip on track $track" }
+pub fn no_step(last: u64) -> str { "stem: that clip has steps 0 to $last" }
+
 pub const NO_LINE: str = "No such line. Run ledger to list them."
 pub const NOTHING_TO_FLIP: str = "Nothing to change."
 pub const LEDGER_EMPTY: str = "Ledger empty."

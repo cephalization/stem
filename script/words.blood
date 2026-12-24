@@ -2,11 +2,33 @@ namespace stem.script
 
 // Every change line a run can report, in one place so the wording can be read and edited
 // together. They follow the Words rules in `docs/DESIGN.md`: past tense, verb first, then
-// where; a mix change names the track first, the way its fader reads.
+// where; a mix change names the track first, the way its fader reads. A clip is named by
+// its track and the bar it starts in, with the beat when it is not on a bar line. The tools'
+// lines are the app's (`app/words_ledger.blood`) with the clip in place of the track.
 
 priv fn count(n: u64, one: str) -> str { if n == 1 { "1 ${one}" } else { "${n} ${one}s" } }
 
-priv fn at(track: str, bar: u64) -> str { "${track} bar ${bar}" }
+/// A number to three places at most: fine enough that a step or a beat read from it lands
+/// on the tick it came from.
+pub fn fine(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_trimmed(mut s, x, 3)
+    s
+}
+
+/// Where a clip starts, from its tick on the timeline: `bar 2`, or `bar 2 beat 3` when it
+/// is not on a bar line.
+pub fn spot_name(start: u64) -> str {
+    let bar = start / BAR + 1
+    let into = start % BAR
+    if into == 0 { "bar ${bar}" } else { "bar ${bar} beat ${fine(1.0 + into.to_f64() / BEAT.to_f64())}" }
+}
+
+/// How a clip is named in a line or an error: `Bass bar 2`, `Bass bar 2 beat 3`.
+pub fn clip_name(track: str, start: u64) -> str { "${track} ${spot_name(start)}" }
+
+/// `16 steps of 1/16`, `1 step of 1/8T`.
+pub fn shape_name(steps: u64, size: stem.model.StepSize) -> str { "${count(steps, "step")} of ${size.name()}" }
 
 /// A whole number without a decimal point, anything else to two places at most: 124, 97.5.
 pub fn number(x: f64) -> str {
@@ -30,23 +52,39 @@ pub fn line_pan(track: str, v: f64) -> str { "${track} pan ${pan_text(v)}" }
 pub fn line_reverb(track: str, v: f64) -> str { "${track} reverb ${number(v)}" }
 pub fn line_delay(track: str, v: f64) -> str { "${track} delay ${number(v)}" }
 pub fn line_mute(track: str, on: bool) -> str { if on { "Muted · ${track}" } else { "Unmuted · ${track}" } }
-pub fn line_clip_added(track: str, bar: u64) -> str { "Added clip · ${at(track, bar)}" }
-pub fn line_clip_removed(track: str, bar: u64) -> str { "Removed clip · ${at(track, bar)}" }
-pub fn line_clip_copied(track: str, bar: u64, to_track: str, to_bar: u64) -> str {
-    if track == to_track { "Copied clip · ${at(track, bar)} to bar ${to_bar}" } else { "Copied clip · ${at(track, bar)} to ${at(to_track, to_bar)}" }
+// `at` and `to` are clips by name: `clip_name`.
+pub fn line_clip_added(at: str) -> str { "Added clip · ${at}" }
+pub fn line_clip_removed(at: str) -> str { "Removed clip · ${at}" }
+/// `Copied clip · Bass bar 1 to bar 5`, `Copied clip · Bass bar 1 to Pad bar 2`.
+pub fn line_clip_copied(track: str, start: u64, to_track: str, to_start: u64) -> str {
+    if track == to_track { "Copied clip · ${clip_name(track, start)} to ${spot_name(to_start)}" } else { "Copied clip · ${clip_name(track, start)} to ${clip_name(to_track, to_start)}" }
 }
-pub fn line_clip_moved(track: str, bar: u64, to_track: str, to_bar: u64) -> str {
-    if track == to_track { "Moved clip · ${at(track, bar)} to bar ${to_bar}" } else { "Moved clip · ${at(track, bar)} to ${at(to_track, to_bar)}" }
+pub fn line_clip_moved(track: str, start: u64, to_track: str, to_start: u64) -> str {
+    if track == to_track { "Moved clip · ${clip_name(track, start)} to ${spot_name(to_start)}" } else { "Moved clip · ${clip_name(track, start)} to ${clip_name(to_track, to_start)}" }
 }
-pub fn line_notes_set(n: u64, track: str, bar: u64) -> str { "Wrote ${count(n, "note")} · ${at(track, bar)}" }
-pub fn line_notes_added(n: u64, track: str, bar: u64) -> str { "Added ${count(n, "note")} · ${at(track, bar)}" }
-pub fn line_notes_changed(n: u64, track: str, bar: u64) -> str { "Changed ${count(n, "note")} · ${at(track, bar)}" }
-pub fn line_notes_removed(n: u64, track: str, bar: u64) -> str { "Removed ${count(n, "note")} · ${at(track, bar)}" }
-pub fn line_transposed(n: u64, semitones: i64, track: str, bar: u64) -> str {
-    let way = if semitones < 0 { "down ${0 - semitones}" } else { "up ${semitones}" }
-    "Transposed ${count(n, "note")} ${way} · ${at(track, bar)}"
+pub fn line_steps(steps: u64, at: str) -> str { "Set ${count(steps, "step")} · ${at}" }
+pub fn line_step_size(size: stem.model.StepSize, at: str) -> str { "Set step size ${size.name()} · ${at}" }
+pub fn line_key(scale: stem.model.Scale, root: u8, at: str) -> str { "Set key ${stem.model.key_name(scale, root)} · ${at}" }
+pub fn line_notes_set(n: u64, at: str) -> str { "Wrote ${count(n, "note")} · ${at}" }
+pub fn line_notes_added(n: u64, at: str) -> str { "Added ${count(n, "note")} · ${at}" }
+pub fn line_notes_changed(n: u64, at: str) -> str { "Changed ${count(n, "note")} · ${at}" }
+pub fn line_notes_removed(n: u64, at: str) -> str { "Removed ${count(n, "note")} · ${at}" }
+pub fn line_quantized(n: u64, at: str) -> str { "Quantized ${count(n, "note")} · ${at}" }
+/// `Shifted right 2 steps · Bass bar 1`, `Shifted left 1 step · Bass bar 1`.
+pub fn line_shifted(steps: i64, at: str) -> str {
+    if steps < 0 { "Shifted left ${count((0 - steps).to_u64(), "step")} · ${at}" } else { "Shifted right ${count(steps.to_u64(), "step")} · ${at}" }
 }
-pub fn line_shifted(n: u64, steps: i64, track: str, bar: u64) -> str {
-    let way = if steps < 0 { "${count((0 - steps).to_u64(), "step")} earlier" } else { "${count(steps.to_u64(), "step")} later" }
-    "Shifted ${count(n, "note")} ${way} · ${at(track, bar)}"
+/// `Transposed up 12 semitones · Bass bar 1`.
+pub fn line_transposed(semitones: i64, at: str) -> str {
+    if semitones < 0 { "Transposed down ${count((0 - semitones).to_u64(), "semitone")} · ${at}" } else { "Transposed up ${count(semitones.to_u64(), "semitone")} · ${at}" }
 }
+/// `Transposed up 2 scale steps · Bass bar 1`; with no steps the notes were only put in
+/// the scale: `Moved into scale · Bass bar 1`.
+pub fn line_transposed_scale(steps: i64, at: str) -> str {
+    if steps == 0 { "Moved into scale · ${at}" }
+    else if steps < 0 { "Transposed down ${count((0 - steps).to_u64(), "scale step")} · ${at}" }
+    else { "Transposed up ${count(steps.to_u64(), "scale step")} · ${at}" }
+}
+pub fn line_doubled_speed(at: str) -> str { "Doubled speed · ${at}" }
+pub fn line_halved_speed(at: str) -> str { "Halved speed · ${at}" }
+pub fn line_doubled_clip(at: str) -> str { "Doubled clip · ${at}" }

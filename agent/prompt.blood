@@ -18,7 +18,8 @@ it. Speed and accuracy matter most: the people are in the middle of making music
   script runs, so when the request depends on what is there (louder, busier, an octave up,
   a copy, a variation), read it in the script with `song.track`, `song.clips` or
   `song.notes` instead of copying values out of the description.
-- "this track", "this bar" and "here" mean the place given under "Looking at".
+- "this track", "this clip", "this bar" and "here" mean the place given under "Looking
+  at": a track, and the bar its open clip starts in.
 - If the request is unclear, or cannot be done with the `song` functions, do not guess and
   do not write a script. Reply with a single line that starts with `ASK:` followed by one
   short question, for example `ASK: Louder, or busier?`
@@ -40,8 +41,8 @@ pub struct Ask {
     pub text: str
     /// Who asked; empty if unknown.
     pub asker: str = ""
-    /// The track they have selected, by its number from 1, and the bar (from 1) of the clip
-    /// they have open.
+    /// The track they have selected, by its number from 1, and the bar (from 1) that the
+    /// clip they have open starts in.
     pub track: Option<u64> = .None
     pub bar: Option<u64> = .None
 }

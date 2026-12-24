@@ -23,6 +23,16 @@ priv struct Row {
 
 priv struct NoteAt { id: stem.model.Id, rec: stem.model.NoteRec }
 
+/// A live clip on a track.
+@derive(Copy)
+priv struct Spot { id: stem.model.Id, rec: stem.model.ClipRec }
+
+/// Where a script points on a track's timeline. A bare bar number is not `exact`: it is
+/// the bar line when something is made there, and "the clip that starts in this bar" when
+/// a clip is looked for.
+@derive(Copy)
+priv struct Place { tick: u64, exact: bool }
+
 /// The working copy a script runs against, and what it has done to it so far. Every write
 /// is one `stem.model.Body`, applied here at once so later reads see it, and kept in order
 /// for the caller to commit.
@@ -113,57 +123,113 @@ priv fn Desk.find(d: Desk, v: ps.Value) -> Row fails { Wrong } {
             for i in hits { numbers.push("${rows[i].number}") }
             fail bad("${hits.len()} tracks are named \"${value}\": numbers ${list(numbers)}. Use the number.")
         }
+        ps.Value.Object { keys, .. } => {
+            if keys.contains("bar") { fail bad("The track comes first, then the clip: song.notes(clip.track, clip). ${roster(rows)}") }
+            fail bad("A track is a name or a number from 1, not ${show(v)}. ${roster(rows)}")
+        }
         _ => fail bad("A track is a name or a number from 1, not ${show(v)}. ${roster(rows)}"),
     }
 }
 
-/// The live clip that starts at `bar` (from 0) on `track`: the same pick as the app's `clip_at`.
-priv fn Desk.clip(d: Desk, track: stem.model.Id, bar: u64) -> Option<stem.model.Id> {
-    let found: Option<stem.model.Id> = .None
+/// The live clips of `track`, in the order they start; of clips on one tick, lowest id first.
+priv fn Desk.spots(d: Desk, track: stem.model.Id) -> Vec<Spot> {
+    let out: Vec<Spot> = []
     for id in d.project.clips.keys_view() {
         if d.project.clips.get_view(id) is .Some(s) {
-            if !s.rec.deleted && s.rec.track == track && s.rec.start == bar * BAR {
-                found = match found {
-                    .Some(f) => if id < f { .Some(id) } else { .Some(f) },
-                    .None => .Some(id),
-                }
-            }
+            if !s.rec.deleted && s.rec.track == track { out.push(Spot { id, rec: s.rec }) }
         }
     }
-    found
+    out.sort_by { a, b => if a.rec.start != b.rec.start { a.rec.start.cmp(b.rec.start) } else { a.id.cmp(b.id) } }
+    out
 }
 
-/// The bars (from 1) of `track` that hold a clip, in order.
-priv fn Desk.bars(d: Desk, track: stem.model.Id) -> Vec<u64> {
-    let bars: Vec<u64> = []
-    for s in d.project.clips.values_view() {
-        if !s.rec.deleted && s.rec.track == track && s.rec.start % BAR == 0 {
-            let bar = s.rec.start / BAR + 1
-            if !bars.contains(bar) { bars.push(bar) }
+/// `{ bar: 2, beat: 3 }`: a place as a script writes it.
+priv fn place_form(tick: u64) -> str { "{ bar: ${tick / BAR + 1}, beat: ${fine(1.0 + (tick % BAR).to_f64() / BEAT.to_f64())} }" }
+
+/// The clip a script means by `place` on `row`, if one starts there. A bar number that
+/// more than one clip starts in is refused, with the places to pass instead.
+priv fn Desk.pick(d: Desk, row: Row, place: Place) -> Option<Spot> fails { Wrong } {
+    let hits: Vec<Spot> = []
+    for s in d.spots(row.id) {
+        if place.exact {
+            if s.rec.start == place.tick { hits.push(s) }
+        } else if s.rec.start >= place.tick && s.rec.start < place.tick + BAR {
+            hits.push(s)
         }
     }
-    bars.sort()
-    bars
+    if hits.is_empty() { return .None }
+    // Clips that start on one tick are one place: the lowest id is the one heard.
+    let starts: Vec<u64> = []
+    for h in hits { if !starts.contains(h.rec.start) { starts.push(h.rec.start) } }
+    if starts.len() > 1 {
+        let forms: Vec<str> = []
+        for t in starts { forms.push(place_form(t)) }
+        fail bad("${starts.len()} clips start in ${clip_name(row.name, place.tick)}. Pass ${std.text.join(forms, " or ")}.")
+    }
+    .Some(hits[0])
 }
 
-priv fn Desk.need_clip(d: Desk, row: Row, bar: u64) -> stem.model.Id fails { Wrong } {
-    if d.clip(row.id, bar - 1) is .Some(id) { return id }
-    let have: Vec<str> = []
-    for b in d.bars(row.id) { have.push("${b}") }
-    if have.is_empty() { fail missing("No clip at ${row.name} bar ${bar}. ${row.name} has no clips.") }
-    fail missing("No clip at ${row.name} bar ${bar}. ${row.name} has clips at bars ${list(have)}.")
+/// What a track holds, for an error: `Bass has clips at bar 1, bar 3 (12 steps of 1/8T).`
+priv fn Desk.have(d: Desk, row: Row) -> str {
+    let names: Vec<str> = []
+    for s in d.spots(row.id) {
+        let shape = if s.rec.is_plain() { "" } else { " (${shape_name(s.rec.count(), s.rec.size)})" }
+        names.push("${spot_name(s.rec.start)}${shape}")
+    }
+    if names.is_empty() { return "${row.name} has no clips." }
+    if names.len() == 1 { return "${row.name} has a clip at ${names[0]}." }
+    "${row.name} has clips at ${list(names)}."
 }
 
-/// The live notes of `clip`, by step and then pitch.
-priv fn Desk.notes(d: Desk, clip: stem.model.Id) -> Vec<NoteAt> {
+/// The error for a place where no clip starts. If the place is inside a longer clip, it
+/// says which step of that clip it is.
+priv fn Desk.no_clip(d: Desk, row: Row, place: Place) -> Wrong {
+    let inside = ""
+    for s in d.spots(row.id) {
+        if s.rec.start < place.tick && place.tick < s.rec.end() {
+            let into = place.tick - s.rec.start
+            inside = if into % s.rec.step() == 0 { " That is step ${into / s.rec.step() + 1} of the clip at ${spot_name(s.rec.start)}." } else { " That is inside the clip at ${spot_name(s.rec.start)}." }
+        }
+    }
+    missing("No clip starts at ${clip_name(row.name, place.tick)}.${inside} ${d.have(row)}")
+}
+
+priv fn Desk.need(d: Desk, row: Row, place: Place) -> Spot fails { Wrong } {
+    match d.pick(row, place)? {
+        .Some(s) => s,
+        .None => fail d.no_clip(row, place),
+    }
+}
+
+/// The first live clip on `track` that a clip from `start` to `end` would lie over, other
+/// than those in `skip`. Touching end to start is not overlap.
+priv fn Desk.blocker(d: Desk, track: stem.model.Id, start: u64, end: u64, skip: Vec<stem.model.Id>) -> Option<Spot> {
+    for s in d.spots(track) {
+        if skip.contains(s.id) { continue }
+        if s.rec.start < end && start < s.rec.end() { return .Some(s) }
+    }
+    .None
+}
+
+/// Refuses a clip that would lie over another, naming the one in the way.
+priv fn Desk.fits(d: Desk, row: Row, rec: stem.model.ClipRec, skip: Vec<stem.model.Id>) fails { Wrong } {
+    if d.blocker(row.id, rec.start, rec.end(), skip) is .Some(b) {
+        fail bad("A clip from ${clip_name(row.name, rec.start)} to ${spot_name(rec.end())} would overlap the clip at ${spot_name(b.rec.start)}. ${d.have(row)}")
+    }
+}
+
+/// The live notes of `clip`, by start and then pitch. Notes left past the clip's end by a
+/// resize are kept in the model and are not played: `inside_only` leaves them out, which
+/// is how scripts see a clip.
+priv fn Desk.notes(d: Desk, clip: stem.model.Id, inside_only: bool) -> Vec<NoteAt> {
+    let len: u64 = match d.project.clips.get_view(clip) {
+        .Some(s) => s.rec.len(),
+        .None => 0,
+    }
     let out: Vec<NoteAt> = []
-    for id in d.project.notes.keys_view() {
-        if d.project.notes.get_view(id) is .Some(s) {
-            if !s.rec.deleted && s.rec.clip == clip { out.push(NoteAt { id, rec: s.rec }) }
-        }
-    }
-    out.sort_by { a, b =>
-        if a.rec.start != b.rec.start { a.rec.start.cmp(b.rec.start) } else if a.rec.pitch != b.rec.pitch { a.rec.pitch.cmp(b.rec.pitch) } else { a.id.cmp(b.id) }
+    for n in d.project.clip_notes(clip) {
+        if inside_only && n.1.start >= len { continue }
+        out.push(NoteAt { id: n.0, rec: n.1 })
     }
     out
 }
@@ -206,7 +272,35 @@ priv fn text(v: ps.Value, what: str) -> str fails { Wrong } {
     fail bad("${what} must be text, not ${show(v)}.")
 }
 
-priv fn bar_of(v: ps.Value) -> u64 fails { Wrong } { whole(v, "Bar", 1, BARS.to_i64())?.to_u64() }
+/// A place on a track: a bar number, or `{ bar, beat }`. Other fields of the object are
+/// not read, so a Clip a script was given is a place.
+priv fn at_of(v: ps.Value) -> Place fails { Wrong } {
+    match v {
+        ps.Value.Number { value } => {
+            if std.f64.is_finite(value) && value.to_i64().to_f64() != value {
+                fail bad("Bar must be a whole number, not ${number(value)}. Inside a bar, pass a beat too: { bar: 2, beat: 3 }.")
+            }
+            let bar = whole(v, "Bar", 1, BARS.to_i64())?.to_u64()
+            Place { tick: (bar - 1) * BAR, exact: false }
+        }
+        ps.Value.Object { keys, values } => {
+            let bar: Option<u64> = .None
+            let beat: f64 = 1.0
+            for i in 0..keys.len() {
+                if values[i] is ps.Value.Undefined { continue }
+                if keys[i] == "bar" {
+                    bar = .Some(whole(values[i], "Bar", 1, BARS.to_i64())?.to_u64())
+                } else if keys[i] == "beat" {
+                    beat = num(values[i], "Beat")?
+                    if beat < 1.0 || beat >= (BEATS_PER_BAR + 1).to_f64() { fail bad("Beat ${number(beat)} is out of range. A bar has beats 1 to ${BEATS_PER_BAR}; 1.5 is half way from beat 1 to beat 2.") }
+                }
+            }
+            let .Some(bar) = bar else { fail bad("A place needs a bar: { bar: 2, beat: 3 }. Got ${show(v)}.") }
+            Place { tick: (bar - 1) * BAR + std.f64.round((beat - 1.0) * BEAT.to_f64()).to_u64(), exact: true }
+        }
+        _ => fail bad("A place on a track is a bar number or { bar, beat }, not ${show(v)}."),
+    }
+}
 
 priv fn pitch_range() -> str { "${pitch_name(PITCH_LOW)} to ${pitch_name(PITCH_HIGH)} (${PITCH_LOW} to ${PITCH_HIGH})" }
 
@@ -246,19 +340,48 @@ priv fn pitch_for(kind: stem.model.TrackKind, v: ps.Value) -> u8 fails { Wrong }
     }
 }
 
-priv const NOTE_FIELDS: str = "note, step, length, velocity"
+/// The tick inside clip `c` that a step stands for. Steps count from 1 on the clip's own
+/// grid and may carry a fraction: 5.25 is a quarter of a step after step 5.
+priv fn step_of(v: ps.Value, c: stem.model.ClipRec, at: str) -> u64 fails { Wrong } {
+    let x = num(v, "Step")?
+    if x < 1.0 || x >= (c.count() + 1).to_f64() { fail bad("Step ${fine(x)} is out of range. ${at} has steps 1 to ${c.count()}.") }
+    std.num.min(std.f64.round((x - 1.0) * c.step().to_f64()).to_u64(), c.len() - 1)
+}
 
-/// One note from a script: `{ note, step, length?, velocity? }`. `pitch` is read as `note`,
-/// so what `song.notes` returns can be written back.
-priv fn note_of(kind: stem.model.TrackKind, clip: stem.model.Id, v: ps.Value) -> stem.model.NoteRec fails { Wrong } {
+/// The most steps a note may last: every clip is shorter.
+priv const LENGTH_MOST: i64 = 64
+
+priv fn length_of(v: ps.Value) -> f64 fails { Wrong } {
+    let x = num(v, "Length")?
+    if x <= 0.0 || x > LENGTH_MOST.to_f64() { fail bad("Length ${number(x)} is out of range. Use more than 0, up to ${LENGTH_MOST} steps.") }
+    x
+}
+
+/// A note's length in ticks. With none given a synth note lasts a step, a drum hit half a
+/// sixteenth as in the app, and a repeated drum hit a step, so its repeats are heard apart.
+priv fn len_ticks(kind: stem.model.TrackKind, c: stem.model.ClipRec, length: Option<f64>, repeats: u8) -> u64 {
+    match length {
+        .Some(l) => std.num.max(std.f64.round(l * c.step().to_f64()).to_u64(), 1u64),
+        .None => if (kind is .Drums) && repeats == 1 { DRUM_LEN } else { c.step() },
+    }
+}
+
+priv const NOTE_FIELDS: str = "note, step, length, velocity, chance, repeats"
+
+/// One note from a script: `{ note, step, length?, velocity?, chance?, repeats? }`, for
+/// clip `c`, whose id is `clip`. `pitch` is read as `note`, so what `song.notes` returns
+/// can be written back.
+priv fn note_of(kind: stem.model.TrackKind, c: stem.model.ClipRec, clip: stem.model.Id, at: str, v: ps.Value) -> stem.model.NoteRec fails { Wrong } {
     let ps.Value.Object { keys, values } = v else {
         fail bad("A note is an object like { note: \"A2\", step: 1 }, not ${show(v)}.")
     }
     let pitch: Option<u8> = .None
     let named = false
-    let step: Option<i64> = .None
-    let length: f64 = 1.0
+    let start: Option<u64> = .None
+    let length: Option<f64> = .None
     let vel: u8 = VELOCITY
+    let chance: u8 = stem.model.CHANCE_MOST
+    let repeats: u8 = 1
     for i in 0..keys.len() {
         let k = keys[i]
         if values[i] is ps.Value.Undefined { continue }
@@ -268,38 +391,164 @@ priv fn note_of(kind: stem.model.TrackKind, clip: stem.model.Id, v: ps.Value) ->
         } else if k == "pitch" {
             if !named { pitch = .Some(pitch_for(kind, values[i])?) }
         } else if k == "step" {
-            step = .Some(whole(values[i], "Step", 1, STEPS_PER_BAR.to_i64())?)
+            start = .Some(step_of(values[i], c, at)?)
         } else if k == "length" {
-            length = num(values[i], "Length")?
+            length = .Some(length_of(values[i])?)
         } else if k == "velocity" {
             vel = whole(values[i], "Velocity", 1, 127)?.to_u8()
+        } else if k == "chance" {
+            chance = whole(values[i], "Chance", 1, stem.model.CHANCE_MOST.to_i64())?.to_u8()
+        } else if k == "repeats" {
+            repeats = whole(values[i], "Repeats", 1, stem.model.REPEATS_MOST.to_i64())?.to_u8()
         } else {
             fail bad("Unknown note field \"${k}\". Use ${NOTE_FIELDS}.")
         }
     }
     let .Some(pitch) = pitch else { fail bad("A note needs a note: { note: \"A2\", step: 1 }. Got ${show(v)}.") }
-    let .Some(step) = step else { fail bad("A note needs a step from 1 to ${STEPS_PER_BAR}. Got ${show(v)}.") }
-    let start = (step.to_u64() - 1) * STEP
-    let len: u64 = match kind {
-        .Drums => DRUM_LEN,
-        .Synth => {
-            let room = STEPS_PER_BAR - (step.to_u64() - 1)
-            if length < 0.25 { fail bad("Length ${number(length)} is too short. Use 0.25 to ${room} steps.") }
-            if length > room.to_f64() {
-                fail bad("A note at step ${step} with length ${number(length)} runs past the end of the bar. The longest it can be is ${room}.")
-            }
-            std.f64.round(length * STEP.to_f64()).to_u64()
-        }
-    }
-    stem.model.NoteRec { clip, pitch, vel, start, len }
+    let .Some(start) = start else { fail bad("A note needs a step from 1 to ${c.count()}. Got ${show(v)}.") }
+    stem.model.NoteRec { clip, pitch, vel, start, len: len_ticks(kind, c, length, repeats), chance, repeats }
 }
 
-priv fn notes_of(kind: stem.model.TrackKind, clip: stem.model.Id, v: ps.Value) -> Vec<stem.model.NoteRec> fails { Wrong } {
+priv fn notes_of(kind: stem.model.TrackKind, c: stem.model.ClipRec, clip: stem.model.Id, at: str, v: ps.Value) -> Vec<stem.model.NoteRec> fails { Wrong } {
     let ps.Value.Array { items } = v else {
         fail bad("Notes must be an array of notes like [{ note: \"A2\", step: 1 }], not ${show(v)}.")
     }
     let out: Vec<stem.model.NoteRec> = []
-    for item in items { out.push(note_of(kind, clip, item)?) }
+    for item in items { out.push(note_of(kind, c, clip, at, item)?) }
+    out
+}
+
+/// The hits of `song.hits`: one piece on each of `steps`. `options` is a velocity, or
+/// `{ velocity?, chance?, repeats?, length? }`.
+priv fn hits_of(c: stem.model.ClipRec, clip: stem.model.Id, at: str, piece: ps.Value, steps: ps.Value, options: ps.Value) -> Vec<stem.model.NoteRec> fails { Wrong } {
+    let pitch = pitch_for(.Drums, piece)?
+    let ps.Value.Array { items } = steps else {
+        fail bad("Steps must be an array like [1, 5, 9, 13], not ${show(steps)}.")
+    }
+    let vel: u8 = VELOCITY
+    let chance: u8 = stem.model.CHANCE_MOST
+    let repeats: u8 = 1
+    let length: Option<f64> = .None
+    match options {
+        ps.Value.Undefined | ps.Value.Null => {}
+        ps.Value.Number { .. } => { vel = whole(options, "Velocity", 1, 127)?.to_u8() }
+        ps.Value.Object { keys, values } => {
+            for i in 0..keys.len() {
+                if values[i] is ps.Value.Undefined { continue }
+                if keys[i] == "velocity" {
+                    vel = whole(values[i], "Velocity", 1, 127)?.to_u8()
+                } else if keys[i] == "chance" {
+                    chance = whole(values[i], "Chance", 1, stem.model.CHANCE_MOST.to_i64())?.to_u8()
+                } else if keys[i] == "repeats" {
+                    repeats = whole(values[i], "Repeats", 1, stem.model.REPEATS_MOST.to_i64())?.to_u8()
+                } else if keys[i] == "length" {
+                    length = .Some(length_of(values[i])?)
+                } else {
+                    fail bad("Unknown field \"${keys[i]}\". Use ${TWEAK_FIELDS}.")
+                }
+            }
+        }
+        _ => fail bad("The options of song.hits are a velocity or an object like { velocity: 80, chance: 50 }, not ${show(options)}."),
+    }
+    let out: Vec<stem.model.NoteRec> = []
+    for s in items {
+        out.push(stem.model.NoteRec { clip, pitch, vel, start: step_of(s, c, at)?, len: len_ticks(.Drums, c, length, repeats), chance, repeats })
+    }
+    out
+}
+
+/// Which notes of a clip a call means: `{ note?, step? }`, where `step` is one step or a
+/// list of them and a note is on the step it starts in. Nothing given is every note.
+priv struct Picker { pitch: Option<u8>, by_step: bool, steps: Vec<u64> }
+
+priv fn picker_of(kind: stem.model.TrackKind, c: stem.model.ClipRec, v: ps.Value) -> Picker fails { Wrong } {
+    let out = Picker { pitch: .None, by_step: false, steps: [] }
+    if v is ps.Value.Undefined | ps.Value.Null { return out }
+    let ps.Value.Object { keys, values } = v else {
+        fail bad("Notes are picked with an object like { note: \"A2\" } or { step: 5 }, not ${show(v)}.")
+    }
+    for i in 0..keys.len() {
+        if values[i] is ps.Value.Undefined { continue }
+        if keys[i] == "note" || keys[i] == "pitch" {
+            out.pitch = .Some(pitch_for(kind, values[i])?)
+        } else if keys[i] == "step" {
+            out.by_step = true
+            if values[i] is ps.Value.Array { items } {
+                for s in items { out.steps.push(whole(s, "Step", 1, c.count().to_i64())?.to_u64()) }
+            } else {
+                out.steps.push(whole(values[i], "Step", 1, c.count().to_i64())?.to_u64())
+            }
+        } else {
+            fail bad("Unknown field \"${keys[i]}\". Pick notes with note, step, or both.")
+        }
+    }
+    out
+}
+
+priv fn picked(p: Picker, c: stem.model.ClipRec, rec: stem.model.NoteRec) -> bool {
+    if p.pitch is .Some(pitch) { if rec.pitch != pitch { return false } }
+    !p.by_step || p.steps.contains(rec.start / c.step() + 1)
+}
+
+priv const TWEAK_FIELDS: str = "velocity, chance, repeats, length"
+
+/// What `song.changeNotes` sets on the notes it picks.
+priv struct Tweak { vel: Option<u8>, chance: Option<u8>, repeats: Option<u8>, length: Option<f64> }
+
+priv fn tweak_of(v: ps.Value) -> Tweak fails { Wrong } {
+    let out = Tweak { vel: .None, chance: .None, repeats: .None, length: .None }
+    let ps.Value.Object { keys, values } = v else {
+        fail bad("The change is an object like { chance: 50 }, not ${show(v)}. Use ${TWEAK_FIELDS}.")
+    }
+    let any = false
+    for i in 0..keys.len() {
+        if values[i] is ps.Value.Undefined { continue }
+        any = true
+        if keys[i] == "velocity" {
+            out.vel = .Some(whole(values[i], "Velocity", 1, 127)?.to_u8())
+        } else if keys[i] == "chance" {
+            out.chance = .Some(whole(values[i], "Chance", 1, stem.model.CHANCE_MOST.to_i64())?.to_u8())
+        } else if keys[i] == "repeats" {
+            out.repeats = .Some(whole(values[i], "Repeats", 1, stem.model.REPEATS_MOST.to_i64())?.to_u8())
+        } else if keys[i] == "length" {
+            out.length = .Some(length_of(values[i])?)
+        } else {
+            fail bad("Unknown field \"${keys[i]}\". Use ${TWEAK_FIELDS}.")
+        }
+    }
+    if !any { fail bad("The change is empty. Use ${TWEAK_FIELDS}.") }
+    out
+}
+
+priv const CLIP_FIELDS: str = "steps, stepSize, scale, root"
+
+/// `base` with what a script's clip options set: `{ steps?, stepSize?, scale?, root? }`.
+priv fn clip_of(v: ps.Value, base: stem.model.ClipRec) -> stem.model.ClipRec fails { Wrong } {
+    if v is ps.Value.Undefined | ps.Value.Null { return base }
+    let ps.Value.Object { keys, values } = v else {
+        fail bad("Clip options are an object like { steps: 12, stepSize: \"1/8T\" }, not ${show(v)}.")
+    }
+    let out = base
+    for i in 0..keys.len() {
+        if values[i] is ps.Value.Undefined { continue }
+        if keys[i] == "steps" {
+            out = stem.model.ClipRec { steps: whole(values[i], "Steps", stem.model.STEPS_LEAST.to_i64(), stem.model.STEPS_MOST.to_i64())?.to_u8(), ..out }
+        } else if keys[i] == "stepSize" {
+            let name = text(values[i], "A step size")?
+            let .Some(size) = size_of(name) else { fail missing("No step size \"${name}\". Step sizes: ${list(size_names())}.") }
+            out = stem.model.ClipRec { size, ..out }
+        } else if keys[i] == "scale" {
+            let name = text(values[i], "A scale")?
+            let .Some(scale) = scale_of(name) else { fail missing("No scale \"${name}\". Scales: ${list(scale_names())}.") }
+            out = stem.model.ClipRec { scale, ..out }
+        } else if keys[i] == "root" {
+            let name = text(values[i], "A root")?
+            let .Some(root) = root_of(name) else { fail missing("No root \"${name}\". Roots: ${list(stem.model.ROOT_NAMES.to_vec())}.") }
+            out = stem.model.ClipRec { root, ..out }
+        } else {
+            fail bad("Unknown clip field \"${keys[i]}\". Use ${CLIP_FIELDS}.")
+        }
+    }
     out
 }
 
@@ -342,6 +591,52 @@ priv fn sound_of(row: Row) -> str {
     }
 }
 
+/// `{ bar, beat }` for a tick on the timeline.
+priv fn place_value(tick: u64) -> ps.Value {
+    let o = Obj.new()
+    o.put("bar", ps.num((tick / BAR + 1).to_f64()))
+    o.put("beat", ps.num(1.0 + (tick % BAR).to_f64() / BEAT.to_f64()))
+    o.done()
+}
+
+/// A clip as a script is given it. It carries `bar` and `beat`, so it can be passed back
+/// wherever a place is wanted.
+priv fn Desk.clip_value(d: Desk, row: Row, s: Spot, ends: Map<stem.model.Id, u64>) -> ps.Value {
+    let o = Obj.new()
+    o.put("track", ps.num(row.number.to_f64()))
+    o.put("bar", ps.num((s.rec.start / BAR + 1).to_f64()))
+    o.put("beat", ps.num(1.0 + (s.rec.start % BAR).to_f64() / BEAT.to_f64()))
+    o.put("steps", ps.num(s.rec.count().to_f64()))
+    o.put("stepSize", ps.str(s.rec.size.name()))
+    o.put("beats", ps.num(s.rec.len().to_f64() / BEAT.to_f64()))
+    o.put("end", place_value(s.rec.end()))
+    o.put("scale", ps.str(s.rec.scale.name()))
+    o.put("root", ps.str(stem.model.root_name(s.rec.root)))
+    o.put("scaleNotes", strs(scale_note_names(s.rec.scale, s.rec.root)))
+    let heard = match ends.get_view(s.id) {
+        .Some(end) => end == s.rec.end(),
+        .None => true,
+    }
+    o.put("heard", flag(heard))
+    o.put("notes", ps.num(d.notes(s.id, true).len().to_f64()))
+    o.done()
+}
+
+/// The clip `id` as it is now, for a call that made or changed it to hand back.
+priv fn Desk.clip_now(d: Desk, row: Row, id: stem.model.Id) -> ps.Value {
+    match d.project.clips.get_view(id) {
+        .Some(s) => d.clip_value(row, Spot { id, rec: s.rec }, d.project.heard_ends()),
+        .None => ps.Value.Undefined,
+    }
+}
+
+priv fn Desk.clip_values(d: Desk, row: Row) -> ps.Value {
+    let ends = d.project.heard_ends()
+    let items: Vec<ps.Value> = []
+    for s in d.spots(row.id) { items.push(d.clip_value(row, s, ends)) }
+    ps.Value.Array { items }
+}
+
 priv fn Desk.track_value(d: Desk, row: Row) -> ps.Value {
     let o = Obj.new()
     o.put("number", ps.num(row.number.to_f64()))
@@ -353,13 +648,11 @@ priv fn Desk.track_value(d: Desk, row: Row) -> ps.Value {
     o.put("mute", flag(row.mix.mute))
     o.put("reverb", ps.num(row.mix.reverb_milli.to_f64() / 10.0))
     o.put("delay", ps.num(row.mix.delay_milli.to_f64() / 10.0))
-    let bars: Vec<f64> = []
-    for b in d.bars(row.id) { bars.push(b.to_f64()) }
-    o.put("clips", nums(bars))
+    o.put("clips", d.clip_values(row))
     o.done()
 }
 
-priv fn note_value(kind: stem.model.TrackKind, rec: stem.model.NoteRec) -> ps.Value {
+priv fn note_value(kind: stem.model.TrackKind, c: stem.model.ClipRec, rec: stem.model.NoteRec) -> ps.Value {
     let o = Obj.new()
     let name = match kind {
         .Drums => drum_name(rec.pitch) ?? pitch_name(rec.pitch),
@@ -367,23 +660,31 @@ priv fn note_value(kind: stem.model.TrackKind, rec: stem.model.NoteRec) -> ps.Va
     }
     o.put("note", ps.str(name))
     o.put("pitch", ps.num(rec.pitch.to_f64()))
-    o.put("step", ps.num(rec.start.to_f64() / STEP.to_f64() + 1.0))
-    o.put("length", ps.num(rec.len.to_f64() / STEP.to_f64()))
+    o.put("step", ps.num(rec.start.to_f64() / c.step().to_f64() + 1.0))
+    o.put("length", ps.num(rec.len.to_f64() / c.step().to_f64()))
     o.put("velocity", ps.num(rec.vel.to_f64()))
+    o.put("chance", ps.num(rec.odds().to_f64()))
+    o.put("repeats", ps.num(rec.strikes().to_f64()))
     o.done()
 }
 
 priv fn limits_value() -> ps.Value {
     let o = Obj.new()
-    o.put("stepsPerBar", ps.num(STEPS_PER_BAR.to_f64()))
     o.put("bars", ps.num(BARS.to_f64()))
+    o.put("beatsPerBar", ps.num(BEATS_PER_BAR.to_f64()))
+    o.put("steps", nums([stem.model.STEPS_LEAST.to_f64(), stem.model.STEPS_MOST.to_f64()]))
+    o.put("stepSizes", strs(size_names()))
+    let per = Obj.new()
+    for z in stem.model.STEP_SIZES { per.put(z.name(), ps.num(BEAT.to_f64() / z.ticks().to_f64())) }
+    o.put("stepsPerBeat", per.done())
+    o.put("scales", strs(scale_names()))
+    o.put("roots", strs(stem.model.ROOT_NAMES.to_vec()))
     o.put("tempo", nums([TEMPO_LOW.to_f64(), TEMPO_HIGH.to_f64()]))
     o.put("notes", strs([pitch_name(PITCH_LOW), pitch_name(PITCH_HIGH)]))
     o.put("pitch", nums([PITCH_LOW.to_f64(), PITCH_HIGH.to_f64()]))
-    let shown: Vec<str> = []
-    for p in EDITOR_PITCHES { shown.push(pitch_name(p)) }
-    o.put("editorNotes", strs(shown))
     o.put("velocity", nums([1.0, 127.0]))
+    o.put("chance", nums([1.0, stem.model.CHANCE_MOST.to_f64()]))
+    o.put("repeats", nums([1.0, stem.model.REPEATS_MOST.to_f64()]))
     let sounds: Vec<str> = ["Drums"]
     for s in stem.model.PATCH_NAMES { sounds.push(s.clone()) }
     o.put("sounds", strs(sounds))
@@ -396,13 +697,15 @@ priv fn limits_value() -> ps.Value {
 // ---------------------------------------------------------------------------
 
 /// Every function of `song`, in the order the reference lists them.
-pub const FUNCTIONS: [str; 28] = [
-    "limits", "tempo", "swing", "tracks", "track", "clips", "notes",
+pub const FUNCTIONS: [str; 36] = [
+    "limits", "tempo", "swing", "tracks", "track", "clips", "clip", "notes",
     "setTempo", "setSwing",
     "addTrack", "renameTrack", "removeTrack", "setSound",
     "setVolume", "setPan", "setMute", "setReverb", "setDelay",
-    "addClip", "copyClip", "moveClip", "removeClip",
-    "setNotes", "addNotes", "removeNotes", "hits", "transpose", "shift",
+    "addClip", "setClip", "copyClip", "moveClip", "removeClip",
+    "setNotes", "addNotes", "hits", "changeNotes", "removeNotes",
+    "quantize", "shift", "transpose", "transposeScale",
+    "doubleSpeed", "halveSpeed", "doubleLength",
 ]
 
 priv fn Desk.set_mix(mut d: Desk, row: Row, rec: stem.model.MixRec, line: str) fails { Wrong } {
@@ -433,18 +736,13 @@ priv fn name_of(v: ps.Value) -> str fails { Wrong } {
     name
 }
 
-/// The clip at `bar` (from 1) of `row`, made if there is none.
-priv fn Desk.ensure_clip(mut d: Desk, row: Row, bar: u64) -> stem.model.Id fails { Wrong } {
-    if d.clip(row.id, bar - 1) is .Some(id) { return id }
-    let id = d.fresh_id()
-    d.write(.Clip { id, rec: stem.model.ClipRec { track: row.id, start: (bar - 1) * BAR } })?
-    id
+priv fn Desk.write_all(mut d: Desk, edits: Vec<stem.model.Body>) fails { Wrong } {
+    for e in edits { d.write(e.clone())? }
 }
 
 /// Puts `recs` in their clip and returns how many were new and how many replaced a note
-/// already at the same pitch and step. A note identical to the one there is left alone.
-priv fn Desk.put_notes(mut d: Desk, clip: stem.model.Id, recs: Vec<stem.model.NoteRec>) -> (u64, u64) fails { Wrong } {
-    let have = d.notes(clip)
+/// in `have` at the same pitch and tick. A note identical to the one there is left alone.
+priv fn Desk.put_notes(mut d: Desk, recs: Vec<stem.model.NoteRec>, move have: Vec<NoteAt>) -> (u64, u64) fails { Wrong } {
     let added: u64 = 0
     let changed: u64 = 0
     for rec in recs {
@@ -473,29 +771,36 @@ priv fn Desk.put_notes(mut d: Desk, clip: stem.model.Id, recs: Vec<stem.model.No
     (added, changed)
 }
 
-/// Makes `recs` the whole content of their clip with as few edits as it takes: notes with
-/// no match by pitch and step go, the rest are written as `put_notes` writes them. Returns
-/// how many edits that was.
-priv fn Desk.replace_notes(mut d: Desk, clip: stem.model.Id, recs: Vec<stem.model.NoteRec>) -> u64 fails { Wrong } {
+/// Makes `recs` the content of their clip, of which `have` is what is there now, with as
+/// few edits as it takes: notes with no match by pitch and tick go, the rest are written
+/// as `put_notes` writes them. Returns how many edits that was.
+priv fn Desk.replace_notes(mut d: Desk, recs: Vec<stem.model.NoteRec>, move have: Vec<NoteAt>) -> u64 fails { Wrong } {
     let before = d.edits.len()
-    for h in d.notes(clip) {
+    let kept_notes: Vec<NoteAt> = []
+    for h in have {
         let kept = false
         for r in recs { if r.pitch == h.rec.pitch && r.start == h.rec.start { kept = true } }
-        if !kept { d.write(.Note { id: h.id, rec: stem.model.NoteRec { deleted: true, ..h.rec } })? }
+        if kept {
+            kept_notes.push(NoteAt { id: h.id, rec: h.rec })
+        } else {
+            d.write(.Note { id: h.id, rec: stem.model.NoteRec { deleted: true, ..h.rec } })?
+        }
     }
-    let _ = d.put_notes(clip, recs)?
+    let _ = d.put_notes(recs, move kept_notes)?
     d.edits.len() - before
-}
-
-priv fn Desk.copy_into(mut d: Desk, from: stem.model.Id, to: stem.model.Id) fails { Wrong } {
-    let recs: Vec<stem.model.NoteRec> = []
-    for n in d.notes(from) { recs.push(stem.model.NoteRec { clip: to, ..n.rec }) }
-    let _ = d.replace_notes(to, recs)?
 }
 
 priv fn same_kind(a: Row, b: Row) fails { Wrong } {
     if a.kind == b.kind { return }
     fail bad("${a.name} is a ${kind_word(a.kind)} track and ${b.name} is a ${kind_word(b.kind)} track. A clip only fits a track of the same kind.")
+}
+
+priv fn synth_only(row: Row, call: str) fails { Wrong } {
+    if row.kind is .Drums { fail bad("${row.name} is a drum track. song.${call} works on synth tracks.") }
+}
+
+priv fn Desk.delete_clip(mut d: Desk, s: Spot) fails { Wrong } {
+    d.write(.Clip { id: s.id, rec: stem.model.ClipRec { deleted: true, ..s.rec } })?
 }
 
 priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value fails { Wrong } {
@@ -549,11 +854,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
     // Everything else names a track first.
     let row = d.find(arg(args, 0))?
     if name == "track" { return d.track_value(row) }
-    if name == "clips" {
-        let bars: Vec<f64> = []
-        for b in d.bars(row.id) { bars.push(b.to_f64()) }
-        return nums(bars)
-    }
+    if name == "clips" { return d.clip_values(row) }
     if name == "renameTrack" {
         let to = name_of(arg(args, 1))?
         if to != row.name {
@@ -609,156 +910,216 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
         return ps.Value.Undefined
     }
 
-    // And then a bar.
-    let bar = bar_of(arg(args, 1))?
-    if name == "notes" {
-        let clip = d.need_clip(row, bar)?
-        let items: Vec<ps.Value> = []
-        for n in d.notes(clip) { items.push(note_value(row.kind, n.rec)) }
-        return ps.Value.Array { items }
-    }
+    // And then a place on it.
+    let place = at_of(arg(args, 1))?
     if name == "addClip" {
-        if d.clip(row.id, bar - 1) is .Some(_) {
-            fail bad("${row.name} bar ${bar} already has a clip. Write its notes with song.setNotes.")
+        if d.pick(row, Place { tick: place.tick, exact: true })? is .Some(_) {
+            fail bad("${clip_name(row.name, place.tick)} already has a clip. Change it with song.setClip, or write its notes with song.setNotes.")
         }
-        d.ensure_clip(row, bar)?
-        d.lines.push(line_clip_added(row.name, bar))
-        return ps.Value.Undefined
+        let rec = clip_of(arg(args, 2), stem.model.ClipRec { track: row.id, start: place.tick })?
+        d.fits(row, rec, [])?
+        let id = d.fresh_id()
+        d.write(.Clip { id, rec })?
+        d.lines.push(line_clip_added(clip_name(row.name, rec.start)))
+        return d.clip_now(row, id)
     }
-    if name == "removeClip" {
-        let clip = d.need_clip(row, bar)?
-        if d.project.clips.get_view(clip) is .Some(s) {
-            let rec = stem.model.ClipRec { deleted: true, ..s.rec }
-            d.write(.Clip { id: clip, rec })?
+    if name == "setNotes" || name == "addNotes" || name == "hits" {
+        if name == "hits" && (row.kind is .Synth) { fail bad("${row.name} is a synth track. song.hits is for drum tracks; use song.addNotes.") }
+        // A place with no clip gets a one-bar clip, if one fits. Everything is checked
+        // before anything is written, so a bad note leaves the song as it was.
+        let found = d.pick(row, place)?
+        let rec = match found {
+            .Some(s) => s.rec,
+            .None => {
+                let fresh = stem.model.ClipRec { track: row.id, start: place.tick }
+                if d.blocker(row.id, fresh.start, fresh.end(), []) is .Some(_) { fail d.no_clip(row, place) }
+                fresh
+            }
         }
-        d.lines.push(line_clip_removed(row.name, bar))
-        return ps.Value.Undefined
-    }
-    if name == "copyClip" || name == "moveClip" {
-        let from = d.need_clip(row, bar)?
-        let to_bar = bar_of(arg(args, 2))?
-        let to_row = if given(args, 3) { d.find(arg(args, 3))? } else { row.clone() }
-        same_kind(row, to_row)?
-        if to_row.id == row.id && to_bar == bar { return ps.Value.Undefined }
-        if name == "copyClip" {
-            let before = d.edits.len()
-            let to = d.ensure_clip(to_row, to_bar)?
-            d.copy_into(from, to)?
-            if d.edits.len() > before { d.lines.push(line_clip_copied(row.name, bar, to_row.name, to_bar)) }
-        } else {
-            if d.clip(to_row.id, to_bar - 1) is .Some(old) {
-                if d.project.clips.get_view(old) is .Some(s) {
-                    let rec = stem.model.ClipRec { deleted: true, ..s.rec }
-                    d.write(.Clip { id: old, rec })?
-                }
+        let at = clip_name(row.name, rec.start)
+        let drafts = if name == "hits" { hits_of(rec, stem.model.SETTINGS, at, arg(args, 2), arg(args, 3), arg(args, 4))? } else { notes_of(row.kind, rec, stem.model.SETTINGS, at, arg(args, 2))? }
+        let clip = match found {
+            .Some(s) => s.id,
+            .None => {
+                let id = d.fresh_id()
+                d.write(.Clip { id, rec })?
+                id
             }
-            if d.project.clips.get_view(from) is .Some(s) {
-                let rec = stem.model.ClipRec { track: to_row.id, start: (to_bar - 1) * BAR, ..s.rec }
-                d.write(.Clip { id: from, rec })?
-            }
-            d.lines.push(line_clip_moved(row.name, bar, to_row.name, to_bar))
         }
-        return ps.Value.Undefined
-    }
-    if name == "setNotes" {
-        // Checked before anything is written, so a bad note leaves the clip as it was.
-        let recs = notes_of(row.kind, stem.model.SETTINGS, arg(args, 2))?
-        let had = d.clip(row.id, bar - 1) is .Some(_)
-        let clip = d.ensure_clip(row, bar)?
-        let placed: Vec<stem.model.NoteRec> = []
-        for r in recs { placed.push(stem.model.NoteRec { clip, ..r }) }
-        let n = d.replace_notes(clip, placed)?
-        let count = d.notes(clip).len()
-        if n > 0 || !had { d.lines.push(line_notes_set(count, row.name, bar)) }
-        return ps.num(count.to_f64())
-    }
-    if name == "addNotes" || name == "hits" {
-        let recs: Vec<stem.model.NoteRec> = if name == "hits" {
-            if row.kind is .Synth { fail bad("${row.name} is a synth track. song.hits is for drum tracks; use song.addNotes.") }
-            let pitch = pitch_for(.Drums, arg(args, 2))?
-            let steps_v = arg(args, 3)
-            let ps.Value.Array { items } = steps_v else {
-                fail bad("Steps must be an array like [1, 5, 9, 13], not ${show(steps_v)}.")
-            }
-            let vel: u8 = if given(args, 4) { whole(arg(args, 4), "Velocity", 1, 127)?.to_u8() } else { VELOCITY }
-            let out: Vec<stem.model.NoteRec> = []
-            for s in items {
-                let step = whole(s, "Step", 1, STEPS_PER_BAR.to_i64())?.to_u64()
-                out.push(stem.model.NoteRec { clip: stem.model.SETTINGS, pitch, vel, start: (step - 1) * STEP, len: DRUM_LEN })
-            }
-            out
-        } else {
-            notes_of(row.kind, stem.model.SETTINGS, arg(args, 2))?
+        let recs: Vec<stem.model.NoteRec> = []
+        for r in drafts { recs.push(stem.model.NoteRec { clip, ..r }) }
+        let have = d.notes(clip, true)
+        if name == "setNotes" {
+            let n = d.replace_notes(recs, move have)?
+            let total = d.notes(clip, true).len()
+            if n > 0 || found is .None { d.lines.push(line_notes_set(total, at)) }
+            return ps.num(total.to_f64())
         }
-        let clip = d.ensure_clip(row, bar)?
-        let placed: Vec<stem.model.NoteRec> = []
-        for r in recs { placed.push(stem.model.NoteRec { clip, ..r }) }
-        let (added, changed) = d.put_notes(clip, placed)?
-        if added > 0 { d.lines.push(line_notes_added(added, row.name, bar)) }
-        if changed > 0 { d.lines.push(line_notes_changed(changed, row.name, bar)) }
+        let (added, changed) = d.put_notes(recs, move have)?
+        if added > 0 { d.lines.push(line_notes_added(added, at)) }
+        if changed > 0 { d.lines.push(line_notes_changed(changed, at)) }
+        if added + changed == 0 && found is .None { d.lines.push(line_clip_added(at)) }
         return ps.num((added + changed).to_f64())
     }
 
-    // The rest change the notes already in a clip.
-    let clip = d.need_clip(row, bar)?
-    let notes = d.notes(clip)
-    if name == "removeNotes" {
-        let want_pitch: Option<u8> = .None
-        let want_step: Option<u64> = .None
-        if given(args, 2) {
-            let m = arg(args, 2)
-            let ps.Value.Object { keys, values } = m else {
-                fail bad("The notes to remove are picked with an object like { note: \"A2\" } or { step: 5 }, not ${show(m)}.")
+    // The rest are about a clip that is there.
+    let spot = d.need(row, place)?
+    let clip = spot.id
+    let c = spot.rec
+    let at = clip_name(row.name, c.start)
+    if name == "clip" { return d.clip_value(row, spot, d.project.heard_ends()) }
+    if name == "notes" {
+        let items: Vec<ps.Value> = []
+        for n in d.notes(clip, true) { items.push(note_value(row.kind, c, n.rec)) }
+        return ps.Value.Array { items }
+    }
+    if name == "removeClip" {
+        d.delete_clip(spot)?
+        d.lines.push(line_clip_removed(at))
+        return ps.Value.Undefined
+    }
+    if name == "setClip" {
+        let rec = clip_of(arg(args, 2), c)?
+        if rec == c { return d.clip_now(row, clip) }
+        if rec.end() > c.end() { d.fits(row, rec, [clip])? }
+        d.write(.Clip { id: clip, rec })?
+        if rec.steps != c.steps { d.lines.push(line_steps(rec.count(), at)) }
+        if rec.size != c.size { d.lines.push(line_step_size(rec.size, at)) }
+        if rec.scale != c.scale || rec.root != c.root { d.lines.push(line_key(rec.scale, rec.root, at)) }
+        return d.clip_now(row, clip)
+    }
+    if name == "copyClip" || name == "moveClip" {
+        let to = at_of(arg(args, 2))?
+        let to_row = if given(args, 3) { d.find(arg(args, 3))? } else { row.clone() }
+        same_kind(row, to_row)?
+        if to_row.id == row.id && to.tick == c.start { return d.clip_now(row, clip) }
+        // A clip that starts exactly at the destination is replaced; any other in the way stops it.
+        let old = d.pick(to_row, Place { tick: to.tick, exact: true })?
+        let rec = stem.model.ClipRec { track: to_row.id, start: to.tick, ..c }
+        let skip: Vec<stem.model.Id> = []
+        if name == "moveClip" { skip.push(clip) }
+        if old is .Some(o) { skip.push(o.id) }
+        d.fits(to_row, rec, skip)?
+        if name == "moveClip" {
+            if old is .Some(o) { d.delete_clip(o)? }
+            d.write(.Clip { id: clip, rec })?
+            d.lines.push(line_clip_moved(row.name, c.start, to_row.name, to.tick))
+            return d.clip_now(to_row, clip)
+        }
+        let before = d.edits.len()
+        let made = match old {
+            .Some(o) => {
+                if o.rec != rec { d.write(.Clip { id: o.id, rec })? }
+                o.id
             }
-            for i in 0..keys.len() {
-                if values[i] is ps.Value.Undefined { continue }
-                if keys[i] == "note" || keys[i] == "pitch" {
-                    want_pitch = .Some(pitch_for(row.kind, values[i])?)
-                } else if keys[i] == "step" {
-                    want_step = .Some(whole(values[i], "Step", 1, STEPS_PER_BAR.to_i64())?.to_u64())
-                } else {
-                    fail bad("Unknown field \"${keys[i]}\". Pick notes to remove with note, step, or both.")
-                }
+            .None => {
+                let id = d.fresh_id()
+                d.write(.Clip { id, rec })?
+                id
             }
         }
+        let recs: Vec<stem.model.NoteRec> = []
+        for n in d.notes(clip, false) { recs.push(stem.model.NoteRec { clip: made, ..n.rec }) }
+        let have = d.notes(made, false)
+        let _ = d.replace_notes(recs, move have)?
+        if d.edits.len() > before { d.lines.push(line_clip_copied(row.name, c.start, to_row.name, to.tick)) }
+        return d.clip_now(to_row, made)
+    }
+    if name == "removeNotes" || name == "changeNotes" {
+        let which = picker_of(row.kind, c, arg(args, 2))?
         let n: u64 = 0
-        for note in notes {
-            if want_pitch is .Some(p) { if note.rec.pitch != p { continue } }
-            if want_step is .Some(s) { if note.rec.start / STEP != s - 1 { continue } }
-            d.write(.Note { id: note.id, rec: stem.model.NoteRec { deleted: true, ..note.rec } })?
+        if name == "removeNotes" {
+            for note in d.notes(clip, true) {
+                if !picked(which, c, note.rec) { continue }
+                d.write(.Note { id: note.id, rec: stem.model.NoteRec { deleted: true, ..note.rec } })?
+                n += 1
+            }
+            if n > 0 { d.lines.push(line_notes_removed(n, at)) }
+            return ps.num(n.to_f64())
+        }
+        let tweak = tweak_of(arg(args, 3))?
+        for note in d.notes(clip, true) {
+            if !picked(which, c, note.rec) { continue }
+            let len = match tweak.length {
+                .Some(l) => len_ticks(row.kind, c, .Some(l), 1),
+                .None => note.rec.len,
+            }
+            let rec = stem.model.NoteRec { vel: tweak.vel ?? note.rec.vel, chance: tweak.chance ?? note.rec.chance, repeats: tweak.repeats ?? note.rec.repeats, len, ..note.rec }
+            if rec == note.rec { continue }
+            d.write(.Note { id: note.id, rec })?
             n += 1
         }
-        if n > 0 { d.lines.push(line_notes_removed(n, row.name, bar)) }
+        if n > 0 { d.lines.push(line_notes_changed(n, at)) }
         return ps.num(n.to_f64())
     }
-    if name == "transpose" {
-        if row.kind is .Drums { fail bad("${row.name} is a drum track. song.transpose works on synth tracks.") }
-        let by = whole(arg(args, 2), "Semitones", -48, 48)?
-        if by == 0 || notes.is_empty() { return ps.num(0.0) }
-        for note in notes {
-            let to = note.rec.pitch.to_i64() + by
-            if to < PITCH_LOW.to_i64() || to > PITCH_HIGH.to_i64() {
-                fail bad("Transposing by ${by} would move ${pitch_name(note.rec.pitch)} out of range. Notes run from ${pitch_range()}.")
-            }
-        }
-        for note in notes { d.write(.Note { id: note.id, rec: stem.model.NoteRec { pitch: (note.rec.pitch.to_i64() + by).to_u8(), ..note.rec } })? }
-        d.lines.push(line_transposed(notes.len(), by, row.name, bar))
-        return ps.num(notes.len().to_f64())
+
+    // The note tools of `stem.model`: each is one line however many notes it touched.
+    if name == "quantize" {
+        let strength = if given(args, 2) { whole(arg(args, 2), "Strength", 1, 100)? } else { 100 }
+        let edits = d.project.quantize_edits(clip, strength.to_u32())
+        d.write_all(edits)?
+        if !edits.is_empty() { d.lines.push(line_quantized(edits.len(), at)) }
+        return ps.num(edits.len().to_f64())
     }
     if name == "shift" {
-        let by = whole(arg(args, 2), "Steps", 1 - STEPS_PER_BAR.to_i64(), STEPS_PER_BAR.to_i64() - 1)?
-        if by == 0 || notes.is_empty() { return ps.num(0.0) }
-        let ticks = by * STEP.to_i64()
-        for note in notes {
-            let to = note.rec.start.to_i64() + ticks
-            if to < 0 || to + note.rec.len.to_i64() > BAR.to_i64() {
-                let step = note.rec.start / STEP + 1
-                fail bad("Shifting by ${by} would move the note at step ${step} outside the bar. A bar has steps 1 to ${STEPS_PER_BAR}.")
+        let by = whole(arg(args, 2), "Steps", 0 - stem.model.STEPS_MOST.to_i64(), stem.model.STEPS_MOST.to_i64())?
+        let edits = d.project.shift_edits(clip, by)
+        d.write_all(edits)?
+        if !edits.is_empty() { d.lines.push(line_shifted(by, at)) }
+        return ps.num(edits.len().to_f64())
+    }
+    if name == "transpose" || name == "transposeScale" {
+        synth_only(row, name)?
+        let by = if name == "transpose" { whole(arg(args, 2), "Semitones", -48, 48)? } else { whole(arg(args, 2), "Scale steps", -35, 35)? }
+        // All or nothing, as the tool is: say which note would leave the range.
+        for n in d.project.clip_notes(clip) {
+            let fits = if name == "transpose" {
+                let to = n.1.pitch.to_i64() + by
+                to >= PITCH_LOW.to_i64() && to <= PITCH_HIGH.to_i64()
+            } else {
+                stem.model.scale_moved(c.scale, c.root, n.1.pitch, by, PITCH_LOW, PITCH_HIGH) is .Some(_)
+            }
+            if !fits {
+                let unit = if name == "transpose" { "semitones" } else { "scale steps" }
+                fail bad("Transposing by ${by} ${unit} would move ${pitch_name(n.1.pitch)} out of range. Notes run from ${pitch_range()}.")
             }
         }
-        for note in notes { d.write(.Note { id: note.id, rec: stem.model.NoteRec { start: (note.rec.start.to_i64() + ticks).to_u64(), ..note.rec } })? }
-        d.lines.push(line_shifted(notes.len(), by, row.name, bar))
-        return ps.num(notes.len().to_f64())
+        let edits = if name == "transpose" { d.project.transpose_edits(clip, by, PITCH_LOW, PITCH_HIGH) } else { d.project.transpose_scale_edits(clip, by, PITCH_LOW, PITCH_HIGH) }
+        d.write_all(edits)?
+        if !edits.is_empty() { d.lines.push(if name == "transpose" { line_transposed(by, at) } else { line_transposed_scale(by, at) }) }
+        return ps.num(edits.len().to_f64())
+    }
+    if name == "doubleSpeed" {
+        let edits = d.project.double_speed_edits(clip)
+        d.write_all(edits)?
+        if !edits.is_empty() { d.lines.push(line_doubled_speed(at)) }
+        return d.clip_now(row, clip)
+    }
+    if name == "halveSpeed" || name == "doubleLength" {
+        // Both make the clip twice as long: it must stay within 64 steps and clear of the next clip.
+        let grown = if name == "halveSpeed" {
+            match c.size.coarser() {
+                .Some(size) => stem.model.ClipRec { size, ..c },
+                .None => {
+                    if c.count() * 2 > stem.model.STEPS_MOST { fail bad("${at} has ${shape_name(c.count(), c.size)}. At half speed it would pass ${stem.model.STEPS_MOST} steps.") }
+                    stem.model.ClipRec { steps: (c.count() * 2).to_u8(), ..c }
+                }
+            }
+        } else {
+            if c.count() * 2 > stem.model.STEPS_MOST { fail bad("${at} has ${count(c.count(), "step")}. Doubled it would pass ${stem.model.STEPS_MOST}.") }
+            stem.model.ClipRec { steps: (c.count() * 2).to_u8(), ..c }
+        }
+        d.fits(row, grown, [clip])?
+        let edits = if name == "halveSpeed" {
+            d.project.halve_speed_edits(clip)
+        } else {
+            let ids: Vec<stem.model.Id> = []
+            for _ in 0..d.project.notes_inside(clip) { ids.push(d.fresh_id()) }
+            d.project.double_length_edits(clip, ids)
+        }
+        d.write_all(edits)?
+        if !edits.is_empty() { d.lines.push(if name == "halveSpeed" { line_halved_speed(at) } else { line_doubled_clip(at) }) }
+        return d.clip_now(row, clip)
     }
     fail missing("song.${name} is not a function.")
 }
@@ -779,30 +1140,45 @@ priv fn desk_call(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Return {
 // the file that declares it.
 
 // The song as text, for the prompt a model is given with a request. It uses the same
-// track numbers, bars, steps, names and units as the `song` functions, because it is made
-// from the same `Desk` reads: what it says about the song is what a script would be told.
+// track numbers, places, steps, names and units as the `song` functions, because it is
+// made from the same `Desk` reads: what it says about the song is what a script would be told.
 
-/// How `describe` writes notes. Part of the prompt: say it once, before the first song.
+/// How `describe` writes clips and notes. Part of the prompt: say it once, before the first song.
 pub const DESCRIBE_KEY: str = """
-A song is described one track to a line: its number, name, kind and sound, then its mix,
-then the bars that have clips. Under it is one line for each of those bars.
-- On a synth track a note is written `A2@5`: the note, then the step it starts on. `+3` after
-  it is a length of 3 steps (1 if absent) and `v90` a velocity of 90 (104 if absent).
-- On a drum track each piece is followed by the steps it is hit on: `Kick 1 5 9 13`. `v90`
-  after a step is that hit's velocity (104 if absent).
+A song is described one track to a line: its number, name, kind and sound, then its mix.
+Under it is one line for each of its clips, in order: where the clip starts (`bar 3`, or
+`bar 3 beat 2` when it is not on a bar line), then its notes. A clip is 16 steps of 1/16 in
+A minor pentatonic unless its line says otherwise (`12 steps of 1/8T`, `D major`).
+`overlapped` marks a clip that another clip on the track cuts short or silences.
+- On a synth track a note is written `A2@5`: the note, then the step it starts on. `@5.25`
+  is a quarter of a step after step 5. `+3` after it is a length of 3 steps (1 if absent).
+- On a drum track each piece is followed by the steps it is hit on: `Kick 1 5 9 13`.
+- After either, `v90` is a velocity of 90 (104 if absent), `%50` a chance of 50 percent
+  (100 if absent) and `x3` 3 repeats (1 if absent). A repeated drum hit has its length
+  before them: `15+1x2`.
 """
 
-priv fn vel_mark(vel: u8) -> str { if vel == VELOCITY { "" } else { "v${vel}" } }
+/// A note's velocity, chance and repeats, each only where it is not the usual.
+priv fn marks(n: stem.model.NoteRec) -> str {
+    let out = ""
+    if n.vel != VELOCITY { out.push("v${n.vel}") }
+    if n.odds() != stem.model.CHANCE_MOST { out.push("%${n.odds()}") }
+    if n.strikes() != 1 { out.push("x${n.strikes()}") }
+    out
+}
 
-priv fn Desk.describe_bar(d: Desk, row: Row, clip: stem.model.Id) -> str {
-    let notes = d.notes(clip)
+priv fn Desk.describe_clip(d: Desk, row: Row, s: Spot) -> str {
+    let notes = d.notes(s.id, true)
     if notes.is_empty() { return "empty" }
+    let step = s.rec.step().to_f64()
     if row.kind is .Drums {
         let parts: Vec<str> = []
         for i in 0..DRUM_PITCHES.len() {
             let hits = ""
             for n in notes {
-                if n.rec.pitch == DRUM_PITCHES[i] { hits.push(" ${n.rec.start / STEP + 1}${vel_mark(n.rec.vel)}") }
+                if n.rec.pitch != DRUM_PITCHES[i] { continue }
+                let length = if n.rec.strikes() == 1 { "" } else { "+${fine(n.rec.len.to_f64() / step)}" }
+                hits.push(" ${fine(n.rec.start.to_f64() / step + 1.0)}${length}${marks(n.rec)}")
             }
             if !hits.is_empty() { parts.push("${DRUM_NAMES[i]}${hits}") }
         }
@@ -810,9 +1186,8 @@ priv fn Desk.describe_bar(d: Desk, row: Row, clip: stem.model.Id) -> str {
     }
     let parts: Vec<str> = []
     for n in notes {
-        let steps = std.num.max(n.rec.len / STEP, 1u64)
-        let length = if steps == 1 { "" } else { "+${steps}" }
-        parts.push("${pitch_name(n.rec.pitch)}@${n.rec.start / STEP + 1}${length}${vel_mark(n.rec.vel)}")
+        let length = if n.rec.len == s.rec.step() { "" } else { "+${fine(n.rec.len.to_f64() / step)}" }
+        parts.push("${pitch_name(n.rec.pitch)}@${fine(n.rec.start.to_f64() / step + 1.0)}${length}${marks(n.rec)}")
     }
     std.text.join(parts, " ")
 }
@@ -823,28 +1198,31 @@ priv fn Desk.describe(d: Desk) -> str {
     let out = "Tempo ${number(d.project.tempo.rec.to_f64() / 1000.0)} BPM, swing ${tenths(d.project.swing().to_f64())}.\n"
     let rows = d.rows()
     if rows.is_empty() { out.push("No tracks.\n") }
+    let ends = d.project.heard_ends()
     for row in rows {
         let kind = if row.kind is .Drums { "drums" } else { "synth, sound ${patch_name(row.patch)}" }
         let mute = if row.mix.mute { ", muted" } else { "" }
-        out.push("${row.number} \"${row.name}\": ${kind}. Volume ${tenths(row.mix.gain_milli.to_f64())}, pan ${tenths(row.mix.pan_milli.to_f64())}, reverb ${tenths(row.mix.reverb_milli.to_f64())}, delay ${tenths(row.mix.delay_milli.to_f64())}${mute}. ")
-        let bars = d.bars(row.id)
-        if bars.is_empty() {
-            out.push("No clips.\n")
-            continue
-        }
-        let names: Vec<str> = []
-        for b in bars { names.push("${b}") }
-        out.push("Clips in bars ${list(names)}.\n")
-        for b in bars {
-            if d.clip(row.id, b - 1) is .Some(clip) { out.push("  bar ${b}: ${d.describe_bar(row, clip)}\n") }
+        let spots = d.spots(row.id)
+        let none = if spots.is_empty() { " No clips." } else { "" }
+        out.push("${row.number} \"${row.name}\": ${kind}. Volume ${tenths(row.mix.gain_milli.to_f64())}, pan ${tenths(row.mix.pan_milli.to_f64())}, reverb ${tenths(row.mix.reverb_milli.to_f64())}, delay ${tenths(row.mix.delay_milli.to_f64())}${mute}.${none}\n")
+        for s in spots {
+            let shape = if s.rec.is_plain() { "" } else { ", ${shape_name(s.rec.count(), s.rec.size)}" }
+            let usual = s.rec.scale is .MinorPentatonic && s.rec.key() == stem.model.ROOT_USUAL
+            let key = if (row.kind is .Drums) || usual { "" } else { ", ${stem.model.key_name(s.rec.scale, s.rec.root)}" }
+            let heard = match ends.get_view(s.id) {
+                .Some(end) => end == s.rec.end(),
+                .None => true,
+            }
+            let over = if heard { "" } else { ", overlapped" }
+            out.push("  ${spot_name(s.rec.start)}${shape}${key}${over}: ${d.describe_clip(row, s)}\n")
         }
     }
     out
 }
 
 /// The song as a model is shown it: tempo and swing, then every track with its number,
-/// name, sound and mix, the bars that have clips, and the notes of each. `DESCRIBE_KEY`
-/// says how to read it.
+/// name, sound and mix, and under it each clip with where it starts, its steps, step size
+/// and key where they are not the usual, and its notes. `DESCRIBE_KEY` says how to read it.
 pub fn describe(project: stem.model.Project) -> str {
     let d = desk_open(project.snapshot(), Context { client: 0, next_seq: 1 }, Limits {})
     d.describe()

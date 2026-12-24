@@ -1,24 +1,24 @@
 namespace stem.script
 
 /// The units scripts speak in, and the limits of the song as the editors show it. These
-/// mirror constants in the app (`app/state.blood`, `app/keys.blood`, `app/view.blood`) and
-/// the engine (`engine/drums.blood`), which this package cannot depend on: a test in
+/// mirror constants in the app (`app/state.blood`, `app/keys.blood`) and the engine
+/// (`engine/drums.blood`), which this package cannot depend on: a test in
 /// `script_tests.blood` checks the drum table against the engine.
-pub const STEPS_PER_BAR: u64 = 16
+pub const BEAT: u64 = stem.model.PPQ
+pub const BEATS_PER_BAR: u64 = 4
+pub const BAR: u64 = BEATS_PER_BAR * BEAT
+/// A sixteenth note: the step of a clip unless it is given another size.
 pub const STEP: u64 = stem.model.PPQ / 4
-pub const BAR: u64 = 4 * stem.model.PPQ
-/// The most bars a timeline holds.
+/// The last bar a clip may start in.
 pub const BARS: u64 = 16
 pub const TEMPO_LOW: u32 = 40
 pub const TEMPO_HIGH: u32 = 240
 /// The lowest and highest pitches a synth track takes: A1 to G4.
 pub const PITCH_LOW: u8 = 33
 pub const PITCH_HIGH: u8 = 67
-/// The pitches the step editor has a row for. Others in range play but are not drawn.
-pub const EDITOR_PITCHES: [u8; 15] = [33, 36, 38, 40, 43, 45, 48, 50, 52, 55, 57, 60, 62, 64, 67]
 /// What a note gets when a script gives no velocity: the app's `KEY_VEL`.
 pub const VELOCITY: u8 = 104
-/// A drum hit lasts half a step, as in the app.
+/// A drum hit lasts half a sixteenth, as in the app, unless it is given a length.
 pub const DRUM_LEN: u64 = STEP / 2
 
 pub const DRUM_PITCHES: [u8; 9] = [36, 37, 38, 39, 42, 45, 46, 49, 50]
@@ -113,3 +113,54 @@ pub fn patch_name(patch: u8) -> str {
 
 /// `items` as "a, b, c".
 pub fn list(items: Vec<str>) -> str { std.text.join(items, ", ") }
+
+/// The step size a name such as "1/16" or "1/8t" stands for.
+pub fn size_of(name: str) -> Option<stem.model.StepSize> {
+    let want = lower(name.trim())
+    for z in stem.model.STEP_SIZES { if lower(z.name()) == want { return .Some(z) } }
+    .None
+}
+
+pub fn size_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for z in stem.model.STEP_SIZES { out.push(z.name()) }
+    out
+}
+
+/// The scale a name stands for: "Minor pentatonic", "minor-pentatonic" and "minorPentatonic" all match.
+pub fn scale_of(name: str) -> Option<stem.model.Scale> {
+    let want = squash(name)
+    for s in stem.model.SCALES { if squash(s.name()) == want { return .Some(s) } }
+    .None
+}
+
+pub fn scale_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for s in stem.model.SCALES { out.push(s.name()) }
+    out
+}
+
+/// The pitch class a root such as "A", "f#" or "Bb" stands for, 0 (C) to 11.
+pub fn root_of(name: str) -> Option<u8> {
+    let t = name.trim()
+    if t.is_empty() || t.len() > 2 { return .None }
+    let base: i64 = match std.text.ascii_upper(t.byte(0)) {
+        67 => 0,
+        68 => 2,
+        69 => 4,
+        70 => 5,
+        71 => 7,
+        65 => 9,
+        66 => 11,
+        _ => return .None,
+    }
+    let shift: i64 = if t.len() == 1 { 0 } else if t.byte(1) == 35 { 1 } else if t.byte(1) == 98 { -1 } else { return .None }
+    .Some(((base + shift + 12) % 12).to_u8())
+}
+
+/// The names of the notes of a scale on a root, from the root up: A, C, D, E, G.
+pub fn scale_note_names(scale: stem.model.Scale, root: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in scale.degrees() { out.push(stem.model.root_name((root % 12) + d)) }
+    out
+}

@@ -192,3 +192,20 @@ the notes' places on the grid stay; only at the ends of the size range does the 
 - The ledger tells a clip whose length changed as `Resized clip` and any other change to
   it as `Changed clip`, with the bar it starts in. The tools' own lines are in
   `app/words_ledger.blood` and name only the track.
+
+## Built on `s4-script` (2026-12-23)
+
+- The `song` API, its reference and the rules for addressing a clip are in `docs/SCRIPT.md`
+  ("How a clip is addressed"). In short: `(track, bar)` means the clip that starts in that
+  bar, `(track, { bar, beat })` the clip that starts exactly there, and a `Clip` a script
+  was given is such a place.
+- *Choice:* a script may not create overlap. A call that would is refused and names the
+  clip in the way; copying or moving onto a clip that starts at the same place replaces it.
+- *Choice:* in every line and error a clip is named by its track and the bar it starts
+  in, with the beat when it is not on a bar line: `Bass bar 2`, `Bass bar 2 beat 3`,
+  `Bass bar 2 beat 2.5` (`stem.script.clip_name`). The tools' lines are those of
+  `app/words_ledger.blood` with the clip in place of the track.
+- *Choice:* scripts read and write only the notes that start inside a clip; notes left
+  past its end are carried by copies, moves and the tools, and otherwise left alone.
+- `stem-cli show` lists each track's clips; `note TRACK PITCH STEP [CLIP]` counts steps
+  on the clip's own grid.
