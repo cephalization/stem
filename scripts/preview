@@ -100,10 +100,12 @@ if [ "$built" = pass ]; then
         ed ed-loose "Editor, Time: all 12 notes, played off the grid" 3 "key=chromatic;loose;tab=time"
         ed ed-quantized "Editor, Time: the same after Quantize 100%" 3 "key=chromatic;loose;tab=time;quantize"
         ed ed-kept "Editor, Time: a kept phrase, as it was played" 1 "played;keep=2;tab=time"
-        ed ed-notes "Editor, Notes: chance and repeats, every note selected" 3 "dice;pick;tab=notes"
+        ed ed-notes "Editor, Notes: chances and repeats that differ, every note selected" 3 "dice;pick;tab=notes"
         ed ed-key "Editor, Key: root, scale and where the home row sits" 3 "key=minor;tab=key"
         ed ed-move "Editor, Move" 1 "tab=move"
         ed ed-drums "Editor: drums with chance and repeats" 0 "dice;tab=notes"
+        ed ed-sweep "Editor: a Shift-drag held, selecting the notes it crosses" 3 "key=chromatic;loose;sweep"
+        ed ed-900 "900 by 700: a clip as it opens, the tab's row folded" 3 "dice" STEM_SIZE=900x700
         ed ed-64-900 "900 by 700: 64 steps" 1 "lanes;tab=grid" STEM_SIZE=900x700
         ed ed-notes-900 "900 by 700: Notes" 3 "dice;pick;tab=notes" STEM_SIZE=900x700
         SHOT_WAIT=2

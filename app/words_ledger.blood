@@ -136,15 +136,21 @@ pub fn words_transposed(semitones: i64, at: str) -> str { stem.script.line_trans
 /// `Transposed up 2 scale steps · Bass bar 1`.
 pub fn words_transposed_scale(degrees: i64, at: str) -> str { stem.script.line_transposed_scale(degrees, at) }
 
-/// `Set step size 1/8T · Bass bar 1`. (The step count's line is `words_resized`.)
+/// `Set step size to 1/8T · Bass bar 1`. (The step count's line is `words_resized`.)
 pub fn words_set_step_size(size: stem.model.StepSize, at: str) -> str { stem.script.line_step_size(size, at) }
 
-/// `Set key D major · Bass bar 1`.
+/// `Set key to D major · Bass bar 1`.
 pub fn words_set_key(scale: stem.model.Scale, root: u8, at: str) -> str { stem.script.line_key(scale, root, at) }
 
-/// Chance or repeats set on notes: `Changed 2 notes · Bass bar 1`, as a script's
-/// `changeNotes` writes it.
+/// Notes changed in more ways than one: `Changed 2 notes · Bass bar 1`.
 pub fn words_notes_changed(count: u64, at: str) -> str { stem.script.line_notes_changed(count, at) }
+
+/// `Set chance to 50% · 2 notes · Bass bar 1`, as a script's `changeNotes` writes it
+/// when chance is all it sets. `count` is how many notes changed.
+pub fn words_chance_set(chance: u64, count: u64, at: str) -> str { stem.script.line_chance(chance, count, at) }
+
+/// `Set repeats to 3 · 2 notes · Bass bar 1`.
+pub fn words_repeats_set(repeats: u64, count: u64, at: str) -> str { stem.script.line_repeats(repeats, count, at) }
 
 /// The line for an action that did several unlike things: `Made 4 changes`.
 pub fn words_several(count: u64) -> str { "Made $count changes" }

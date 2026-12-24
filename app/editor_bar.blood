@@ -71,8 +71,7 @@ pub fn ed_groups(s: State, clip: stem.model.Id, c: stem.model.ClipRec, drums: bo
                 .Round { key: "fewer", mark: W_SLOWER, name: W_FEWER_STEPS, on: count > stem.model.STEPS_LEAST, act: .StepsBy { by: -1 } },
                 .Value { text: "$count", w: VALUE_W },
                 .Round { key: "more", mark: W_FASTER, name: W_MORE_STEPS, on: count < stem.model.STEPS_MOST && ed_fits(p, clip, p.set_steps_edits(clip, count + 1)), act: .StepsBy { by: 1 } },
-                .Cap { text: W_KEY_FEWER },
-                .Cap { text: W_KEY_MORE },
+                .Cap { text: W_KEY_STEPS },
             ]
             for n in step_presets(c.size) {
                 steps.push(.Pill { key: "to$n", text: "$n", hint: "", kind: lit_if(count == n), act: .Steps { to: n } })
@@ -83,6 +82,7 @@ pub fn ed_groups(s: State, clip: stem.model.Id, c: stem.model.ClipRec, drums: bo
                 let size = stem.model.STEP_SIZES[i]
                 sizes.push(.Pill { key: "size$i", text: size.name(), hint: "", kind: if size == c.size { Press.Lit } else { on_off(ed_fits(p, clip, p.set_step_size_edits(clip, size))) }, act: .Size { size } })
             }
+            sizes.push(.Cap { text: W_KEY_SIZE })
             groups.push(Group { key: "size", parts: move sizes })
         }
         .Key => {
@@ -120,7 +120,7 @@ pub fn ed_groups(s: State, clip: stem.model.Id, c: stem.model.ClipRec, drums: bo
                     .Pill { key: "up", text: W_UP, hint: W_KEY_STEP_UP, kind: on_off(p.transpose_scale_edits(clip, 1, SYNTH_LOW, SYNTH_HIGH).len() > 0), act: .Transpose { by: 1, octave: false } },
                 ] })
                 groups.push(Group { key: "octave", parts: [
-                    .Label { text: W_BY_OCTAVE },
+                    .Label { text: W_OCTAVE },
                     .Pill { key: "down", text: W_DOWN, hint: W_KEY_OCTAVE_LOWER, kind: on_off(p.transpose_edits(clip, -12, SYNTH_LOW, SYNTH_HIGH).len() > 0), act: .Transpose { by: -1, octave: true } },
                     .Pill { key: "up", text: W_UP, hint: W_KEY_OCTAVE_HIGHER, kind: on_off(p.transpose_edits(clip, 12, SYNTH_LOW, SYNTH_HIGH).len() > 0), act: .Transpose { by: 1, octave: true } },
                 ] })
@@ -128,7 +128,7 @@ pub fn ed_groups(s: State, clip: stem.model.Id, c: stem.model.ClipRec, drums: bo
         }
         .Time => {
             groups.push(Group { key: "speed", parts: [
-                .Pill { key: "half", text: W_HALF_SPEED, hint: W_KEY_HALF_SPEED, kind: on_off(p.halve_speed_edits(clip).len() > 0 && ed_fits(p, clip, p.halve_speed_edits(clip))), act: .Speed { double: false } },
+                .Pill { key: "half", text: W_HALVE_SPEED, hint: W_KEY_HALF_SPEED, kind: on_off(p.halve_speed_edits(clip).len() > 0 && ed_fits(p, clip, p.halve_speed_edits(clip))), act: .Speed { double: false } },
                 .Pill { key: "double", text: W_DOUBLE_SPEED, hint: W_KEY_DOUBLE_SPEED, kind: on_off(p.double_speed_edits(clip).len() > 0), act: .Speed { double: true } },
             ] })
             groups.push(Group { key: "length", parts: [
@@ -144,20 +144,23 @@ pub fn ed_groups(s: State, clip: stem.model.Id, c: stem.model.ClipRec, drums: bo
         .Notes => {
             let notes = picked_notes(s)
             let any = notes.len() > 0
-            let chance: u64 = if any { notes[0].1.odds().to_u64() } else { 0 }
-            let strikes: u64 = if any { notes[0].1.strikes().to_u64() } else { 0 }
+            // Notes that differ say so; minus then goes down from the lowest of them and
+            // plus up from the highest, and either leaves them all the same.
+            let (lo, hi) = chance_range(notes)
             groups.push(Group { key: "chance", parts: [
                 .Label { text: W_CHANCE },
-                .Round { key: "down", mark: W_SLOWER, name: W_CHANCE_DOWN, on: any && chance > 1, act: .Chance { by: -1 } },
-                .Value { text: if any { w_percent(chance) } else { W_NO_VALUE }, w: VALUE_W },
-                .Round { key: "up", mark: W_FASTER, name: W_CHANCE_UP, on: any && chance < 100, act: .Chance { by: 1 } },
+                .Round { key: "down", mark: W_SLOWER, name: W_CHANCE_DOWN, on: any && lo > 1, act: .Chance { by: -1 } },
+                .Value { text: if !any { W_NO_VALUE } else if lo != hi { W_MIXED } else { w_percent(lo) }, w: VALUE_WIDE_W },
+                .Round { key: "up", mark: W_FASTER, name: W_CHANCE_UP, on: any && hi < 100, act: .Chance { by: 1 } },
                 .Cap { text: W_KEY_CHANCE_DOWN },
                 .Cap { text: W_KEY_CHANCE_UP },
             ] })
-            // The words on these are the keys that do the same.
+            // The words on these are the keys that do the same. Each count that some
+            // selected note has is lit: more than one lit is notes that differ.
             let repeats: Vec<Part> = [.Label { text: W_REPEATS }]
             for n in 1..stem.model.REPEATS_MOST.to_u64() + 1 {
-                repeats.push(.Pill { key: "r$n", text: "$n", hint: "", kind: if !any { Press.Off } else { lit_if(strikes == n) }, act: .Repeats { to: n } })
+                let has = notes.find_index { x => x.1.strikes().to_u64() == n } is .Some(_)
+                repeats.push(.Pill { key: "r$n", text: "$n", hint: "", kind: if !any { Press.Off } else { lit_if(has) }, act: .Repeats { to: n } })
             }
             groups.push(Group { key: "repeats", parts: move repeats })
             groups.push(Group { key: "pick", parts: [
@@ -254,8 +257,8 @@ pub fn ed_head_node() -> ui.Id { main_node().child("editor-wrap").child("editor"
 
 /// The clip's own row: its name and the arrows that move from clip to clip, Duplicate,
 /// the tabs, and Delete clip at the far edge. In a pane too narrow, the tabs take a row.
-priv fn ed_head(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, title: str, drums: bool, w: f32) {
-    let tabs = ed_tabs(ed_tab(s, drums), drums, s.ed.open)
+priv fn ed_head(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, title: str, drums: bool, w: f32, showing: bool) {
+    let tabs = ed_tabs(ed_tab(s, drums), drums, showing)
     let name = std.text.upper(title)
     let fixed = INSET + v.measure_text(name, ui.Font.sized(TYPE_LABEL, LABEL)) + SP12
         + cap_w(mut v, W_KEY_LEFT) + SP4 + cap_w(mut v, W_KEY_RIGHT) + SP12

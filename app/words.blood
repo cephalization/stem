@@ -178,10 +178,9 @@ pub const W_SHIFT: str = "Shift"
 pub const W_LEFT: str = "Left"
 pub const W_RIGHT: str = "Right"
 pub const W_TRANSPOSE: str = "Transpose"
-pub const W_BY_OCTAVE: str = "By octave"
 pub const W_DOWN: str = "Down"
 pub const W_UP: str = "Up"
-pub const W_HALF_SPEED: str = "Half speed"
+pub const W_HALVE_SPEED: str = "Halve speed"
 pub const W_DOUBLE_SPEED: str = "Double speed"
 pub const W_DOUBLE_CLIP: str = "Double clip"
 pub const W_QUANTIZE: str = "Quantize"
@@ -196,8 +195,9 @@ pub const W_OUTSIDE: str = "Outside scale"
 /// The marks on the buttons that go back and on through a list.
 pub const W_PREV: str = "‹"
 pub const W_NEXT: str = "›"
-/// A chance with nothing selected.
+/// A chance with nothing selected; with notes selected whose chances differ.
 pub const W_NO_VALUE: str = "–"
+pub const W_MIXED: str = "Mixed"
 // What a screen reader calls the buttons that carry only a mark.
 pub const W_FEWER_STEPS: str = "Fewer steps"
 pub const W_MORE_STEPS: str = "More steps"
@@ -210,9 +210,10 @@ pub const W_CHANCE_UP: str = "More chance"
 pub const W_PAGE_PREV: str = "Earlier steps"
 pub const W_PAGE_NEXT: str = "Later steps"
 // Keys.
-/// The step count's keys are the timeline's (`timeline_key`).
-pub const W_KEY_FEWER: str = "⌥⌘←"
-pub const W_KEY_MORE: str = "⌥⌘→"
+/// The step count's keys are the timeline's (`timeline_key`, `W_KEY_STRETCH_CLIP`); the
+/// step size's are the same two with up and down.
+pub const W_KEY_STEPS: str = W_KEY_STRETCH_CLIP
+pub const W_KEY_SIZE: str = "⌥⌘↑↓"
 pub const W_KEY_SHIFT_LEFT: str = "⌥←"
 pub const W_KEY_SHIFT_RIGHT: str = "⌥→"
 pub const W_KEY_STEP_DOWN: str = "⌥↓"

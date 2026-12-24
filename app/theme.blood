@@ -420,5 +420,14 @@ pub const REP_W: f32 = 3.0
 pub const REP_H: f32 = 2.0
 /// The least a note off the grid is drawn off centre, so it is seen to be.
 pub const OFF_LEAST: f32 = 2.0
+/// The line down the middle of a cell that holds a note off the grid: where the step is.
+/// It is as tall as the row, and no more than `GRID_MARK_OVER` taller than the hole.
+pub const GRID_MARK: u32 = MUTED
+pub const GRID_MARK_OVER: f32 = 16.0
+/// In a window shorter than this the editor opens with its tab's row of controls folded
+/// away, so the grid has the height: about eight rows at 700 points, where five showed.
+pub const ED_FOLD_H: f32 = 800.0
 /// A number in a row of the editor's controls: two digits, a percent, a note name.
 pub const VALUE_W: f32 = 36.0
+/// The same for a value that may be a word: `100%`, `Mixed`.
+pub const VALUE_WIDE_W: f32 = 44.0

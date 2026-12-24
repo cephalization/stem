@@ -192,8 +192,8 @@ test "a clip is made with a step count, a step size and a key, and they are chan
         .Err(e) => assert failure_text(e) == "",
     }
     assert said("song.setClip('Bass', 1, { steps: 32, stepSize: '1/32', scale: 'Dorian', root: 'Bb' })")
-        == "Set 32 steps · Bass bar 1\nSet step size 1/32 · Bass bar 1\nSet key A# dorian · Bass bar 1"
-    assert said("song.setClip('Bass', 1, { steps: 1 }); song.setClip('Bass', 1, { root: 'E' })") == "Set 1 step · Bass bar 1\nSet key E minor pentatonic · Bass bar 1"
+        == "Set 32 steps · Bass bar 1\nSet step size to 1/32 · Bass bar 1\nSet key to A# dorian · Bass bar 1"
+    assert said("song.setClip('Bass', 1, { steps: 1 }); song.setClip('Bass', 1, { root: 'E' })") == "Set 1 step · Bass bar 1\nSet key to E minor pentatonic · Bass bar 1"
     assert got("const c = song.setClip('Bass', 1, { steps: 8 }); return [c.steps, c.beats, c.notes, song.setClip('Bass', 1, { steps: 16 }).notes]") == "[8, 2, 3, 5]"
     assert said("song.setClip('Bass', 1, { steps: 16, stepSize: '1/16' }); song.setClip('Bass', 1, {})") == ""
     // The grid changes under the notes: the same ticks are other steps.
@@ -279,7 +279,9 @@ return [again, read.map(n => n.step.toFixed(4))];
 test "notes have a chance and repeats, set when written or changed after" {
     assert got("song.setNotes('Pad', 1, [{ note: 'A2', step: 1, chance: 50, repeats: 3 }, { note: 'C3', step: 5 }]); return song.notes('Pad', 1).map(n => [n.chance, n.repeats])") == "[[50, 3], [100, 1]]"
     assert said("song.changeNotes('Drums', 1, { note: 'Hat' }, { chance: 70 }); song.changeNotes('Drums', 1, { note: 'Hat', step: [3, 7] }, { velocity: 60, repeats: 2, length: 1 }); song.changeNotes('Drums', 1, null, { chance: 70 })")
-        == "Changed 8 notes · Drums bar 1\nChanged 2 notes · Drums bar 1\nChanged 6 notes · Drums bar 1"
+        == "Set chance to 70% · 8 notes · Drums bar 1\nChanged 2 notes · Drums bar 1\nSet chance to 70% · 6 notes · Drums bar 1"
+    // One thing set to one value is named; repeats too.
+    assert said("song.changeNotes('Drums', 1, { note: 'Hat', step: 3 }, { repeats: 3 })") == "Set repeats to 3 · 1 note · Drums bar 1"
     assert got("song.changeNotes('Drums', 1, { note: 'Hat', step: 3 }, { velocity: 60, repeats: 2, length: 1 }); return song.notes('Drums', 1).filter(n => n.note === 'Hat' && n.step === 3)") == "[{ note: \"Hat\", pitch: 42, step: 3, length: 1, velocity: 60, chance: 100, repeats: 2 }]"
     assert said("song.changeNotes('Bass', 1, {}, { chance: 100, repeats: 1 })") == ""
     assert said("song.changeNotes('Bass', 1, { note: 'G4' }, { chance: 10 })") == ""

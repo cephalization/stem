@@ -310,14 +310,15 @@ tokens: `docs/DESIGN.md`.
 BEAT 3`; Duplicate; six tabs; Delete clip), what the lit tab shows, the beat ruler, the
 grid, the status line. One tab shows at a time, and pressing the lit tab folds its row
 away. Track is the strip that was always there (name, sound, faders, Delete track) and is
-what shows first. Nothing but a press on a tab changes the tab.
+what shows first. Nothing but a press on a tab changes the tab. In a window shorter than
+`ED_FOLD_H` (800 points) the row starts folded, until a tab is pressed (`ed_shows`).
 
 | Tab | Controls | Keys |
 |---|---|---|
-| Grid | Steps − value +, four counts (8 16 32 64; 6 12 24 48 for triplets); Size 1/8 1/16 1/32 1/8T 1/16T | ⌥⌘← ⌥⌘→ (⇧: four), the timeline's |
+| Grid | Steps − value +, four counts (8 16 32 64; 6 12 24 48 for triplets); Size 1/8 1/16 1/32 1/8T 1/16T | ⌥⌘← ⌥⌘→ (⇧: four), the timeline's; ⌥⌘↓ ⌥⌘↑ the size before, after |
 | Key (synth) | Root − +, Scale ‹ ›, Octave readout | Z X |
-| Move | Shift Left Right; Transpose Down Up; By octave Down Up | ⌥← ⌥→; ⌥↓ ⌥↑; ⇧⌥↓ ⇧⌥↑ |
-| Time | Half speed, Double speed; Double clip; Quantize 50% 100% | ⌘[ ⌘]; ⇧⌘D; ⇧⌘U ⌘U |
+| Move | Shift Left Right; Transpose Down Up; Octave Down Up | ⌥← ⌥→; ⌥↓ ⌥↑; ⇧⌥↓ ⇧⌥↑ |
+| Time | Halve speed, Double speed; Double clip; Quantize 50% 100% | ⌘[ ⌘]; ⇧⌘D; ⇧⌘U ⌘U |
 | Notes | Chance − value +; Repeats 1 2 3 4; Select all, Delete | - =; 1 2 3 4; ⌘A, ⌫ |
 
 Every key works whatever tab shows. Also: `,` and `.` select the note before and after
@@ -327,7 +328,7 @@ selected notes before it does anything else.
 **Rules chosen.**
 
 - Step count: the one rule is the timeline's `stretch`. A clip grows only as far as the
-  next clip on its track. Step size, Half speed and Double clip do nothing (and are off)
+  next clip on its track. Step size, Halve speed and Double clip do nothing (and are off)
   when the clip would then lie over another or pass the song's end (`ed_fits`).
 - Columns: one per step. Under 16 steps the cells keep the width 16 would have and the
   grid stops short. Past 16 they narrow, to `CELL_MIN` (18 points; the hole is 12 points
@@ -340,10 +341,13 @@ selected notes before it does anything else.
 - Notes past the end of a shortened clip are not drawn. The status line says
   `3 notes past end`. Lengthening the clip brings them back.
 - Off the grid: a note belongs to the step nearest its start (`note_head`), half way going
-  later. Its disc is drawn left or right of the hole's place by its share of half a step
-  (at least 2 points), with the empty hole showing behind it. A press on that cell finds
-  it: a press removes it, a drag sets length or velocity and leaves its timing. A press on
-  an empty hole makes a note on the grid. Quantize is off when `off_grid` is 0.
+  later, and covers the cells it would if it started there (`note_last`): a step-long
+  note played late is one hole, not two. It is drawn as that shape moved left or right by
+  the same share of a cell as it is off by of a step (`off_shift`; at least 2 points, and
+  in narrow cells no further than the next hole), over the empty hole of its step and a
+  line down that hole's middle. A press on its cell finds it: a press removes it, a drag
+  sets length or velocity and leaves its timing. A press on an empty hole makes a note on
+  the grid. Quantize is off when `off_grid` is 0.
 - Rows: the clip's scale between A1 and G4, plus any other pitch that holds a note (its
   name faint, with `Outside scale`); the root's rows in ink. More than 15 rows (seven-note
   scales and Chromatic) open folded: rows above the highest note plus two semitones are
@@ -356,23 +360,40 @@ selected notes before it does anything else.
   what Keep still calls for a new clip.
 - Selected notes: a press on a row's name selects that row's notes, a press on a step in
   the ruler that step's, and again lets go. A note just made or dragged is the selection.
-  While the Notes tab shows, a press in the grid selects or lets go of one note instead of
-  making or removing, and a press on an empty hole lets go of all.
+  With Shift held, on any tab, a press in the grid selects a note or lets go of it and
+  changes nothing; dragged, it adds every note in the cells it crosses (any cell of a long
+  note counts), which are tinted while it is held. While the Notes tab shows, every press
+  in the grid is such a press: without Shift a drag selects only what it crosses and a
+  press on an empty hole lets go of all. That is the way by touch, which has no Shift.
 - Chance: tens, and 1 below 10. A note under 100% is an outlined hole filled from the
   bottom as far as its chance. Repeats: a mark under the hole for each strike.
+- Selected notes that differ: Chance reads `Mixed`, and each Repeats count that some
+  selected note has is lit. Minus goes a notch down from the lowest chance and plus a
+  notch up from the highest, and either sets every selected note to that; a Repeats pill
+  sets them all.
+- Step size keys: ⌥⌘↑ is the next size along the row of sizes and ⌥⌘↓ the one before,
+  passing any the clip has no room for.
 - A drum hit is half a step long, too short to hear struck twice. Setting repeats above 1
   on a hit shorter than a step makes it one step long; back at 1, a hit exactly a step
   long goes back to half a step.
 - Ledger lines are the script package's for the same action (`app/words_ledger.blood`
   calls `stem.script.line_*`), naming the clip: `Shifted right 1 step · Bass bar 1`,
-  `Set 20 steps · Bass bar 1`. Chance and repeats are `Changed 2 notes · Bass bar 1`, as
-  `song.changeNotes` writes. A test runs each tool both ways and compares the lines.
+  `Set 20 steps · Bass bar 1`, `Set step size to 1/8T · Bass bar 1`, `Set key to D major ·
+  Bass bar 1`. Chance and repeats say what was set and on how many notes:
+  `Set chance to 50% · 2 notes · Bass bar 1`, `Set repeats to 3 · 1 note · Bass bar 1`
+  (`stem.script.line_chance`, `line_repeats`), which is also what `song.changeNotes`
+  writes when chance alone or repeats alone is what it sets; anything more is still
+  `Changed 2 notes`. A test runs each tool both ways and compares the lines.
 
 **Not done.**
 
-- Step size has no key. The page keys (⇧← ⇧→), `,` `.` and esc are not printed.
-- No shift-press to add to a selection outside the Notes tab, and no drag to select.
-- A selection of notes with different chances or repeats shows the first note's.
+- The page keys (⇧← ⇧→), `,` `.` and esc are not printed, and nothing says that Shift
+  selects.
+- A press that selects cannot scroll the grid: a drag reaches only the rows in view.
+- A note off the grid has no hover look, and a note whose first cell is on an earlier
+  page is drawn on the grid on the pages after.
+- With the tab's row showing, 900 by 700 still has five or six rows, four when the clip
+  is paged (the page buttons make the ruler 44 points tall).
 - The grid cannot be scrolled to a note: `ui` has no call for it. Folding is what puts
   the notes in view when a clip opens.
 - Deleting selected notes writes the ledger's own line (`Removed 2 notes`), not a tool's.

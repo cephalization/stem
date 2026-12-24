@@ -1797,8 +1797,8 @@ test "ledger words for the note tools, and for a clip whose steps or key changed
     assert words_transposed(2, at) == "Transposed up 2 semitones · Bass bar 2" && words_transposed(-1, at) == "Transposed down 1 semitone · Bass bar 2"
     assert words_transposed_scale(1, at) == "Transposed up 1 scale step · Bass bar 2" && words_transposed_scale(-3, at) == "Transposed down 3 scale steps · Bass bar 2"
     assert words_resized(32, "Bass", BAR) == "Set 32 steps · Bass bar 2" && words_resized(1, "Bass", BAR) == "Set 1 step · Bass bar 2"
-    assert words_set_step_size(.EighthTriplet, at) == "Set step size 1/8T · Bass bar 2"
-    assert words_set_key(.Major, 2, at) == "Set key D major · Bass bar 2"
+    assert words_set_step_size(.EighthTriplet, at) == "Set step size to 1/8T · Bass bar 2"
+    assert words_set_key(.Major, 2, at) == "Set key to D major · Bass bar 2"
     assert words_notes_changed(2, at) == "Changed 2 notes · Bass bar 2"
 
     // Left to itself, the ledger tells a clip's new length as a resize and anything else

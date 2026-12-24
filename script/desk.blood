@@ -495,6 +495,18 @@ priv const TWEAK_FIELDS: str = "velocity, chance, repeats, length"
 /// What `song.changeNotes` sets on the notes it picks.
 priv struct Tweak { vel: Option<u8>, chance: Option<u8>, repeats: Option<u8>, length: Option<f64> }
 
+/// The line for notes changed: what was set, when it was chance alone or repeats alone.
+priv fn tweak_line(t: Tweak, n: u64, at: str) -> str {
+    if t.vel is .Some(_) || t.length is .Some(_) { return line_notes_changed(n, at) }
+    if t.repeats is .None {
+        if t.chance is .Some(chance) { return line_chance(chance.to_u64(), n, at) }
+    }
+    if t.chance is .None {
+        if t.repeats is .Some(repeats) { return line_repeats(repeats.to_u64(), n, at) }
+    }
+    line_notes_changed(n, at)
+}
+
 priv fn tweak_of(v: ps.Value) -> Tweak fails { Wrong } {
     let out = Tweak { vel: .None, chance: .None, repeats: .None, length: .None }
     let ps.Value.Object { keys, values } = v else {
@@ -1049,7 +1061,7 @@ priv fn Desk.dispatch(mut d: Desk, name: str, args: Vec<ps.Value>) -> ps.Value f
             d.write(.Note { id: note.id, rec })?
             n += 1
         }
-        if n > 0 { d.lines.push(line_notes_changed(n, at)) }
+        if n > 0 { d.lines.push(tweak_line(tweak, n, at)) }
         return ps.num(n.to_f64())
     }
 
