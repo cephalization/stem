@@ -22,14 +22,18 @@ pub struct Played {
     pub rolling: bool
 }
 
-/// A captured note, on the 16th grid. `bar` counts from bar 0 of the timeline if the phrase
-/// was played against the transport (`Kept.heard`), else from the first bar kept.
+/// A kept note, with the timing it was played with. `at` is in ticks from the start of the
+/// first bar kept; `len` is how long it was held.
 @derive(Copy, Eq)
-pub struct Hit { pub bar: u64, pub step: u64, pub pitch: u8, pub vel: u8, pub len: u64 }
+pub struct Hit { pub at: u64, pub pitch: u8, pub vel: u8, pub len: u64 }
 
 pub struct Kept {
-    /// The notes land on the bars they were heard at.
+    /// Played against the running transport: `from` is where on the timeline it was heard.
     pub heard: bool = false
+    /// The tick on the timeline at which the first bar kept starts. 0 unless `heard`.
+    pub from: u64 = 0
+    /// How many whole bars the notes lie in.
+    pub bars: u64 = 0
     pub hits: Vec<Hit> = []
 }
 
@@ -102,9 +106,19 @@ pub fn Capture.forget(mut c: Capture, track: stem.model.Id) {
     c.going = false
 }
 
-/// The last `bars` bars played on `track`, put on the 16th grid. The bars are whole ones and
-/// end with the bar that holds the last note, however long ago that was. `now` is the `lin`
+/// The shortest note that is kept: a key let go at once still sounds.
+pub const KEEP_LEN_LEAST: u64 = STEP / 4
+
+/// The last `bars` bars played on `track`, with the timing they were played with. The bars
+/// are whole ones and end with the bar that holds the last note, however long ago that
+/// was. A note belongs to the bar its nearest sixteenth is in, so one played a moment
+/// ahead of a downbeat belongs to the bar it leads into; it keeps its own place when that
+/// place is among the bars kept, and otherwise sits on the downbeat. `now` is the `lin`
 /// clock, for notes still held; `loop_len` is the transport's loop in ticks.
+///
+/// With the loop running, the bars are bars of the timeline. Asked for the whole loop or
+/// more, it gives the last pass of the loop from its top. Asked for less, it gives the
+/// bars that end with the last note's and never reaches back round the loop point.
 pub fn Capture.keep(c: Capture, track: stem.model.Id, bars: u64, now: u64, loop_len: u64) -> Kept requires bars > 0 {
     let out = Kept {}
     let last: Option<u64> = .None
@@ -114,10 +128,10 @@ pub fn Capture.keep(c: Capture, track: stem.model.Id, bars: u64, now: u64, loop_
     let rolling = c.played[tail].rolling
     out.heard = rolling
 
-    // Each note of the phrase: its grid position on its timeline, and the same on the clock
-    // that never stops, which is what says how long ago it was.
+    // Each note of the phrase: where it is on its timeline, the sixteenth nearest that,
+    // and the same on the clock that never stops, which is what says how long ago it was.
     let span = if rolling && loop_len >= BAR { loop_len } else { 0 }
-    let grid: Vec<(u64, u64, u64)> = []
+    let grid: Vec<(u64, u64, u64, u64)> = []
     let end: u64 = 0
     let end_at: u64 = 0
     for i in 0..c.played.len() {
@@ -126,39 +140,36 @@ pub fn Capture.keep(c: Capture, track: stem.model.Id, bars: u64, now: u64, loop_
         let q = round_step(p.at)
         let lin_q = if q >= p.at { p.lin + (q - p.at) } else { p.lin - std.num.min(p.at - q, p.lin) }
         // A note just before the loop point belongs to the top of the loop.
-        let at = if span > 0 { q % span } else { q }
+        let near = if span > 0 { q % span } else { q }
+        let true_at = if span > 0 { p.at % span } else { p.at }
         if lin_q >= end {
             end = lin_q
-            end_at = at
+            end_at = near
         }
-        grid.push((i, at, lin_q))
+        grid.push((i, true_at, near, lin_q))
     }
     // With a loop running, more bars than the loop holds would pile passes on top of each other.
     let want = if span > 0 { std.num.min(bars, span / BAR) } else { bars }
+    let whole = span > 0 && want == span / BAR
+    let last_bar = end_at / BAR
+    let first_bar = if whole { 0 } else { last_bar - std.num.min(want - 1, last_bar) }
+    let count = if whole { want } else { last_bar + 1 - first_bar }
     let last_bar_from = end - std.num.min(end_at % BAR, end)
-    let from = last_bar_from - std.num.min((want - 1) * BAR, last_bar_from)
-    let first_bar = if rolling { 0 } else { from_bar(end_at, want) }
+    let from = last_bar_from - std.num.min((count - 1) * BAR, last_bar_from)
+    let start = first_bar * BAR
+    let len = count * BAR
+    out.from = if rolling { start } else { 0 }
+    out.bars = count
     for g in grid {
-        let (i, at, lin_q) = g
-        if lin_q < from { continue }
+        let (i, true_at, near, lin_q) = g
+        if lin_q < from || near < start || near >= start + len { continue }
         let p = c.played[i]
-        let bar = at / BAR
-        if bar < first_bar { continue }
-        let step = (at % BAR) / STEP
-        let len = match p.kind {
+        let at = if true_at >= start && true_at < start + len { true_at - start } else { near - start }
+        let held = match p.kind {
             .Drums => STEP / 2,
-            .Synth => {
-                let held = if p.open { now - std.num.min(p.lin, now) } else { p.len }
-                std.num.min(std.num.max(round_step(held), STEP), BAR - step * STEP)
-            }
+            .Synth => std.num.max(if p.open { now - std.num.min(p.lin, now) } else { p.len }, KEEP_LEN_LEAST),
         }
-        out.hits.push(Hit { bar: bar - first_bar, step, pitch: p.pitch, vel: p.vel, len })
+        out.hits.push(Hit { at, pitch: p.pitch, vel: p.vel, len: std.num.min(held, len - at) })
     }
     out
-}
-
-/// The first of `want` bars that end with the bar holding `end_at`.
-priv fn from_bar(end_at: u64, want: u64) -> u64 {
-    let last = end_at / BAR
-    last - std.num.min(want - 1, last)
 }

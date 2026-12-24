@@ -66,6 +66,10 @@ pub const W_KEY_ESC: str = "esc"
 pub const W_KEY_BACK: str = "⌫"
 pub const W_KEY_ASK: str = "/"
 pub const W_KEY_SETTINGS: str = "⌘,"
+// The timeline's keys, for the selected clip.
+pub const W_KEY_MOVE_CLIP: str = "⌥←→"
+pub const W_KEY_STRETCH_CLIP: str = "⌘←→"
+pub const W_KEY_DELETE_CLIP: str = "⌘⌫"
 
 // The timeline.
 pub const W_MUTE: str = "M"
@@ -78,6 +82,18 @@ pub const W_ADD_SYNTH: str = "Add synth"
 /// The name a new drum track gets, and the name shown for a track that has gone.
 pub const W_DRUMS: str = "Drums"
 pub const W_TRACK: str = "Track"
+// Beside the bar numbers, with a clip selected: what the keys do to it.
+pub const W_MOVE_CLIP: str = "Move"
+pub const W_STRETCH_CLIP: str = "Length"
+// The pages of a song longer than the timeline shows at once.
+pub const W_PAGE_BACK: str = "‹"
+pub const W_PAGE_ON: str = "›"
+// What a screen reader calls them.
+pub const W_PAGE_BACK_NAME: str = "Earlier bars"
+pub const W_PAGE_ON_NAME: str = "Later bars"
+
+/// The bars a page shows, both counted from 1: `Bars 17–32`.
+pub fn w_bars(first: u64, last: u64) -> str { "Bars $first–$last" }
 
 // Capture.
 pub const W_CAPTURE: str = "Capture"
@@ -125,7 +141,7 @@ pub const W_ALONE_SAVED: str = "Working alone · saved on this Mac"
 pub const W_LOST: str = "Connection lost. Working alone."
 pub const W_DAMAGED: str = "Saved project unreadable. Started a new one."
 pub const W_KEEP_NO_TRACK: str = "No track selected. Select a track."
-pub const W_NO_BAR_AFTER: str = "No empty bar after this clip"
+pub const W_NO_ROOM_AFTER: str = "No room after this clip"
 
 pub fn w_damaged_kept(aside: str) -> str { "Saved project unreadable, kept as $aside. Started a new one." }
 
@@ -139,9 +155,9 @@ pub fn w_unreachable(server: str) -> str { "Could not reach $server. Check the a
 
 pub fn w_nothing_played(track: str) -> str { "Nothing played on $track" }
 
-pub fn w_no_empty_bar(track: str) -> str { "No empty bar on $track. Open a clip first." }
+pub fn w_no_room(track: str) -> str { "No room on $track. Delete a clip." }
 
 pub fn w_already_kept(track: str) -> str { "Notes already on $track" }
 
-/// A ledger line: what happened, then where.
-pub fn w_kept(count: u64, track: str, bar: u64) -> str { "Kept ${w_notes(count)} · $track bar $bar" }
+/// A ledger line: what happened, then where. `start` is the tick the clip starts at.
+pub fn w_kept(count: u64, track: str, start: u64) -> str { "Kept ${w_notes(count)} · ${words_clip(track, start)}" }

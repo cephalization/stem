@@ -342,6 +342,10 @@ priv fn footer(s: State, mut v: ui.View<Msg>) {
 /// What a key does when the page has the keyboard. Commands never use a bare letter: the
 /// home row plays. With Settings showing, only Esc, space and undo work.
 priv fn page_key(key: ui.KeyIn, mods: ui.Mods, pane: Pane, settings: bool) -> ui.Reply<Msg> {
+    // The timeline's keys for the selected clip: ⌥ and ⌘ with the arrows, ⌘⌫.
+    if !settings && pane is .Instrument {
+        if timeline_key(key, mods) is .Some(msg) { return .Send(move msg) }
+    }
     if mods.ctrl || mods.opt { return .Pass }
     if mods.cmd {
         return match key {

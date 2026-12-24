@@ -28,8 +28,16 @@ pub const LEDGER_TRACK: str = "Track"
 /// `6 notes`, `1 note`.
 pub fn words_notes(count: u64) -> str { if count == 1 { "1 note" } else { "$count notes" } }
 
-/// `Bass bar 7`. `bar` counts from 1.
-pub fn words_bar(track: str, bar: u64) -> str { "$track bar $bar" }
+/// A clip, told by its track and where it starts: `Bass bar 7`, and with the beat when
+/// it does not start in the bar's first, `Bass bar 7.3`. `start` is in ticks.
+pub fn words_clip(track: str, start: u64) -> str { "$track ${words_start(start)}" }
+
+/// `bar 7`, `bar 7.3`: the bar a tick is in, and its beat when that is not the first.
+pub fn words_start(start: u64) -> str {
+    let bar = start / BAR + 1
+    let beat = start % BAR / stem.model.PPQ + 1
+    if beat == 1 { "bar $bar" } else { "bar $bar.$beat" }
+}
 
 /// `3 tracks`.
 pub fn words_tracks(count: u64) -> str { if count == 1 { "1 track" } else { "$count tracks" } }
@@ -76,14 +84,14 @@ pub fn words_line(f: Fact) -> str {
         Fact.Sound { track, .. } => "Changed sound · $track",
         Fact.Muted { track, on } => if on { "Muted · $track" } else { "Unmuted · $track" },
         Fact.Level { track, knob, value } => "$track ${words_level(knob, value)}",
-        Fact.Clip { did, track, bar, .. } => match did {
-            .Added => "Added clip · ${words_bar(track, bar)}",
-            .Removed => "Removed clip · ${words_bar(track, bar)}",
-            .Moved => "Moved clip · ${words_bar(track, bar)}",
-            .Resized => "Resized clip · ${words_bar(track, bar)}",
-            .Changed => "Changed clip · ${words_bar(track, bar)}",
+        Fact.Clip { did, track, at, .. } => match did {
+            .Added => "Added clip · ${words_clip(track, at)}",
+            .Removed => "Removed clip · ${words_clip(track, at)}",
+            .Moved => "Moved clip · ${words_clip(track, at)}",
+            .Resized => "Resized clip · ${words_clip(track, at)}",
+            .Changed => "Changed clip · ${words_clip(track, at)}",
         },
-        Fact.Notes { did, count, track, bar, .. } => words_notes_line(did, count, words_bar(track, bar)),
+        Fact.Notes { did, count, track, at, .. } => words_notes_line(did, count, words_clip(track, at)),
     }
 }
 
@@ -96,12 +104,12 @@ pub fn words_notes_line(did: Did, count: u64, place: str) -> str {
     }
 }
 
-/// The line for a copied clip: `Duplicated clip · Bass bar 5`.
-pub fn words_duplicated(track: str, bar: u64) -> str { "Duplicated clip · ${words_bar(track, bar)}" }
+/// The line for a copied clip: `Duplicated clip · Bass bar 5`. `start` is where the copy is.
+pub fn words_duplicated(track: str, start: u64) -> str { "Duplicated clip · ${words_clip(track, start)}" }
 
-/// The line for a played phrase that was kept: `Kept 4 notes · Bass bar 2`. `bar` is the
-/// first bar it landed in.
-pub fn words_kept(count: u64, track: str, bar: u64) -> str { "Kept ${words_notes(count)} · ${words_bar(track, bar)}" }
+/// The line for a played phrase that was kept: `Kept 4 notes · Bass bar 2`. `start` is
+/// where the first clip it landed in starts.
+pub fn words_kept(count: u64, track: str, start: u64) -> str { "Kept ${words_notes(count)} · ${words_clip(track, start)}" }
 
 // The lines of the note tools (`stem.model` `*_edits`). `track` is the clip's track. A
 // tool is one line however many notes it touched; whoever runs one sets the line.
@@ -171,17 +179,17 @@ pub fn words_change(f: Fact) -> str {
         Fact.Sound { track, patch } => "$track · sound $patch",
         Fact.Muted { track, on } => if on { "$track · muted" } else { "$track · unmuted" },
         Fact.Level { track, knob, value } => "$track · ${words_level(knob, value)}",
-        Fact.Clip { did, track, bar, .. } => match did {
-            .Added => "${words_bar(track, bar)} · clip added",
-            .Removed => "${words_bar(track, bar)} · clip removed",
-            .Moved => "${words_bar(track, bar)} · clip moved",
-            .Resized => "${words_bar(track, bar)} · clip resized",
-            .Changed => "${words_bar(track, bar)} · clip changed",
+        Fact.Clip { did, track, at, .. } => match did {
+            .Added => "${words_clip(track, at)} · clip added",
+            .Removed => "${words_clip(track, at)} · clip removed",
+            .Moved => "${words_clip(track, at)} · clip moved",
+            .Resized => "${words_clip(track, at)} · clip resized",
+            .Changed => "${words_clip(track, at)} · clip changed",
         },
-        Fact.Notes { did, count, track, bar, .. } => match did {
-            .Added => "${words_bar(track, bar)} · ${words_notes(count)} added",
-            .Removed => "${words_bar(track, bar)} · ${words_notes(count)} removed",
-            .Changed => "${words_bar(track, bar)} · ${words_notes(count)} changed",
+        Fact.Notes { did, count, track, at, .. } => match did {
+            .Added => "${words_clip(track, at)} · ${words_notes(count)} added",
+            .Removed => "${words_clip(track, at)} · ${words_notes(count)} removed",
+            .Changed => "${words_clip(track, at)} · ${words_notes(count)} changed",
         },
     }
 }

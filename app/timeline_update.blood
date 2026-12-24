@@ -1,76 +1,551 @@
 namespace stem
 
-// What the timeline does to the project: clips found by track and bar, selection, Keep,
-// duplicate, and what its drawing (`timeline.blood`) reads. `State` and `Msg` are in
-// `state.blood`.
+// What the timeline does to the project. A clip is as long as its steps and starts where
+// it is put: clips are found by track and tick, placed where they fit, moved, resized,
+// duplicated and kept from what was played. The drawing (`timeline.blood`) reads this.
+// `State` and `Msg` are in `state.blood`.
 
-/// The live clip that starts in `bar` on `track`. If several start there (two people made
-/// one at the same moment, or two short clips share the bar), everyone picks the same one.
-pub fn clip_at(p: stem.model.Project, track: stem.model.Id, bar: u64) -> Option<stem.model.Id> {
-    let found: Option<stem.model.Id> = .None
+/// A beat, in ticks: what a clip's start snaps to with Shift held.
+pub const BEAT: u64 = stem.model.PPQ
+/// The most bars a song holds. The timeline shows `BARS` of them at a time.
+pub const SONG_BARS: u64 = 64
+pub const SONG_TICKS: u64 = SONG_BARS * BAR
+/// The steps a new clip has: one bar of sixteenths.
+pub const NEW_STEPS: u64 = 16
+
+/// What a pointer on a lane is doing.
+@derive(Copy, Eq)
+pub enum LanePhase { Down, Move, Up, Cancel }
+
+/// What a press on a lane took hold of: a clip, a clip's right edge, or an empty place.
+@derive(Copy, Eq)
+pub enum ClipGrip { Body, Edge, Fresh }
+
+/// A press on a lane that has not been let go. Nothing is written to the project until it
+/// is: `now` is where the clip would land, and what the timeline draws meanwhile.
+@derive(Copy)
+pub struct ClipDrag {
+    /// The clip held, or `.None` for a press on an empty place.
+    pub clip: Option<stem.model.Id>
+    pub grip: ClipGrip
+    /// The tick pressed.
+    pub at: u64
+    /// The clip as it was; for an empty place, the clip that would be made there.
+    pub before: stem.model.ClipRec
+    /// Where it lands if let go now: on the grid, over no other clip.
+    pub now: stem.model.ClipRec
+    /// The pointer has gone far enough to be a drag and not a press.
+    pub moved: bool = false
+    /// An empty place: whether there is room for a clip at `now`.
+    pub lands: bool = true
+}
+
+/// The live clips of `track`, by start, then id.
+pub fn lane_clips(p: stem.model.Project, track: stem.model.Id) -> Vec<(stem.model.Id, stem.model.ClipRec)> {
+    let out: Vec<(stem.model.Id, stem.model.ClipRec)> = []
     for id in p.clips.keys_view() {
         if p.clips.get_view(id) is .Some(s) {
-            if !s.rec.deleted && s.rec.track == track && s.rec.start / BAR == bar {
-                found = match found {
-                    .Some(f) => if id < f { .Some(id) } else { .Some(f) },
-                    .None => .Some(id),
-                }
-            }
+            if !s.rec.deleted && s.rec.track == track { out.push((id, s.rec)) }
+        }
+    }
+    out.sort_by { a, b => if a.1.start != b.1.start { a.1.start.cmp(b.1.start) } else { a.0.cmp(b.0) } }
+    out
+}
+
+/// The clip of `track` that lies over `tick`. Of several, the one that starts last, which
+/// is the one heard there and the one drawn on top; of those, the lowest id.
+pub fn clip_under(p: stem.model.Project, track: stem.model.Id, tick: u64) -> Option<stem.model.Id> {
+    let found: Option<(stem.model.Id, u64)> = .None
+    for c in lane_clips(p, track) {
+        if c.1.start > tick || tick >= c.1.end() { continue }
+        let later = match found {
+            .Some(f) => c.1.start > f.1,
+            .None => true,
+        }
+        if later { found = .Some((c.0, c.1.start)) }
+    }
+    match found {
+        .Some(f) => .Some(f.0),
+        .None => .None,
+    }
+}
+
+/// The live clip that starts in `bar` (from 0) on `track`; of several, the lowest id.
+pub fn clip_at(p: stem.model.Project, track: stem.model.Id, bar: u64) -> Option<stem.model.Id> {
+    let found: Option<stem.model.Id> = .None
+    for c in lane_clips(p, track) {
+        if c.1.start / BAR != bar { continue }
+        found = match found {
+            .Some(f) => if c.0 < f { .Some(c.0) } else { .Some(f) },
+            .None => .Some(c.0),
         }
     }
     found
 }
 
-/// Bars the loop should cover: up to the end of the last clip, and at least one.
+/// Bars the loop covers: to the end of the bar in which the last clip ends, and at least one.
 priv fn loop_bars(p: stem.model.Project) -> u64 {
-    let end: u64 = BAR
-    for c in p.clips.values_view() {
-        if c.rec.deleted { continue }
-        if p.tracks.get_view(c.rec.track) is .Some(t) {
-            if !t.rec.deleted && c.rec.end() > end { end = c.rec.end() }
-        }
-    }
-    (end + BAR - 1) / BAR
+    (std.num.max(p.song_end(), 1) + BAR - 1) / BAR
 }
 
-/// Bars the timeline shows: eight, and four more each time the last bar shown is taken.
-pub fn shown_bars(p: stem.model.Project) -> u64 {
-    let used = loop_bars(p)
-    if used < 8 { 8 } else { std.num.min(BARS, (used / 4 + 1) * 4) }
-}
-
-/// Which sixteenths of `clip` start a note, whatever its pitch: the clip's picture on the timeline.
-pub fn clip_steps(p: stem.model.Project, clip: stem.model.Id) -> [bool; 16] {
-    let steps: [bool; 16] = [false; 16]
-    for s in p.notes.values_view() {
-        if !s.rec.deleted && s.rec.clip == clip && s.rec.start / STEP < 16 { steps[s.rec.start / STEP] = true }
-    }
-    steps
-}
-
-/// The number of bars from the first to the end of the last clip: the slots past it are empty road.
+/// The number of bars from the first to the end of the last clip: past it is empty road.
 pub fn used_bars(p: stem.model.Project) -> u64 { loop_bars(p) }
 
-/// The first bar of `track` with nothing in it: no clip, or a clip with no notes.
-pub fn first_free_bar(p: stem.model.Project, track: stem.model.Id) -> Option<u64> {
-    for bar in 0..BARS {
-        match clip_at(p, track, bar) {
-            .Some(c) => if notes_in(p, c) == 0 { return .Some(bar) },
-            .None => return .Some(bar),
+/// Bars the timeline has room for: eight, and four more each time the last is taken.
+pub fn song_room(p: stem.model.Project) -> u64 {
+    let used = loop_bars(p)
+    if used < 8 { 8 } else { std.num.min(SONG_BARS, (used / 4 + 1) * 4) }
+}
+
+/// Bars the timeline shows at once: 8, 12 or 16. A longer song is shown a page at a time.
+pub fn shown_bars(p: stem.model.Project) -> u64 { std.num.min(BARS, song_room(p)) }
+
+/// How many pages of `BARS` bars the timeline has.
+pub fn pages(p: stem.model.Project) -> u64 { (song_room(p) + BARS - 1) / BARS }
+
+/// The first bar (from 0) of the page showing.
+pub fn page_from(s: State) -> u64 { std.num.min(s.page, pages(s.session.replica.project) - 1) * BARS }
+
+/// Turns to the page that holds the start of `clip`.
+priv fn reveal(mut s: State, clip: stem.model.Id) {
+    if s.session.replica.project.live_clip(clip) is .Some(c) { s.page = c.start / BAR / BARS }
+}
+
+/// Where the notes of `clip` start, in ticks from its start: those before `upto`, in order,
+/// each tick once. The clip's picture on the timeline.
+pub fn clip_ticks(p: stem.model.Project, clip: stem.model.Id, upto: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in p.clip_notes(clip) {
+        if n.1.start >= upto { continue }
+        if out.len() > 0 && out[out.len() - 1] == n.1.start { continue }
+        out.push(n.1.start)
+    }
+    out
+}
+
+/// The track and bar (from 0) a live clip on a live track starts in.
+pub fn clip_place(p: stem.model.Project, clip: stem.model.Id) -> Option<(stem.model.Id, u64)> {
+    match p.live_clip(clip) {
+        .Some(c) => .Some((c.track, c.start / BAR)),
+        .None => .None,
+    }
+}
+
+/// An id no clip has, for asking `Project.overlaps` about a clip that is not made yet.
+priv const NO_CLIP: stem.model.Id = stem.model.Id { client: 0, seq: 0 }
+
+/// Whether `rec` may sit where it says: inside the song and over no other clip of its track.
+pub fn clip_fits(p: stem.model.Project, clip: Option<stem.model.Id>, rec: stem.model.ClipRec) -> bool {
+    rec.end() <= SONG_TICKS && !p.overlaps(clip ?? NO_CLIP, rec)
+}
+
+/// The start nearest `want`, on the grid of `unit` ticks, at which `rec` fits on its track.
+/// Of two as near, the earlier.
+pub fn nearest_free(p: stem.model.Project, clip: Option<stem.model.Id>, rec: stem.model.ClipRec, want: u64, unit: u64) -> Option<u64> requires unit > 0 {
+    let base = (std.num.min(want, SONG_TICKS) + unit / 2) / unit * unit
+    for d in 0..SONG_TICKS / unit + 1 {
+        if base >= d * unit {
+            let start = base - d * unit
+            if clip_fits(p, clip, stem.model.ClipRec { start, ..rec }) { return .Some(start) }
+        }
+        if d > 0 {
+            let start = base + d * unit
+            if clip_fits(p, clip, stem.model.ClipRec { start, ..rec }) { return .Some(start) }
         }
     }
     .None
 }
 
-/// The track and bar of a live clip on a live track.
-pub fn clip_place(p: stem.model.Project, clip: stem.model.Id) -> Option<(stem.model.Id, u64)> {
-    let .Some(c) = p.clips.get_view(clip) else { return .None }
-    if c.rec.deleted { return .None }
-    let .Some(t) = p.tracks.get_view(c.rec.track) else { return .None }
-    if t.rec.deleted { return .None }
-    .Some((c.rec.track, c.rec.start / BAR))
+/// The first start at or after `from`, going up in `unit` ticks, at which `rec` fits.
+pub fn next_free(p: stem.model.Project, clip: Option<stem.model.Id>, rec: stem.model.ClipRec, from: u64, unit: u64) -> Option<u64> requires unit > 0 {
+    let start = from
+    while start + rec.len() <= SONG_TICKS {
+        if clip_fits(p, clip, stem.model.ClipRec { start, ..rec }) { return .Some(start) }
+        start += unit
+    }
+    .None
 }
 
+/// The last start at or before `from`, going down in `unit` ticks, at which `rec` fits.
+pub fn prev_free(p: stem.model.Project, clip: Option<stem.model.Id>, rec: stem.model.ClipRec, from: u64, unit: u64) -> Option<u64> requires unit > 0 {
+    let start = from
+    loop {
+        if clip_fits(p, clip, stem.model.ClipRec { start, ..rec }) { return .Some(start) }
+        if start < unit { return .None }
+        start -= unit
+    }
+}
+
+/// The clip a press on an empty place of `lane` makes: it starts on the grid line before
+/// `tick`, or where the clip before it ends if that is later, and is one bar of sixteenths
+/// or as many as fit before the next clip. `.None` over a clip, or with no room for a step.
+pub fn new_place(lane: Vec<(stem.model.Id, stem.model.ClipRec)>, track: stem.model.Id, tick: u64, unit: u64) -> Option<stem.model.ClipRec> requires unit > 0 {
+    if tick >= SONG_TICKS { return .None }
+    let start = tick / unit * unit
+    let next = SONG_TICKS
+    for c in lane {
+        if c.1.start <= tick && tick < c.1.end() { return .None }
+        if c.1.end() <= tick && c.1.end() > start { start = c.1.end() }
+        if c.1.start > tick && c.1.start < next { next = c.1.start }
+    }
+    let steps = std.num.min(NEW_STEPS, (next - start) / STEP)
+    if steps == 0 { .None } else { .Some(stem.model.ClipRec { track, start, steps: steps.to_u8() }) }
+}
+
+/// The track a clip of `from` lands on when it is dragged `rows` lanes down (up, if
+/// negative): the track there if it is of the same kind, else its own.
+priv fn track_rows_away(p: stem.model.Project, from: stem.model.Id, rows: i32) -> stem.model.Id {
+    let all = tracks(p)
+    let .Some(here) = all.find_index { r => r.id == from } else { return from }
+    let to = here.to_i64() + rows.to_i64()
+    if to < 0 || to >= all.len().to_i64() { return from }
+    let there = all[to.to_u64()]
+    if there.kind == all[here].kind { there.id } else { from }
+}
+
+/// Where a drag has got to with the pointer at `tick`, `rows` lanes from the one pressed.
+priv fn drag_to(p: stem.model.Project, d: ClipDrag, tick: u64, rows: i32, slop: u64, unit: u64) -> ClipDrag {
+    let far = if tick > d.at { tick - d.at } else { d.at - tick }
+    let moved = d.moved || far > slop || (rows != 0 && d.grip is .Body)
+    if !moved { return d }
+    let by = tick.to_i64() - d.at.to_i64()
+    match d.grip {
+        .Body => {
+            let want = std.num.max(d.before.start.to_i64() + by, 0i64).to_u64()
+            let rec = stem.model.ClipRec { track: track_rows_away(p, d.before.track, rows), ..d.before }
+            // No room on the lane under the pointer: it stays on its own.
+            let there = nearest_free(p, d.clip, rec, want, unit)
+            let on = if there is .Some(_) { rec } else { d.before }
+            let start = if there is .Some(_) { there } else { nearest_free(p, d.clip, d.before, want, unit) }
+            match start {
+                .Some(at) => ClipDrag { now: stem.model.ClipRec { start: at, ..on }, moved, ..d },
+                .None => ClipDrag { now: d.before, moved, ..d },
+            }
+        }
+        .Edge => {
+            let step = d.before.step().to_i64()
+            let want = (d.before.len().to_i64() + by + step / 2) / step
+            let steps = std.num.clamp(want, stem.model.STEPS_LEAST.to_i64(), stem.model.STEPS_MOST.to_i64()).to_u64()
+            // It grows only as far as the next clip. Shorter is always allowed.
+            while steps > d.before.count() && !clip_fits(p, d.clip, stem.model.ClipRec { steps: steps.to_u8(), ..d.before }) { steps -= 1 }
+            ClipDrag { now: stem.model.ClipRec { steps: steps.to_u8(), ..d.before }, moved, ..d }
+        }
+        .Fresh => match new_place(lane_clips(p, d.before.track), d.before.track, tick, unit) {
+            .Some(rec) => ClipDrag { now: rec, lands: true, moved, ..d },
+            .None => ClipDrag { lands: false, moved, ..d },
+        },
+    }
+}
+
+/// Drops a press on a lane that was never let go: nothing was written, so nothing changes.
+priv fn end_clip_drag(mut s: State) { s.clip_drag = .None }
+
+/// A pointer on `track`'s lane, at `tick` of the timeline and `rows` lanes below the one
+/// pressed. `grip` is how many ticks of a clip's right end take hold of its edge, `slop`
+/// how many the pointer moves before a press is a drag; `beat` snaps starts to the beat.
+///
+/// A press on a clip selects it, which opens it. Dragged, it moves along its lane, and to
+/// the lane under the pointer if that track is of its kind; by its right edge it gains and
+/// loses steps. A press on an empty place makes a clip there when it is let go. A clip
+/// never lands over another: it settles on the nearest free place. The move, the new
+/// length or the new clip is written once, when the pointer is let go.
+priv fn lane_pointer(mut s: State, track: stem.model.Id, phase: LanePhase, tick: u64, rows: i32, grip: u64, slop: u64, beat: bool, player: std.sync.Mutex<stem.engine.Player>) {
+    let unit = if beat { BEAT } else { BAR }
+    if phase is .Cancel {
+        s.clip_drag = .None
+        return
+    }
+    if phase is .Down {
+        s.clip_drag = .None
+        let p = s.session.replica.project
+        match p.tracks.get_view(track) {
+            .Some(t) => if t.rec.deleted { return },
+            .None => return,
+        }
+        match clip_under(p, track, tick) {
+            .Some(id) => {
+                let .Some(rec) = p.live_clip(id) else { return }
+                let edge = tick + std.num.min(grip, rec.len() / 3) >= rec.end()
+                s.clip_drag = .Some(ClipDrag { clip: .Some(id), grip: if edge { ClipGrip.Edge } else { ClipGrip.Body }, at: tick, before: rec, now: rec })
+                select(mut s, .Some(id))
+            }
+            .None => {
+                let blank = stem.model.ClipRec { track, start: tick / unit * unit }
+                s.clip_drag = .Some(match new_place(lane_clips(p, track), track, tick, unit) {
+                    .Some(rec) => ClipDrag { clip: .None, grip: .Fresh, at: tick, before: rec, now: rec },
+                    .None => ClipDrag { clip: .None, grip: .Fresh, at: tick, before: blank, now: blank, lands: false },
+                })
+            }
+        }
+        return
+    }
+    let .Some(held) = s.clip_drag else { return }
+    let d = drag_to(s.session.replica.project, held, tick, rows, slop, unit)
+    if phase is .Move {
+        s.clip_drag = .Some(d)
+        return
+    }
+    s.clip_drag = .None
+    match d.clip {
+        .Some(id) => {
+            // From the clip as it stands, so what someone else changed meanwhile is carried.
+            let .Some(was) = s.session.replica.project.live_clip(id) else { return }
+            let next = stem.model.ClipRec { track: d.now.track, start: d.now.start, steps: d.now.steps, ..was }
+            if !d.moved || next == was { return }
+            edit(mut s, .Clip { id, rec: next })
+            select(mut s, .Some(id))
+            resync(s, player)
+        }
+        .None => {
+            if !d.lands { return }
+            let id = s.session.replica.fresh_id()
+            edit(mut s, .Clip { id, rec: d.now })
+            select(mut s, .Some(id))
+            resync(s, player)
+        }
+    }
+}
+
+/// The clip as the timeline should draw it: where a drag has it, else where it is.
+pub fn clip_shown(s: State, id: stem.model.Id, rec: stem.model.ClipRec) -> stem.model.ClipRec {
+    match s.clip_drag {
+        .Some(d) => if d.moved && d.clip == .Some(id) { d.now } else { rec },
+        .None => rec,
+    }
+}
+
+/// A press on a bar of a track's lane: selects the clip there, or makes one.
+priv fn press_bar(mut s: State, track: stem.model.Id, bar: u64, player: std.sync.Mutex<stem.engine.Player>) {
+    match clip_under(s.session.replica.project, track, bar * BAR) {
+        .Some(id) => select(mut s, .Some(id)),
+        .None => {
+            let .Some(rec) = new_place(lane_clips(s.session.replica.project, track), track, bar * BAR, BAR) else { return }
+            let id = s.session.replica.fresh_id()
+            edit(mut s, .Clip { id, rec })
+            select(mut s, .Some(id))
+            resync(s, player)
+        }
+    }
+}
+
+/// Moves the selected clip: left or right to the next free place on the grid (the bar, or
+/// the beat), up or down to the nearest track of its kind, at the nearest free place there.
+priv fn nudge(mut s: State, dir: Dir, beat: bool, player: std.sync.Mutex<stem.engine.Player>) {
+    let .Some(clip) = s.selected else { return }
+    let p = s.session.replica.project
+    let .Some(rec) = p.live_clip(clip) else { return }
+    let unit = if beat { BEAT } else { BAR }
+    let to: Option<stem.model.ClipRec> = match dir {
+        .Left => if rec.start == 0 { .None } else {
+            match prev_free(p, .Some(clip), rec, (rec.start - 1) / unit * unit, unit) {
+                .Some(start) => .Some(stem.model.ClipRec { start, ..rec }),
+                .None => .None,
+            }
+        },
+        .Right => match next_free(p, .Some(clip), rec, rec.start / unit * unit + unit, unit) {
+            .Some(start) => .Some(stem.model.ClipRec { start, ..rec }),
+            .None => .None,
+        },
+        .Up | .Down => {
+            let all = tracks(p)
+            let .Some(here) = all.find_index { r => r.id == rec.track } else { return }
+            let found: Option<stem.model.Id> = .None
+            let i = here
+            loop {
+                if dir is .Up {
+                    if i == 0 { break }
+                    i -= 1
+                } else {
+                    i += 1
+                    if i >= all.len() { break }
+                }
+                if all[i].kind == all[here].kind {
+                    found = .Some(all[i].id)
+                    break
+                }
+            }
+            let .Some(track) = found else { return }
+            let there = stem.model.ClipRec { track, ..rec }
+            if clip_fits(p, .Some(clip), there) { .Some(there) } else {
+                match nearest_free(p, .Some(clip), there, rec.start, unit) {
+                    .Some(start) => .Some(stem.model.ClipRec { start, ..there }),
+                    .None => .None,
+                }
+            }
+        }
+    }
+    let .Some(next) = to else { return }
+    edit(mut s, .Clip { id: clip, rec: next })
+    select(mut s, .Some(clip))
+    resync(s, player)
+}
+
+/// Gives the selected clip `by` more steps, or takes them away: never fewer than one, never
+/// more than 64, and never into the next clip.
+priv fn stretch(mut s: State, by: i32, player: std.sync.Mutex<stem.engine.Player>) {
+    let .Some(clip) = s.selected else { return }
+    let p = s.session.replica.project
+    let .Some(rec) = p.live_clip(clip) else { return }
+    let want = std.num.clamp(rec.count().to_i64() + by.to_i64(), stem.model.STEPS_LEAST.to_i64(), stem.model.STEPS_MOST.to_i64()).to_u64()
+    let steps = want
+    while steps > rec.count() && !clip_fits(p, .Some(clip), stem.model.ClipRec { steps: steps.to_u8(), ..rec }) { steps -= 1 }
+    if steps == rec.count() { return }
+    let edits = p.set_steps_edits(clip, steps)
+    edit_many(mut s, move edits)
+    resync(s, player)
+}
+
+/// Copies the selected clip into the next free place after itself: straight after it, or
+/// after the first clip beyond it that leaves room.
+priv fn duplicate(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
+    let .Some(clip) = s.selected else { return }
+    let p = s.session.replica.project
+    let .Some(rec) = p.live_clip(clip) else { return }
+    let lane = lane_clips(p, rec.track)
+    let to: Option<u64> = if clip_fits(p, .None, stem.model.ClipRec { start: rec.end(), ..rec }) { .Some(rec.end()) } else { .None }
+    for c in lane {
+        let start = c.1.end()
+        if start <= rec.end() || !clip_fits(p, .None, stem.model.ClipRec { start, ..rec }) { continue }
+        let sooner = match to {
+            .Some(t) => start < t,
+            .None => true,
+        }
+        if sooner { to = .Some(start) }
+    }
+    let .Some(dest) = to else {
+        s.status = W_NO_ROOM_AFTER
+        return
+    }
+    let copy = s.session.replica.fresh_id()
+    let bodies: Vec<stem.model.Body> = [.Clip { id: copy, rec: stem.model.ClipRec { start: dest, ..rec } }]
+    for n in p.clip_notes(clip) {
+        let id = s.session.replica.fresh_id()
+        bodies.push(.Note { id, rec: stem.model.NoteRec { clip: copy, ..n.1 } })
+    }
+    edit_many(mut s, move bodies)
+    s.pending_line = words_duplicated(track_name(s.session.replica.project, rec.track), dest)
+    select(mut s, .Some(copy))
+    resync(s, player)
+}
+
+priv fn delete_clip(mut s: State, id: stem.model.Id, player: std.sync.Mutex<stem.engine.Player>) {
+    let gone: Option<stem.model.ClipRec> = match s.session.replica.project.clips.get_view(id) {
+        .Some(c) => .Some(stem.model.ClipRec { deleted: true, ..c.rec }),
+        .None => .None,
+    }
+    if gone is .Some(rec) { edit(mut s, .Clip { id, rec }) }
+    s.selected = .None
+    resync(s, player)
+}
+
+/// The clip on `track` nearest to `tick`: the one over it, else the one that starts nearest.
+priv fn nearest_clip(p: stem.model.Project, track: stem.model.Id, tick: u64) -> Option<stem.model.Id> {
+    if clip_under(p, track, tick) is .Some(c) { return .Some(c) }
+    let found: Option<(stem.model.Id, u64)> = .None
+    for c in lane_clips(p, track) {
+        let far = if c.1.start > tick { c.1.start - tick } else { tick - c.1.start }
+        let nearer = match found {
+            .Some(f) => far < f.1,
+            .None => true,
+        }
+        if nearer { found = .Some((c.0, far)) }
+    }
+    match found {
+        .Some(f) => .Some(f.0),
+        .None => .None,
+    }
+}
+
+/// The arrows: left and right to the clip before and after on the track, up and down to
+/// the track above and below, and the clip nearest there.
+priv fn arrow(mut s: State, dir: Dir) {
+    let rows = tracks(s.session.replica.project)
+    if rows.len() == 0 { return }
+    let here: Option<(stem.model.Id, stem.model.ClipRec)> = match s.selected {
+        .Some(clip) => match s.session.replica.project.live_clip(clip) {
+            .Some(c) => .Some((clip, c)),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let on: Option<stem.model.Id> = match here {
+        .Some((id, _)) => .Some(id),
+        .None => .None,
+    }
+    let (track, at) = match here {
+        .Some((_, c)) => (c.track, c.start),
+        .None => match armed_track(s) {
+            .Some((t, _)) => (t, 0u64),
+            .None => {
+                // Nothing selected: any arrow starts at the top.
+                s.armed = .Some(rows[0].id)
+                select(mut s, nearest_clip(s.session.replica.project, rows[0].id, 0))
+                return
+            }
+        },
+    }
+    match dir {
+        .Left | .Right => {
+            let .Some(clip) = on else {
+                select(mut s, nearest_clip(s.session.replica.project, track, 0))
+                return
+            }
+            let lane = lane_clips(s.session.replica.project, track)
+            let .Some(i) = lane.find_index { c => c.0 == clip } else { return }
+            if dir is .Left && i > 0 { select(mut s, .Some(lane[i - 1].0)) }
+            if dir is .Right && i + 1 < lane.len() { select(mut s, .Some(lane[i + 1].0)) }
+        }
+        .Up | .Down => {
+            let .Some(row) = rows.find_index { r => r.id == track } else { return }
+            if dir is .Up && row == 0 { return }
+            if dir is .Down && row + 1 >= rows.len() { return }
+            let next = rows[if dir is .Up { row - 1 } else { row + 1 }].id
+            s.armed = .Some(next)
+            s.selected = nearest_clip(s.session.replica.project, next, at)
+            if s.selected is .Some(id) { reveal(mut s, id) }
+        }
+    }
+}
+
+/// What a key does to the selected clip, if it is one of the timeline's: ⌥ with an arrow
+/// moves it (with ⇧, by a beat), ⌘ with ← and → takes and gives a step (with ⇧, four),
+/// ⌘⌫ deletes it. No bare letter: the home row plays.
+pub fn timeline_key(key: ui.KeyIn, mods: ui.Mods) -> Option<Msg> {
+    if mods.ctrl || mods.cmd == mods.opt { return .None }
+    if mods.opt {
+        return match key {
+            ui.KeyIn.Left => .Some(Msg.NudgeClip { dir: .Left, beat: mods.shift }),
+            ui.KeyIn.Right => .Some(Msg.NudgeClip { dir: .Right, beat: mods.shift }),
+            ui.KeyIn.Up => if mods.shift { .None } else { .Some(Msg.NudgeClip { dir: .Up, beat: false }) },
+            ui.KeyIn.Down => if mods.shift { .None } else { .Some(Msg.NudgeClip { dir: .Down, beat: false }) },
+            _ => .None,
+        }
+    }
+    match key {
+        ui.KeyIn.Left => .Some(Msg.StretchClip { steps: if mods.shift { -4 } else { -1 } }),
+        ui.KeyIn.Right => .Some(Msg.StretchClip { steps: if mods.shift { 4 } else { 1 } }),
+        ui.KeyIn.Backspace | ui.KeyIn.Delete => if mods.shift { .None } else { .Some(Msg.DeleteSelected) },
+        _ => .None,
+    }
+}
+
+/// Where a kept note goes: the clip, and the tick in it.
+priv struct Landed { clip: stem.model.Id, start: u64, room: u64 }
+
+/// Keeps the last `bars` bars played on the selected track, with the timing they were
+/// played with: nothing is moved to the grid.
+///
+/// Played over the running loop, the notes land where they were heard. If those bars are
+/// free, they become one clip of that many bars. If not, each note goes into the clip
+/// that sounds where it was played, and a note played where there is no clip gets a new
+/// one-bar clip (shorter if the next clip is nearer).
+///
+/// Played with the transport stopped, there is no such place. The notes go into the open
+/// clip, from its start, if it is on this track and as long as the bars kept. Otherwise
+/// they become one clip of that many bars at the first free place at or after the open
+/// clip's bar (bar 1 with none open).
+///
+/// A clip with no notes counts as free, and is removed by the clip that takes its place.
 priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>, clock: std.sync.Atomic<u64>) {
     let .Some((track, kind)) = armed_track(s) else {
         s.status = W_KEEP_NO_TRACK
@@ -83,65 +558,95 @@ priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>
         s.status = w_nothing_played(name)
         return
     }
-    // Played against the transport, it lands where it was heard. Played with the transport
-    // stopped, it starts at the open clip, or the first bar with nothing in it.
-    let base: u64 = if kept.heard { 0 } else {
-        let open: Option<u64> = match s.selected {
-            .Some(clip) => match clip_place(s.session.replica.project, clip) {
-                .Some((t, bar)) => if t == track { .Some(bar) } else { .None },
-                .None => .None,
-            },
+    let p = s.session.replica.project
+    // The clips with notes are what is in the way; the empty ones give way.
+    let lane = lane_clips(p, track)
+    let full: Vec<(stem.model.Id, stem.model.ClipRec)> = []
+    for c in lane { if notes_in(p, c.0) > 0 { full.push(c) } }
+    let whole = stem.model.ClipRec { track, start: kept.from, steps: (kept.bars * NEW_STEPS).to_u8() }
+    let open: Option<(stem.model.Id, stem.model.ClipRec)> = match s.selected {
+        .Some(id) => match p.live_clip(id) {
+            .Some(c) => if c.track == track { .Some((id, c)) } else { .None },
             .None => .None,
+        },
+        .None => .None,
+    }
+    // One new clip for all of it, and where; or `.None` to put each note where it belongs.
+    let fresh: Option<u64> = if kept.heard {
+        if lane_free(full, whole) { .Some(kept.from) } else { .None }
+    } else {
+        let fits = match open {
+            .Some((_, c)) => whole.len() <= c.len(),
+            .None => false,
         }
-        let free: Option<u64> = match open {
-            .Some(bar) => .Some(bar),
-            .None => first_free_bar(s.session.replica.project, track),
-        }
-        match free {
-            .Some(bar) => bar,
-            .None => {
-                s.status = w_no_empty_bar(name)
+        if fits { .None } else {
+            let from = match open {
+                .Some((_, c)) => c.start / BAR * BAR,
+                .None => 0,
+            }
+            let found: Option<u64> = .None
+            let start = from
+            while start + whole.len() <= SONG_TICKS {
+                if lane_free(full, stem.model.ClipRec { start, ..whole }) {
+                    found = .Some(start)
+                    break
+                }
+                start += BAR
+            }
+            let .Some(at) = found else {
+                s.status = w_no_room(name)
                 return
             }
+            .Some(at)
         }
     }
     let bodies: Vec<stem.model.Body> = []
-    let clips: Vec<(u64, stem.model.Id)> = []
+    // The clips the notes may land in, as they will be once this is done.
+    let into: Vec<(stem.model.Id, stem.model.ClipRec)> = []
+    if fresh is .Some(start) {
+        let rec = stem.model.ClipRec { start, ..whole }
+        for c in lane {
+            if c.1.start < rec.end() && rec.start < c.1.end() { bodies.push(.Clip { id: c.0, rec: stem.model.ClipRec { deleted: true, ..c.1 } }) }
+        }
+        let id = s.session.replica.fresh_id()
+        bodies.push(.Clip { id, rec })
+        into.push((id, rec))
+    } else {
+        for c in lane { into.push(c) }
+    }
     let taken: Vec<(stem.model.Id, u8, u64)> = []
-    let first: Option<(u64, stem.model.Id)> = .None
+    let first: Option<(stem.model.Id, u64)> = .None
     for hit in kept.hits {
         // A pitch the editor has no row for (a MIDI keyboard plays them all) is kept on
         // the nearest row, so everything kept can be seen and edited.
-        let h = Hit { pitch: editor_pitch(kind, hit.pitch), ..hit }
-        let bar = base + h.bar
-        if bar >= BARS { continue }
-        let known = clips.find_index { c => c.0 == bar }
-        let clip = match known {
-            .Some(i) => clips[i].1,
-            .None => {
-                let id = match clip_at(s.session.replica.project, track, bar) {
-                    .Some(id) => id,
-                    .None => {
-                        let id = s.session.replica.fresh_id()
-                        bodies.push(.Clip { id, rec: stem.model.ClipRec { track, start: bar * BAR } })
-                        id
-                    }
+        let pitch = editor_pitch(kind, hit.pitch)
+        let to: Option<Landed> = match fresh {
+            .Some(_) => .Some(Landed { clip: into[0].0, start: hit.at, room: into[0].1.len() - std.num.min(hit.at, into[0].1.len()) }),
+            .None => if kept.heard { heard_in(mut s, mut into, mut bodies, track, kept.from + hit.at) } else {
+                match open {
+                    .Some((id, c)) => .Some(Landed { clip: id, start: hit.at, room: c.len() - std.num.min(hit.at, c.len()) }),
+                    .None => .None,
                 }
-                clips.push((bar, id))
-                id
-            }
+            },
         }
-        // One note per cell: playing the same step twice, or over what is there, adds nothing.
-        if note_at(s.session.replica.project, clip, h.pitch, h.step) is .Some(_) { continue }
-        if (taken.find_index { t => t.0 == clip && t.1 == h.pitch && t.2 == h.step }) is .Some(_) { continue }
-        taken.push((clip, h.pitch, h.step))
+        let .Some(l) = to else { continue }
+        // The same note played twice, or over itself, is one note.
+        let there = false
+        for n in s.session.replica.project.clip_notes(l.clip) { if n.1.pitch == pitch && n.1.start == l.start { there = true } }
+        if there || (taken.find_index { t => t.0 == l.clip && t.1 == pitch && t.2 == l.start }) is .Some(_) { continue }
+        taken.push((l.clip, pitch, l.start))
         let id = s.session.replica.fresh_id()
-        bodies.push(.Note { id, rec: stem.model.NoteRec { clip, pitch: h.pitch, vel: h.vel, start: h.step * STEP, len: h.len } })
+        bodies.push(.Note { id, rec: stem.model.NoteRec { clip: l.clip, pitch, vel: hit.vel, start: l.start, len: std.num.max(std.num.min(hit.len, l.room), 1) } })
+        let home = into.find_index { c => c.0 == l.clip }
+        let at = match home {
+            .Some(i) => into[i].1.start,
+            .None => 0,
+        }
         let earlier = match first {
-            .Some(f) => bar < f.0,
+            .Some(f) => at < f.1,
             .None => true,
         }
-        if earlier { first = .Some((bar, clip)) }
+        if earlier { first = .Some((l.clip, at)) }
     }
     s.capture.forget(track)
     let .Some(start) = first else {
@@ -150,102 +655,40 @@ priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>
     }
     let count = taken.len()
     edit_many(mut s, move bodies)
-    s.pending_line = words_kept(count, name, start.0 + 1)
-    select(mut s, .Some(start.1))
-    s.status = w_kept(count, name, start.0 + 1)
+    s.pending_line = words_kept(count, name, start.1)
+    select(mut s, .Some(start.0))
+    s.status = w_kept(count, name, start.1)
     resync(s, player)
 }
 
-priv fn duplicate(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
-    let .Some(clip) = s.selected else { return }
-    let .Some((track, bar)) = clip_place(s.session.replica.project, clip) else { return }
-    let .Some(src) = s.session.replica.project.clips.get_view(clip) else { return }
-    let rec = src.rec
-    let to: Option<u64> = .None
-    for b in bar + 1..BARS {
-        if clip_at(s.session.replica.project, track, b) is .None {
-            to = .Some(b)
-            break
+/// Whether `rec` lies over none of `clips`.
+priv fn lane_free(clips: Vec<(stem.model.Id, stem.model.ClipRec)>, rec: stem.model.ClipRec) -> bool {
+    if rec.end() > SONG_TICKS { return false }
+    for c in clips { if c.1.start < rec.end() && rec.start < c.1.end() { return false } }
+    true
+}
+
+/// The clip of `into` that sounds at `tick` of the timeline, for a note heard there. Where
+/// there is none, one is made (and joins `into` and `bodies`).
+priv fn heard_in(mut s: State, mut into: Vec<(stem.model.Id, stem.model.ClipRec)>, mut bodies: Vec<stem.model.Body>, track: stem.model.Id, tick: u64) -> Option<Landed> {
+    let found: Option<(stem.model.Id, stem.model.ClipRec)> = .None
+    for c in into {
+        if c.1.start > tick || tick >= c.1.end() { continue }
+        let later = match found {
+            .Some(f) => c.1.start > f.1.start || (c.1.start == f.1.start && c.0 < f.0),
+            .None => true,
         }
+        if later { found = .Some(c) }
     }
-    let .Some(dest) = to else {
-        s.status = W_NO_BAR_AFTER
-        return
-    }
-    let notes: Vec<stem.model.NoteRec> = []
-    for n in s.session.replica.project.notes.values_view() {
-        if !n.rec.deleted && n.rec.clip == clip { notes.push(n.rec) }
-    }
-    let copy = s.session.replica.fresh_id()
-    let bodies: Vec<stem.model.Body> = [.Clip { id: copy, rec: stem.model.ClipRec { start: dest * BAR, ..rec } }]
-    for n in notes {
+    if found is .None {
+        let .Some(rec) = new_place(into, track, tick, BAR) else { return .None }
         let id = s.session.replica.fresh_id()
-        bodies.push(.Note { id, rec: stem.model.NoteRec { clip: copy, ..n } })
+        bodies.push(.Clip { id, rec })
+        into.push((id, rec))
+        found = .Some((id, rec))
     }
-    edit_many(mut s, move bodies)
-    s.pending_line = words_duplicated(track_name(s.session.replica.project, track), dest + 1)
-    select(mut s, .Some(copy))
-    resync(s, player)
-}
-
-/// The clip on `track` nearest to `bar`.
-priv fn nearest_clip(p: stem.model.Project, track: stem.model.Id, bar: u64) -> Option<stem.model.Id> {
-    for d in 0..BARS {
-        if bar >= d { if clip_at(p, track, bar - d) is .Some(c) { return .Some(c) } }
-        if bar + d < BARS { if clip_at(p, track, bar + d) is .Some(c) { return .Some(c) } }
-    }
-    .None
-}
-
-priv fn arrow(mut s: State, dir: Dir) {
-    let rows = tracks(s.session.replica.project)
-    if rows.len() == 0 { return }
-    let here: Option<(stem.model.Id, u64)> = match s.selected {
-        .Some(clip) => clip_place(s.session.replica.project, clip),
-        .None => .None,
-    }
-    let (track, bar, on_clip) = match here {
-        .Some((t, b)) => (t, b, true),
-        .None => match armed_track(s) {
-            .Some((t, _)) => (t, 0u64, false),
-            .None => {
-                // Nothing selected: any arrow starts at the top.
-                s.armed = .Some(rows[0].id)
-                select(mut s, nearest_clip(s.session.replica.project, rows[0].id, 0))
-                return
-            }
-        },
-    }
-    match dir {
-        .Left | .Right => {
-            if !on_clip {
-                select(mut s, nearest_clip(s.session.replica.project, track, 0))
-                return
-            }
-            let b = bar
-            loop {
-                if dir is .Left {
-                    if b == 0 { break }
-                    b -= 1
-                } else {
-                    b += 1
-                    if b >= BARS { break }
-                }
-                if clip_at(s.session.replica.project, track, b) is .Some(c) {
-                    select(mut s, .Some(c))
-                    break
-                }
-            }
-        }
-        .Up | .Down => {
-            let .Some(row) = rows.find_index { r => r.id == track } else { return }
-            if dir is .Up && row == 0 { return }
-            if dir is .Down && row + 1 >= rows.len() { return }
-            let next = rows[if dir is .Up { row - 1 } else { row + 1 }].id
-            s.armed = .Some(next)
-            s.selected = nearest_clip(s.session.replica.project, next, bar)
-        }
-    }
+    let .Some((id, c)) = found else { return .None }
+    .Some(Landed { clip: id, start: tick - c.start, room: c.end() - tick })
 }
 
 /// What the capture strip shows of what would be kept: which 16ths of the last bar played
@@ -260,9 +703,9 @@ pub fn capture_preview(s: State) -> Heard {
     let span = loop_bars(s.session.replica.project) * BAR
     let kept = s.capture.keep(track, 4, now, span)
     let bars: [bool; 16] = [false; 16]
-    for h in kept.hits { if h.bar < 16 { bars[h.bar] = true } }
+    for h in kept.hits { if h.at / BAR < 16 { bars[h.at / BAR] = true } }
     for b in bars { if b { out.bars += 1 } }
-    for h in s.capture.keep(track, 1, now, span).hits { if h.step < 16 { out.steps[h.step] = true } }
+    for h in s.capture.keep(track, 1, now, span).hits { out.steps[std.num.min((h.at + STEP / 2) / STEP, 15)] = true }
     out
 }
 
@@ -273,27 +716,4 @@ pub fn open_track(mut s: State, n: u64) {
     let row = rows[std.num.min(n, rows.len() - 1)].id
     s.armed = .Some(row)
     s.selected = nearest_clip(s.session.replica.project, row, 0)
-}
-
-/// A press on a bar of a track's lane: selects the clip there, or makes one.
-priv fn press_bar(mut s: State, track: stem.model.Id, bar: u64, player: std.sync.Mutex<stem.engine.Player>) {
-    match clip_at(s.session.replica.project, track, bar) {
-        .Some(id) => select(mut s, .Some(id)),
-        .None => {
-            let id = s.session.replica.fresh_id()
-            edit(mut s, .Clip { id, rec: stem.model.ClipRec { track, start: bar * BAR } })
-            select(mut s, .Some(id))
-            resync(s, player)
-        }
-    }
-}
-
-priv fn delete_clip(mut s: State, id: stem.model.Id, player: std.sync.Mutex<stem.engine.Player>) {
-    let gone: Option<stem.model.ClipRec> = match s.session.replica.project.clips.get_view(id) {
-        .Some(c) => .Some(stem.model.ClipRec { deleted: true, ..c.rec }),
-        .None => .None,
-    }
-    if gone is .Some(rec) { edit(mut s, .Clip { id, rec }) }
-    s.selected = .None
-    resync(s, player)
 }
