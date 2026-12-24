@@ -64,6 +64,9 @@ there, never a one-off value. Every string is in `app/words.blood` (see Words be
 | `LAMP` / `RING` / `MINI_H` | 9 / 2 / 8 | Lamps; rings, playheads and levels; a clip's picture of its notes |
 | `ROUND_SMALL` | 28 | The face of Mute and Solo |
 | `HOLE_D` / `HOLE_DRUM_D` | 16 / 22 | A hole of the synth grid; of the drum grid |
+| `GRID_MARK` / `GRID_MARK_OVER` | `MUTED` / 16 | The line down the middle of a step that holds a note off the grid; the most it stands taller than the hole |
+| `VALUE_W` / `VALUE_WIDE_W` | 36 / 44 | A value in the editor's controls; one that may be a word (`Mixed`) |
+| `ED_FOLD_H` | 800 | A window shorter than this opens the editor with its tab's row folded |
 | `GROOVE_H` / `THUMB_W` / `THUMB_H` | 4 / 4 / 14 | A fader's groove and its cap |
 | `LEGEND_H` | 16 | The line under a face control: its label and key cap |
 | `DISABLED` / `HOVER` / `PRESSED` / `NOW` / `TICK` | 0.45 / 0.08 / 0.16 / 0.28 / 0.7 | State strengths; the step under the playhead; note ticks on a clip |
@@ -203,10 +206,15 @@ row, so each group is measured first. A control that would do nothing is disable
 grid has a column per step: `CELLS_LEAST` (16) columns' width at least, cells no narrower
 than `CELL_MIN`, then pages, turned by ‹ › in the ruler's gutter (the ruler is `TOUCH`
 tall then). Holes are `HOLE_D`, and `HOLE_SMALL_D` in cells under `HOLE_FROM_W`
-(`HOLE_DRUM_FROM_W` for drums). A note off the grid is drawn off the middle of its cell
-with the empty hole behind it; a note under 100% chance is an outlined hole filled from
+(`HOLE_DRUM_FROM_W` for drums). A note off the grid is drawn as far from the middle of
+its cell as it is from its step, in proportion (a quarter of a step late is a quarter of
+a cell right), over the step's empty hole and a `GRID_MARK` hairline down that hole's
+middle. A row is a stack for this: the tint of a selecting drag lowest, then the notes
+off the grid, then the cells (which take the press), then the row's name. A note under 100% chance is an outlined hole filled from
 the bottom; repeats are `REP_W` by `REP_H` marks under the hole; a selected note has the
-ink ring. The status line's far end says what a drag is setting, how many notes are
+ink ring. Selected notes whose chances differ read `Mixed`; each Repeats count one of
+them has is lit. In a window shorter than `ED_FOLD_H` the tab's row starts folded, with
+no tab lit, so about eight rows show at 900 by 700. The status line's far end says what a drag is setting, how many notes are
 selected, and how many lie past the clip's end. As built: `docs/SEQUENCER.md`, "Built on
 `s2-editor`".
 
@@ -272,10 +280,12 @@ Bindings that exist, and so are printed:
 | ⌘← ⌘→ | Move the selected clip a bar (⇧: a beat) | In the ruler's gutter, beside Move |
 | ⌘↑ ⌘↓ | Move it to the next track of its kind | Not printed |
 | ⌥⌘← ⌥⌘→ | One step shorter, longer (⇧: four) | In the ruler's gutter, beside Length; beside Steps (Grid) |
+| ⌥⌘↓ ⌥⌘↑ | The step size before, after | Beside Size (Grid) |
+| ⇧ and a press, a drag | Select a note or let go of it; select the notes crossed | Not printed |
 | ⌥← ⌥→ | Shift the clip's notes a step | In Left and Right (Move) |
 | ⌥↓ ⌥↑ | Transpose a note of the scale | In Down and Up (Move) |
-| ⇧⌥↓ ⇧⌥↑ | Transpose an octave | In Down and Up, By octave (Move) |
-| ⌘[ ⌘] | Half speed, double speed | In Half speed and Double speed (Time) |
+| ⇧⌥↓ ⇧⌥↑ | Transpose an octave | In Down and Up, Octave (Move) |
+| ⌘[ ⌘] | Halve speed, double speed | In Halve speed and Double speed (Time) |
 | ⇧⌘D | Double the clip | In Double clip (Time) |
 | ⌘U / ⇧⌘U | Quantize 100% / 50% | In 100% and 50% (Time) |
 | ⌘A | Select every note of the clip | In Select all (Notes) |
@@ -320,7 +330,11 @@ ask box would have undone the song. ⌘, is the one `View.key` left.
 - **Free positioning.** There is none. A playhead is a spacer and a line laid over each
   lane, and so is every clip: a row of the lane's stack that starts with a spacer.
 - **A drag that knows the modifiers.** `on_drag` does not report them, so the lanes use
-  `on_input`, which does, and keep the drag in `State.clip_drag`.
+  `on_input`, which does, and keep the drag in `State.clip_drag`. A cell of the step grid
+  has both: `on_input` hears the press first and takes it when Shift is held, and passes
+  any other on to `on_drag`.
+- **A shape across two nodes.** A cell cannot draw outside itself, so a note off the grid
+  is drawn in a layer under the row's cells, placed by a spacer.
 - **Hover or a cursor for part of a node.** A lane is one node, so a clip has no hover
   look and its right edge no resize cursor.
 - **Text on a canvas.** There is none; a clip carries no name.

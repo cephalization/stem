@@ -25,11 +25,12 @@ namespace stem
 //
 //   steps=N  size=1/8T    its step count; its step size, by name
 //   key=chromatic         its scale, by name in lower case
-//   tab=notes             the row of controls: grid, key, move, time, notes; tab=none folds it
+//   tab=notes             the row of controls: track, grid, key, move, time, notes; tab=none folds it
 //   double  page=N        doubles the clip; turns to the next page of N steps
 //   quantize  pick        quantizes fully; selects every note
 //   loose                 moves its notes off the grid, some early and some late
 //   dice                  gives some of its notes a chance and some repeats
+//   sweep                 a Shift-press held and dragged across the grid, not yet let go
 //
 // Development only, like the stub: nothing a person does sets it.
 
@@ -183,6 +184,18 @@ priv fn show_dice(mut s: State) {
     s.session.edit_all(move bodies)
 }
 
+/// A press that selects, held: down on the third row at step 3, dragged eight rows down
+/// and to step 13.
+priv fn show_sweep(mut s: State) -> Option<Msg> {
+    let .Some(clip) = s.selected else { return .None }
+    let .Some(c) = s.session.replica.project.live_clip(clip) else { return .None }
+    let rows = grid_rows(s, clip, c, kind_of(s.session.replica.project, c.track) is .Drums)
+    if rows.len() < 3 { return .None }
+    let pitch = rows[2]
+    s.ed.sweep = .Some(Sweep { pitch, step: 2, to: 2, add: true })
+    .Some(Msg.Ed { act: .Sweep { phase: .Move, pitch, step: 2, rows: 8, to: std.num.min(12u64, c.count() - 1), add: true } })
+}
+
 /// On a tick: takes the next step when it is due. Returns the message it stands for, if
 /// it is one; a step that is not a message has been done.
 pub fn show_next(mut s: State) -> Option<Msg> {
@@ -219,11 +232,12 @@ pub fn show_next(mut s: State) -> Option<Msg> {
     if std.text.starts_with(step, "tab=") {
         let name = step[4..step.len()]
         if name == "none" { return .Some(Msg.Ed { act: .TabClose }) }
-        let tab: EdTab = if name == "key" { .Key } else if name == "move" { .Move } else if name == "time" { .Time } else if name == "notes" { .Notes } else { .Grid }
+        let tab: EdTab = if name == "track" { .Track } else if name == "key" { .Key } else if name == "move" { .Move } else if name == "time" { .Time } else if name == "notes" { .Notes } else { .Grid }
         return .Some(Msg.Ed { act: .Tab { tab } })
     }
     if step == "double" { return .Some(Msg.Ed { act: .DoubleClip }) }
     if step == "quantize" { return .Some(Msg.Ed { act: .Quantize { strength: 100 } }) }
+    if step == "sweep" { return show_sweep(mut s) }
     if step == "pick" { return .Some(Msg.Ed { act: .PickAll }) }
     if step == "loose" { show_loose(mut s) }
     if step == "dice" { show_dice(mut s) }

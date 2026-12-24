@@ -298,6 +298,23 @@ Things that have already cost time here:
   Anything that lengthens a clip checks it; the step count goes through `stretch`.
 - A person's ledger line and a script's for the same action must read the same: write the
   line in `script/words.blood` and call it from `app/words_ledger.blood`.
+- A node may have both `v.on_drag` (first inside its block) and `v.on_input` (after it).
+  `on_input` hears the press first: `.Send` takes it and keeps the pointer until Up,
+  `.Pass` leaves it to the drag. That is how Shift picks between two gestures on a cell of
+  the step grid (`cell_reply`, `app/editor.blood`). Only the node that took the press
+  should answer the moves after: compare with what `update` stored.
+- In a `stack`, a later child lies over the earlier ones and takes the pointer for its
+  whole box, drawn on or not. Put what is pressed last, and draw under it only what needs
+  no press. An opaque background on an upper child hides the layers below it.
+- A node cannot draw outside its box. To draw across two cells, draw in a layer of the
+  row under the cells, placed by a leading spacer (`off_note`).
+- In a headless test `measure_text` in the `LABEL` face comes out wider than the text is
+  laid out, so a row packed by measuring (`pack_rows`) may wrap in a test and not in the
+  app. Look for the control on either line; check the real width in a screenshot.
+- To photograph one state without publishing a preview: start `build/stem-app` with
+  `STEM_HOME` in a temp dir and `STEM_SHOW`, wait four seconds, then
+  `screencapture -x -o -l "$(build/winid PID)" out.png`, as `shot` in `scripts/preview` does
+  (`swiftc -O -o build/winid scripts/winid.swift` once). The picture is one pixel a point.
 
 ## Rules of the codebase
 

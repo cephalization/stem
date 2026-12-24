@@ -128,22 +128,18 @@ priv fn step_ruler(s: State, mut v: ui.View<Msg>, c: stem.model.ClipRec, geo: Ge
 /// the clip's root, and whether it is outside the clip's scale (shown because it holds a note).
 priv struct RowSpec { pitch: u8, name: str, key: Option<str>, root: bool = false, outside: bool = false }
 
-/// One cell: a round hole in its middle, the whole cell what you press.
-///
-/// A note is a filled hole. It stands off the middle by how early (left) or late (right)
-/// it is, with the empty hole of the grid still showing behind it. A note that does not
-/// play every time is filled from the bottom only as far as its chance. A note struck
-/// more than once has a mark under it for each strike. A long note is a slot from its
-/// first hole to its last. A selected note wears a ring of ink.
-priv fn step_cell(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, c: stem.model.ClipRec, pitch: u8, step: u64, cell: Cell, geo: Geo, d: f32, hue: u32, here: bool) {
+/// How a cell's hole is painted: the hole's style (its ring and ground), the colour of a
+/// note there, of the empty hole, of whichever it is, and whether the note plays only
+/// some of the time.
+priv struct Face { hole: ui.StyleId, note: ui.Color, empty: ui.Color, fill: ui.Color, partly: bool }
+
+priv fn cell_face(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, c: stem.model.ClipRec, pitch: u8, step: u64, cell: Cell, hue: u32, here: bool) -> Face {
     let rest = rgb(if (step / group_steps(c)) % 2 == 0 { HOLE } else { HOLE_ALT })
     let lift = if here { NOW } else { 0.0 }
     // How hard a note plays is how solid it is.
     let note = ui.Color.over_srgb(ui.Color.over_srgb(rgb(HOLE), rgb(hue), vel_alpha(cell.vel)), rgb(TEXT), lift)
     let empty = ui.Color.over_srgb(rest, rgb(TEXT), lift)
     let fill = if cell.on { note } else { empty }
-    let over = ui.Color.over_srgb(fill, rgb(TEXT), HOVER)
-    let down = ui.Color.over_srgb(fill, rgb(TEXT), PRESSED)
     // A hole someone else just changed wears their colour as an outline that fades.
     let glow = glow_at(s, clip, pitch, step)
     let head = cell.on && cell.first
@@ -165,19 +161,130 @@ priv fn step_cell(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, c: stem.mo
         border: ring,
         clip_children: partly,
     })
+    Face { hole, note, empty, fill, partly }
+}
+
+/// The filled hole of a note: whole, or filled from the bottom as far as its chance.
+priv fn note_disc(mut v: ui.View<Msg>, f: Face, cell: Cell, d: f32) {
+    if f.partly {
+        let level = std.f32.round(d * cell.chance.to_f32() / 100.0)
+        v.col("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), justify: .End, style: f.hole }) { mut v =>
+            v.rect("level", ui.Box { h: .Fixed(std.f32.max(level, HAIR)), style: v.style(ui.Style { bg: .Some(f.note), inherit_hover: true, hover_bg: .Some(ui.Color.over_srgb(f.note, rgb(TEXT), HOVER)) }) })
+        }
+    } else {
+        v.rect("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), style: f.hole })
+    }
+}
+
+/// One mark for each time a note is struck, under its hole.
+priv fn rep_marks(mut v: ui.View<Msg>, cell: Cell, d: f32, hue: u32) {
+    let mark_w: f32 = if d >= HOLE_D { REP_W } else { REP_W - HAIR }
+    let marks = fill_style(mut v, hue)
+    v.col("c", ui.Box { w: .Fixed(d), align: .Center, gap: HAIR }) { mut v =>
+        // As much above the hole as below it, so the hole keeps the middle.
+        v.spacer("above", .Fixed(d), .Fixed(REP_H))
+        v.spacer("hole", .Fixed(d), .Fixed(d))
+        v.row("marks", ui.Box { w: .Hug, h: .Fixed(REP_H), gap: HAIR }) { mut v =>
+            for i in 0..cell.repeats.to_u64() { v.rect("m$i", ui.Box { w: .Fixed(mark_w), h: .Fixed(REP_H), style: marks }) }
+        }
+    }
+}
+
+/// How far right of the middle of its cell (left, if negative) a note `off` ticks off the
+/// grid is drawn: the same share of the cell's width as `off` is of a step, so a note
+/// half a step early would sit on the line between two cells. It stops short of the next
+/// cell's hole, and is never less than `OFF_LEAST`, so any note off the grid is seen to be.
+pub fn off_shift(off: i64, step: u64, cell_w: f32, d: f32) -> f32 {
+    if off == 0 { return 0.0 }
+    let most = std.f32.max(std.f32.min(cell_w / 2.0, cell_w - d), 0.0)
+    let least = std.f32.min(OFF_LEAST, most)
+    let by = off.to_f32() / std.num.max(step, 1u64).to_f32() * cell_w
+    if by < 0.0 { std.f32.clamp(by, 0.0 - most, 0.0 - least) } else { std.f32.clamp(by, least, most) }
+}
+
+/// A note off the grid, drawn under the row's cells, where it starts and not where its
+/// cells are: the shape it would have on the grid, moved by how early or late it is. The
+/// empty hole of its step shows behind it with a line down the middle: the grid, to read
+/// the note against. `col` is its first cell, counted from the first showing; `more` is
+/// how many cells after that it covers on this page.
+priv fn off_note(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, c: stem.model.ClipRec, pitch: u8, step: u64, col: u64, more: u64, cell: Cell, geo: Geo, d: f32, hue: u32, here: bool) {
+    let f = cell_face(s, mut v, clip, c, pitch, step, cell, hue, here)
+    let mid = (col.to_f32() + 0.5) * geo.cell_w
+    let width = geo.slots.to_f32() * geo.cell_w
+    let x = std.f32.clamp(mid + off_shift(cell.off, c.step(), geo.cell_w, d) - d / 2.0, 0.0, std.f32.max(width - d, 0.0))
+    v.stack_ix(step, ui.Box { h: .Fill }) { mut v =>
+        v.row("grid", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.spacer("lead", .Fixed(mid - d / 2.0), .Fixed(HAIR))
+            v.rect("hole", ui.Box { w: .Fixed(d), h: .Fixed(d), style: v.style(ui.Style { corners: .Circle, bg: .Some(f.empty) }) })
+        }
+        v.row("mark", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.spacer("lead", .Fixed(mid - HAIR / 2.0), .Fixed(HAIR))
+            v.rect("line", ui.Box { w: .Fixed(HAIR), h: .Fill, max_h: d + GRID_MARK_OVER, style: fill_style(mut v, GRID_MARK) })
+        }
+        // A long note is one slot from its first hole to its last, moved as a whole.
+        if more > 0 {
+            let long = std.f32.min(d + more.to_f32() * geo.cell_w, width - x)
+            v.row("under", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.spacer("lead", .Fixed(x), .Fixed(HAIR))
+                v.rect("bar", ui.Box { w: .Fixed(long), h: .Fixed(d), style: v.style(ui.Style { corners: .Capsule, bg: .Some(f.fill) }) })
+            }
+        }
+        v.row("top", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.spacer("lead", .Fixed(x), .Fixed(HAIR))
+            note_disc(mut v, f, cell, d)
+        }
+        if cell.repeats > 1 {
+            v.row("reps", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.spacer("lead", .Fixed(x), .Fixed(HAIR))
+                rep_marks(mut v, cell, d, hue)
+            }
+        }
+    }
+}
+
+/// What a pointer on a cell says when the press is one that selects: with Shift held, or
+/// any press while the Notes controls show (`pick`). Any other press is passed on, to
+/// make, remove or drag a note (`on_drag`). `held` is whether this cell's press is the
+/// one selecting now. The cell under the pointer is counted from the one pressed.
+priv fn cell_reply(e: ui.InputEvent, pitch: u8, step: u64, first: u64, last: u64, held: bool, pick: bool) -> ui.Reply<Msg> {
+    let phase: Option<SweepPhase> = match e.kind {
+        ui.InputKind.Down { button, .. } => if button is .Left && (pick || e.mods.shift) { .Some(.Down) } else { .None },
+        ui.InputKind.Move => if held { .Some(.Move) } else { .None },
+        ui.InputKind.Up { .. } => if held { .Some(.Up) } else { .None },
+        ui.InputKind.Cancel => if held { .Some(.Cancel) } else { .None },
+        _ => .None,
+    }
+    let .Some(now) = phase else { return .Pass }
+    let over = step.to_i64() + std.f32.floor(e.x / std.f32.max(e.rect.w, 1.0)).to_i64()
+    let to = std.num.clamp(over, first.to_i64(), last.to_i64()).to_u64()
+    let rows = std.f32.floor(e.y / std.f32.max(e.rect.h, 1.0)).to_i32()
+    .Send(Msg.Ed { act: .Sweep { phase: now, pitch, step, rows, to, add: e.mods.shift } })
+}
+
+/// One cell: a round hole in its middle, the whole cell what you press.
+///
+/// A note is a filled hole. A note that does not play every time is filled from the
+/// bottom only as far as its chance. A note struck more than once has a mark under it
+/// for each strike. A long note is a slot from its first hole to its last. A selected
+/// note wears a ring of ink. A note off the grid is not drawn here but under the cells
+/// (`off_note`); its cells still take the press.
+priv fn step_cell(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, c: stem.model.ClipRec, pitch: u8, step: u64, cell: Cell, geo: Geo, d: f32, hue: u32, here: bool) {
+    let f = cell_face(s, mut v, clip, c, pitch, step, cell, hue, here)
+    let over = ui.Color.over_srgb(f.fill, rgb(TEXT), HOVER)
+    let down = ui.Color.over_srgb(f.fill, rgb(TEXT), PRESSED)
+    let head = cell.on && cell.first
+    // A note off the grid whose first cell is on this page: drawn under the cells.
+    let loose = cell.on && cell.off != 0 && cell.head >= geo.first
     let joins_left = cell.on && !cell.first
     let joins_right = cell.on && !cell.last
-    // Where the note's hole starts in the cell: the middle, moved by how far off the grid
-    // the note is, as a share of half a step, and always enough to be seen.
     let room = std.f32.max((geo.cell_w - d) / 2.0, 0.0)
-    let lead: f32 = if head && cell.off != 0 {
-        let share = cell.off.to_f32() / (c.step().to_f32() / 2.0)
-        let by = std.f32.clamp(share * room, 0.0 - room, room)
-        let seen = if by < 0.0 { std.f32.min(by, 0.0 - std.f32.min(OFF_LEAST, room)) } else { std.f32.max(by, std.f32.min(OFF_LEAST, room)) }
-        room + seen
-    } else { room }
     let first = geo.first
     let last = geo.first + geo.shown - 1
+    let held = match s.ed.sweep {
+        .Some(w) => w.pitch == pitch && w.step == step,
+        .None => false,
+    }
+    let pick = picking(s)
     v.stack_ix(step, ui.Box { h: .Fill }) { mut v =>
         // A press makes or removes a note; dragged sideways it sets how long the note is,
         // and up or down how hard it plays. The cell under the pointer is counted from the
@@ -189,81 +296,79 @@ priv fn step_cell(s: State, mut v: ui.View<Msg>, clip: stem.model.Id, c: stem.mo
             let cancel = ev.kind is .Cancel
             .Some(Msg.StepDrag { clip, pitch, step, to, up, done: cancel || ev.kind is .End, cancel })
         }
-        // Behind a note that is off the grid, the grid's own hole.
-        if head && cell.off != 0 && !joins_right {
-            v.row("grid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.rect("hole", ui.Box { w: .Fixed(d), h: .Fixed(d), style: v.style(ui.Style { corners: .Circle, bg: .Some(empty) }) })
-            }
-        }
         // Where a long note carries on into the next cell or from the one before, a plain
         // bar as tall as a hole runs to that edge (plain shapes abut without a seam). The
         // hole at each end of the note lies over the end of the bar and rounds it.
-        if joins_left || joins_right {
-            let bar = v.style(ui.Style { bg: .Some(fill), inherit_hover: true, hover_bg: .Some(over), pressed_bg: .Some(down) })
+        if (joins_left || joins_right) && !loose {
+            let bar = v.style(ui.Style { bg: .Some(f.fill), inherit_hover: true, hover_bg: .Some(over), pressed_bg: .Some(down) })
             v.row("under", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                if !joins_left { v.spacer("lead", .Fixed(lead + d / 2.0), .Fixed(HAIR)) }
+                if !joins_left { v.spacer("lead", .Fixed(room + d / 2.0), .Fixed(HAIR)) }
                 v.rect("bar", ui.Box { h: .Fixed(d), style: bar })
                 if !joins_right { v.spacer("tail", .Fill, .Fixed(HAIR)) }
             }
         }
-        if head {
-            v.row("top", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                v.spacer("lead", .Fixed(lead), .Fixed(HAIR))
-                if partly {
-                    let level = std.f32.round(d * cell.chance.to_f32() / 100.0)
-                    v.col("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), justify: .End, style: hole }) { mut v =>
-                        v.rect("level", ui.Box { h: .Fixed(std.f32.max(level, HAIR)), style: v.style(ui.Style { bg: .Some(note), inherit_hover: true, hover_bg: .Some(ui.Color.over_srgb(note, rgb(TEXT), HOVER)) }) })
-                    }
-                } else {
-                    v.rect("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), style: hole })
-                }
-            }
-            // One mark for each time the note is struck, under its hole.
+        if loose {
+            // Drawn under the cells, where it starts.
+        } else if head {
+            v.row("top", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => note_disc(mut v, f, cell, d) }
             if cell.repeats > 1 {
-                let mark_w: f32 = if d >= HOLE_D { REP_W } else { REP_W - HAIR }
-                let marks = fill_style(mut v, hue)
-                v.row("reps", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                    v.spacer("lead", .Fixed(lead), .Fixed(HAIR))
-                    v.col("c", ui.Box { w: .Fixed(d), align: .Center, gap: HAIR }) { mut v =>
-                        // As much above the hole as below it, so the hole keeps the middle.
-                        v.spacer("above", .Fixed(d), .Fixed(REP_H))
-                        v.spacer("hole", .Fixed(d), .Fixed(d))
-                        v.row("marks", ui.Box { w: .Hug, h: .Fixed(REP_H), gap: HAIR }) { mut v =>
-                            for i in 0..cell.repeats.to_u64() { v.rect("m$i", ui.Box { w: .Fixed(mark_w), h: .Fixed(REP_H), style: marks }) }
-                        }
-                    }
-                }
+                v.row("reps", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => rep_marks(mut v, cell, d, hue) }
             }
         } else if !(joins_left && joins_right) {
             v.row("top", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.rect("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), style: hole })
+                v.rect("fill", ui.Box { w: .Fixed(d), h: .Fixed(d), style: f.hole })
             }
         }
     }
+    // A press that selects is heard first; any other is left to the drag above.
+    v.on_input { move e => cell_reply(e, pitch, step, first, last, held, pick) }
 }
 
 /// One row of the perforated grid: its name, the key that plays it, and a hole for each
-/// step showing. A press on its name selects its notes.
-priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, c: stem.model.ClipRec, hue: u32, drums: bool, row: RowSpec, notes: Vec<(stem.model.Id, stem.model.NoteRec)>, geo: Geo, w: f32) {
+/// step showing. A press on its name selects its notes. The row is a stack: notes off
+/// the grid lie under the cells, so one can be drawn across the line between two cells.
+priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, c: stem.model.ClipRec, hue: u32, drums: bool, row: RowSpec, notes: Vec<(stem.model.Id, stem.model.NoteRec)>, geo: Geo, w: f32, band: Option<Band>) {
     let now = now_step(s, c)
     let d = hole_d(drums, geo.cell_w)
     let pitch = row.pitch
     // The key that plays this row, lit while it is down.
     let sounding = s.held.find_index { h => h.track == c.track && h.pitch == pitch } is .Some(_)
     let ink = if sounding { TEXT } else if row.outside { FAINT } else if row.root { TEXT } else { MUTED }
+    let cells = row_cells_in(s, c, drums, notes, pitch, geo.first, geo.shown)
+    let loose = cells.find_index { x => x.on && x.first && x.off != 0 } is .Some(_)
+    // The cells start past the name and a rule's width, as they did when this was a row.
+    let past = ui.Insets { left: label_w(w) + GAP, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+    let (top, bottom, lo, hi) = match band {
+        .Some(b) => (b.top, b.bottom, b.lo, b.hi),
+        .None => (1u64, 0u64, 1u64, 0u64),
+    }
+    // The part of this row a press that is selecting has crossed, in cells of this page.
+    let from = std.num.max(lo, geo.first)
+    let upto = std.num.min(hi + 1, geo.first + geo.shown)
+    let in_band = ix >= top && ix <= bottom && from < upto
     // Rows share the height the editor has, between their shortest and `TOUCH`.
-    v.row_ix(ix, ui.Box { h: .Fill, min_h: if drums { DRUM_STEP_MIN } else { STEP_MIN }, max_h: TOUCH, gap: GAP, align: .Center }) { mut v =>
-        v.row("label", ui.Box { w: .Fixed(label_w(w)), h: .Fill, gap: SP8, align: .Center, pad: ui.Insets.xy(INSET, 0.0), style: v.style(ui.Style { hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(blend(RAISED, TEXT, PRESSED)) }) }) { mut v =>
-            v.on_click(Msg.Ed { act: .PickRow { pitch } })
-            v.text("t", row.name, type_style(mut v, ink, TYPE, MONO))
-            if row.outside && w >= NARROW_W { label(mut v, "out", W_OUTSIDE, FAINT, TYPE_LEGEND) }
-            v.space()
-            if row.key is .Some(k) { cap(mut v, "key", k) }
+    v.stack_ix(ix, ui.Box { h: .Fill, min_h: row_min(drums), max_h: TOUCH }) { mut v =>
+        // Lowest, the tint of the cells a press that is selecting has crossed.
+        if in_band {
+            v.row("band", ui.Box { h: .Fill, pad: past }) { mut v =>
+                v.spacer("lead", .Fixed((from - geo.first).to_f32() * geo.cell_w), .Fixed(HAIR))
+                v.rect("tint", ui.Box { w: .Fixed((upto - from).to_f32() * geo.cell_w), h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(rgb(PANEL), rgb(TEXT), PRESSED)) }) })
+            }
+        }
+        if loose {
+            v.stack("off", ui.Box { h: .Fill, pad: past }) { mut v =>
+                for i in 0..geo.shown {
+                    if cells[i].on && cells[i].first && cells[i].off != 0 {
+                        let more: u64 = 0
+                        while i + more + 1 < geo.shown && !cells[i + more].last { more += 1 }
+                        off_note(s, mut v, clip, c, pitch, geo.first + i, i, more, cells[i], geo, d, hue, now == .Some(geo.first + i))
+                    }
+                }
+            }
         }
         // A cell is its share of the row, edge to edge: the hole sits in the middle of
         // it, and the whole cell is what you press.
-        let cells = row_cells_in(s, c, drums, notes, pitch, geo.first, geo.shown)
-        v.row("cells", ui.Box { h: .Fill }) { mut v =>
+        v.row("cells", ui.Box { h: .Fill, pad: past }) { mut v =>
             for i in 0..geo.slots {
                 if i >= geo.shown {
                     v.spacer("blank$i", .Fill, .Fixed(HAIR))
@@ -273,8 +378,18 @@ priv fn step_row(s: State, mut v: ui.View<Msg>, ix: u64, clip: stem.model.Id, c:
                 step_cell(s, mut v, clip, c, pitch, step, cells[i], geo, d, hue, now == .Some(step))
             }
         }
+        v.row("label", ui.Box { w: .Fixed(label_w(w)), h: .Fill, gap: SP8, align: .Center, pad: ui.Insets.xy(INSET, 0.0), style: v.style(ui.Style { hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(blend(RAISED, TEXT, PRESSED)) }) }) { mut v =>
+            v.on_click(Msg.Ed { act: .PickRow { pitch } })
+            v.text("t", row.name, type_style(mut v, ink, TYPE, MONO))
+            if row.outside && w >= NARROW_W { label(mut v, "out", W_OUTSIDE, FAINT, TYPE_LEGEND) }
+            v.space()
+            if row.key is .Some(k) { cap(mut v, "key", k) }
+        }
     }
 }
+
+/// The shortest a row of the grid gets.
+priv fn row_min(drums: bool) -> f32 { if drums { DRUM_STEP_MIN } else { STEP_MIN } }
 
 /// How solid a note of this velocity is drawn: full at 127, and still plain at the softest.
 pub fn vel_alpha(vel: u8) -> f32 { VEL_FAINT + (1.0 - VEL_FAINT) * std.f32.min(vel.to_f32(), 127.0) / 127.0 }
@@ -312,10 +427,12 @@ priv fn editor_body(s: State, mut v: ui.View<Msg>, w: f32) {
     let drums = t.rec.kind is .Drums
     let geo = editor_geo(s, clip, c, w)
     let notes = editor_notes(s, clip)
+    let band = sweep_band(s, clip, c, drums)
     // The clip's row and its tabs; then what the lit tab shows: the track's strip, or a
     // row of controls for the clip.
-    ed_head(s, mut v, clip, w_clip_title(t.rec.name, c.start), drums, w)
-    if s.ed.open {
+    let showing = ed_shows(s, v.height())
+    ed_head(s, mut v, clip, w_clip_title(t.rec.name, c.start), drums, w, showing)
+    if showing {
         if ed_tab(s, drums) is .Track { strip(s, mut v, w) } else { ed_bar(s, mut v, clip, c, drums, w) }
     }
     v.col(grid_key(s), ui.Box { h: .Fill }) { mut v =>
@@ -326,7 +443,7 @@ priv fn editor_body(s: State, mut v: ui.View<Msg>, w: f32) {
                 let rows = drum_rows()
                 for i in 0..rows.len() {
                     let row = RowSpec { pitch: rows[i].0, name: rows[i].1.clone(), key: clip_key_cap(c, .Drums, rows[i].0, s.octave) }
-                    step_row(s, mut v, i, clip, c, hue, true, row, notes, geo, w)
+                    step_row(s, mut v, i, clip, c, hue, true, row, notes, geo, w, band)
                 }
             } else {
                 let (rows, folded) = shown_rows(s, clip, c, notes)
@@ -343,7 +460,7 @@ priv fn editor_body(s: State, mut v: ui.View<Msg>, w: f32) {
                         pitch, name: w_note(pitch), key: clip_key_cap(c, .Synth, pitch, s.octave),
                         root: pitch % 12 == c.key(), outside: !stem.model.scale_has(c.scale, c.root, pitch),
                     }
-                    step_row(s, mut v, i, clip, c, hue, false, row, notes, geo, w)
+                    step_row(s, mut v, i, clip, c, hue, false, row, notes, geo, w, band)
                 }
             }
         }

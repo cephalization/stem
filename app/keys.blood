@@ -131,11 +131,14 @@ pub fn editor_key(key: ui.KeyIn, mods: ui.Mods, cols: u64) -> Option<EdAct> {
     let opt = mods.opt && !mods.cmd
     let shift = mods.shift && !mods.cmd && !mods.opt
     let bare = !mods.cmd && !mods.opt && !mods.shift
+    let size = mods.cmd && mods.opt && !mods.shift
     match key {
         ui.KeyIn.Left => if opt && !mods.shift { .Some(.Shift { by: -1 }) } else if shift { .Some(.Page { by: -1, cols }) } else { .None },
         ui.KeyIn.Right => if opt && !mods.shift { .Some(.Shift { by: 1 }) } else if shift { .Some(.Page { by: 1, cols }) } else { .None },
-        ui.KeyIn.Up => if opt { .Some(.Transpose { by: 1, octave: mods.shift }) } else { .None },
-        ui.KeyIn.Down => if opt { .Some(.Transpose { by: -1, octave: mods.shift }) } else { .None },
+        // With Command as well, up and down are the step size: beside the step count's
+        // left and right, which are the timeline's.
+        ui.KeyIn.Up => if opt { .Some(.Transpose { by: 1, octave: mods.shift }) } else if size { .Some(.SizeBy { by: 1 }) } else { .None },
+        ui.KeyIn.Down => if opt { .Some(.Transpose { by: -1, octave: mods.shift }) } else if size { .Some(.SizeBy { by: -1 }) } else { .None },
         ui.KeyIn.Backspace => if bare { .Some(.DeletePicked) } else { .None },
         ui.KeyIn.Delete => if bare { .Some(.DeletePicked) } else { .None },
         ui.KeyIn.Char { ch } => {

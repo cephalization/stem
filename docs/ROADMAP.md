@@ -18,11 +18,21 @@ Add it under the milestone it blocks.
   12 notes with folded rows, chance and repeats on selected notes, the tools and their
   keys, in tabs over the grid. `docs/SEQUENCER.md` ("Built on `s2-editor`") has the rules
   as built. Checked by tests and `STEM_SHOW` screenshots only. Known after S2:
-  - Step size has no key; no shift-press or drag to select notes; a mixed selection
-    shows the first note's chance and repeats.
   - The grid opens folded to its notes because `ui` cannot place a scroll.
   - The face's Key readout is fixed text, and Keep makes clips in A minor pentatonic.
-  - At 900 by 700 the grid has four or five rows in view unless the tab's row is folded.
+  - `s5-editor-finish` (2026-12-24, on the branch, not merged) made right what S2 left
+    weak: notes off the grid drawn in proportion over a line at the step; ⌥⌘↑↓ for the
+    step size; Shift-press and Shift-drag to select; `Mixed`; `Set chance to 50% · 2
+    notes · Bass bar 1`; the tab's row folded in a short window; the editor's words.
+    Left after it:
+    - Nothing printed says that Shift selects, nor the page keys, `,` `.` and esc.
+    - At 900 by 700 the grid has eight rows in view as it opens, but five or six once a
+      tab's row shows and four when the clip is also paged.
+    - A selecting drag cannot scroll the grid; a note off the grid has no hover look.
+    - `song.changeNotes` names what it set only for chance alone or repeats alone;
+      velocity or length alone is still `Changed 2 notes`.
+    - In tests the stand-in label font measures wider than it is laid out, so the Grid
+      tab's Size group is on a second line there; in the app it is on the first.
 - S3. `s3-timeline`: done on the branch, 2026-12-23, not merged. Lanes with clips as long
   as their steps, anywhere; press to make, drag to move and resize, keys; Keep with the
   player's timing. `docs/SEQUENCER.md` ("Built on `s3-timeline`") has the rules as built.

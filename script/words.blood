@@ -63,11 +63,15 @@ pub fn line_clip_moved(track: str, start: u64, to_track: str, to_start: u64) -> 
     if track == to_track { "Moved clip · ${clip_name(track, start)} to ${spot_name(to_start)}" } else { "Moved clip · ${clip_name(track, start)} to ${clip_name(to_track, to_start)}" }
 }
 pub fn line_steps(steps: u64, at: str) -> str { "Set ${count(steps, "step")} · ${at}" }
-pub fn line_step_size(size: stem.model.StepSize, at: str) -> str { "Set step size ${size.name()} · ${at}" }
-pub fn line_key(scale: stem.model.Scale, root: u8, at: str) -> str { "Set key ${stem.model.key_name(scale, root)} · ${at}" }
+pub fn line_step_size(size: stem.model.StepSize, at: str) -> str { "Set step size to ${size.name()} · ${at}" }
+pub fn line_key(scale: stem.model.Scale, root: u8, at: str) -> str { "Set key to ${stem.model.key_name(scale, root)} · ${at}" }
 pub fn line_notes_set(n: u64, at: str) -> str { "Wrote ${count(n, "note")} · ${at}" }
 pub fn line_notes_added(n: u64, at: str) -> str { "Added ${count(n, "note")} · ${at}" }
 pub fn line_notes_changed(n: u64, at: str) -> str { "Changed ${count(n, "note")} · ${at}" }
+/// One thing set to one value on several notes: `Set chance to 50% · 2 notes · Bass bar 1`,
+/// `Set repeats to 3 · 1 note · Bass bar 1`.
+pub fn line_chance(chance: u64, n: u64, at: str) -> str { "Set chance to ${chance}% · ${count(n, "note")} · ${at}" }
+pub fn line_repeats(repeats: u64, n: u64, at: str) -> str { "Set repeats to ${repeats} · ${count(n, "note")} · ${at}" }
 pub fn line_notes_removed(n: u64, at: str) -> str { "Removed ${count(n, "note")} · ${at}" }
 pub fn line_quantized(n: u64, at: str) -> str { "Quantized ${count(n, "note")} · ${at}" }
 /// `Shifted right 2 steps · Bass bar 1`, `Shifted left 1 step · Bass bar 1`.
