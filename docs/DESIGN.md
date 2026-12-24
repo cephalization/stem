@@ -10,7 +10,7 @@ there, never a one-off value. Every string is in `app/words.blood` (see Words be
 
 ## Rules
 
-- **Dark only.** Near-black warm ground, amber ink.
+- **Dark only.** The colours are the Blood website's: black ground, grey ink, one red (2026-12-24). The amber scheme before it is in git at `71904da`.
 - **Data is monospaced.** Numbers, note names, track and clip names in fields, bar numbers,
   statuses, key caps: Menlo. **Labels are small uppercase grotesque**: Helvetica Neue
   semibold, 10 or 11 points. The words are written in sentence case in `words.blood` and
@@ -20,8 +20,8 @@ there, never a one-off value. Every string is in `app/words.blood` (see Words be
   - A *person* colour is only ever an outline or a small mark: their selection ring, their
     playhead, their lamp, their name tag, a brief glow on a hole they just changed. Your own
     ring is ink (`TEXT`), so other people's colours always mean "someone else". No person
-    colour is near amber.
-  - `ACCENT` (orange) is Play and your own playhead. Nothing else.
+    colour is near red or pink.
+  - `ACCENT` (blood red) is Play and your own playhead. Nothing else.
   - `PHOSPHOR` is what is lit: the numbers in a display, a fader's level, a toggle that is
     on (Click, Solo, the chosen patch).
   - The primary action of a group (Keep 1 bar, when there is something to keep) is filled with ink.
@@ -36,22 +36,22 @@ there, never a one-off value. Every string is in `app/words.blood` (see Words be
 
 | Token | Value | Use |
 |---|---|---|
-| `BG` | `#0c0a07` | Window, the timeline's ground, lanes past the end of the loop |
-| `PANEL` | `#12100b` | The face, the editor pane, empty lanes inside the loop |
-| `RAISED` | `#1b1710` | Buttons, the armed track's header, anything under the pointer |
-| `LINE` | `#2f2515` | Hairline rules, outlines of buttons and key caps, a fader's groove |
-| `LCD` | `#070604` | Inset displays: the readouts, text fields |
-| `TEXT` | `#ffd9a0` | Ink: names, your selection ring, a fader's cap, a primary button's fill |
-| `MUTED` | `#a5844f` | Secondary text: labels, key caps, row names |
-| `FAINT` | `#7d6338` | Marks that recede: bar numbers past the loop, a lamp that is off |
-| `PHOSPHOR` | `#ffb454` | Numbers in a display, levels, toggles that are on |
-| `PHOSPHOR_DIM` | `#9a7436` | Labels inside a display; the position while stopped |
-| `ACCENT` | `#ff7a3d` | Play, and your own playhead |
-| `OK` / `BAD` | `#a6d96a` / `#ff6b5e` | Connected; muted, deleting |
-| `AGENT` | `#e9e4d6` | The shared agent (reserved) |
-| `HOLE` / `HOLE_ALT` | `#2e281d` / `#231e15` | An empty hole on beats 1 and 3; on beats 2 and 4 |
-| `TRACK_HUES` | `#ffb454 #6fd6e0 #f08fc0 #a6d96a #b7a6ff #ff9d8a` | Track fills, chosen from the track's id. The first four are concept C's |
-| `PERSON_HUES` | `#ff7ab8 #7fb8ff #5fe3c0 #d0a0ff` | Other people's outlines and marks |
+| `BG` | `#0a0a0a` | Window, the timeline's ground, lanes past the end of the loop |
+| `PANEL` | `#101010` | The face, the editor pane, empty lanes inside the loop |
+| `RAISED` | `#1c1c1c` | Buttons, the armed track's header, anything under the pointer |
+| `LINE` | `#2a2a2a` | Hairline rules, outlines of buttons and key caps, a fader's groove |
+| `LCD` | `#050505` | Inset displays: the readouts, text fields |
+| `TEXT` | `#f2f2f2` | Ink: names, your selection ring, a fader's cap, a primary button's fill |
+| `MUTED` | `#a2a2a2` | Secondary text: labels, key caps, row names |
+| `FAINT` | `#707070` | Marks that recede: bar numbers past the loop, a lamp that is off |
+| `PHOSPHOR` | `#ff4258` | Numbers in a display, levels, lamps, the bar on the selected ledger line. A toggle that is on is filled with `TEXT`, so red stays rare |
+| `PHOSPHOR_DIM` | `#8a8a8a` | Labels inside a display; the position while stopped |
+| `ACCENT` | `#dc1f3a` | Play, and your own playhead |
+| `OK` / `BAD` | `#b9d6a8` / `#ff5e90` | Connected; muted, deleting |
+| `AGENT` | `#ffe6a3` | The shared agent |
+| `HOLE` / `HOLE_ALT` | `#262626` / `#1c1c1c` | An empty hole on beats 1 and 3; on beats 2 and 4 |
+| `TRACK_HUES` | `#ff93ae #ffe6a3 #c5b0ce #9fc3d6 #ffb08a #b9d6a8` | Track fills, chosen from the track's id. Pale, so the red stays the only strong colour |
+| `PERSON_HUES` | `#7fb8ff #5fe3c0 #d0a0ff #ffd166` | Other people's outlines and marks |
 | `SP4` … `SP32` | 4, 8, 12, 16, 24, 32 | The spacing scale |
 | `HAIR` / `GAP` | 1 / 1 | A hairline; the rule between lanes and between a label and its steps |
 | `RADIUS` / `CLIP_RADIUS` | 4 / 2 | Displays and fields; clips and key caps. Buttons are capsules and discs |

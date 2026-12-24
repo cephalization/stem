@@ -101,3 +101,7 @@ Passed on by the coordinating agent as Tony's, with the work on `s6-song-finish`
   default. One rule, wherever a person makes a clip.
 - **An agent run's ledger line says what was done, in a person's words.** One change is
   its own line; several are the most telling and a count.
+
+## 2026-12-24: Blood colours by default
+
+Tony: "make the default color scheme blood-like, and by that i mean similar color scheme to the blood website and demos". The tokens in `app/theme.blood` now follow blood-lang.org: ground `#0a0a0a`, grey ink (`#f2f2f2`, `#a2a2a2`, `#707070`), rules `#262626`-ish, and its red (`#dc1f3a` for Play, `#ff4258` for what is lit). Track fills are the site's pale pink, gold and mauve plus three more pales. He also finds the 44-point capsule buttons toy-like on the Mac; options are in `docs/design/controls.html`, his to pick. That reopens "one touch-sized system" for the Mac only: the phone keeps 44 points.

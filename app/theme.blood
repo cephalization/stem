@@ -1,45 +1,45 @@
 namespace stem
 
-/// The Ledger visual language (concept C in `docs/design/agent.html`): near-black, amber
-/// monospaced data, labelled hardware. Every colour, size and radius the UI uses comes from
+/// The Ledger visual language (concept C in `docs/design/agent.html`): black, grey and one
+/// red (the Blood website's colours), monospaced data, labelled hardware. Every colour, size and radius the UI uses comes from
 /// here; `docs/DESIGN.md` explains what each is for and records the contrast ratios.
-pub const BG: u32 = 0x0c0a07
+pub const BG: u32 = 0x0a0a0a
 /// The face (top bar) and the editor pane.
-pub const PANEL: u32 = 0x12100b
+pub const PANEL: u32 = 0x101010
 /// Buttons, the armed track's header, a lane under the pointer.
-pub const RAISED: u32 = 0x1b1710
+pub const RAISED: u32 = 0x1c1c1c
 /// Hairline rules, outlines of buttons and key caps.
-pub const LINE: u32 = 0x2f2515
+pub const LINE: u32 = 0x2a2a2a
 /// Inset displays: the readouts of the face, text fields, a fader's groove.
-pub const LCD: u32 = 0x070604
+pub const LCD: u32 = 0x050505
 /// Ink: names, the lit state of a control, your own selection ring.
-pub const TEXT: u32 = 0xffd9a0
+pub const TEXT: u32 = 0xf2f2f2
 /// Secondary text. At least 4.5:1 on `BG`, `PANEL`, `RAISED` and `LCD`.
-pub const MUTED: u32 = 0xa5844f
+pub const MUTED: u32 = 0xa2a2a2
 /// Marks that should recede: the numbers of bars past the end of the loop, a lamp that is
 /// off. About 3.5:1 on `BG`; never the only way to read something.
-pub const FAINT: u32 = 0x7d6338
+pub const FAINT: u32 = 0x707070
 /// Phosphor: the numbers in a display, a fader's level, a toggle that is on.
-pub const PHOSPHOR: u32 = 0xffb454
+pub const PHOSPHOR: u32 = 0xff4258
 /// The labels inside a display. At least 4.5:1 on `LCD`.
-pub const PHOSPHOR_DIM: u32 = 0x9a7436
+pub const PHOSPHOR_DIM: u32 = 0x8a8a8a
 /// Play, and your own playhead. Nothing else.
-pub const ACCENT: u32 = 0xff7a3d
-pub const OK: u32 = 0xa6d96a
-pub const BAD: u32 = 0xff6b5e
+pub const ACCENT: u32 = 0xdc1f3a
+pub const OK: u32 = 0xb9d6a8
+pub const BAD: u32 = 0xff5e90
 /// The shared agent's lines and marks: its square in the ledger, the name of whoever asked,
 /// the outline on what its selected line changed, a question it asks.
-pub const AGENT: u32 = 0xe9e4d6
+pub const AGENT: u32 = 0xffe6a3
 /// An empty hole of the step grid on beats 1 and 3, and on beats 2 and 4.
-pub const HOLE: u32 = 0x2e281d
-pub const HOLE_ALT: u32 = 0x231e15
+pub const HOLE: u32 = 0x262626
+pub const HOLE_ALT: u32 = 0x1c1c1c
 
 /// Fills for a track's clips and notes. The first four are concept C's; the last two keep
 /// six tracks apart.
-pub const TRACK_HUES: [u32; 6] = [0xffb454, 0x6fd6e0, 0xf08fc0, 0xa6d96a, 0xb7a6ff, 0xff9d8a]
-/// Outlines and marks for other people. Never a fill for music, and none near amber, so a
+pub const TRACK_HUES: [u32; 6] = [0xff93ae, 0xffe6a3, 0xc5b0ce, 0x9fc3d6, 0xffb08a, 0xb9d6a8]
+/// Outlines and marks for other people. Never a fill for music, and none near red or pink, so a
 /// person is never mistaken for your own ink or for the primary action.
-pub const PERSON_HUES: [u32; 4] = [0xff7ab8, 0x7fb8ff, 0x5fe3c0, 0xd0a0ff]
+pub const PERSON_HUES: [u32; 4] = [0x7fb8ff, 0x5fe3c0, 0xd0a0ff, 0xffd166]
 
 /// The window as it opens.
 pub const WINDOW_W: f32 = 1240.0
@@ -263,7 +263,7 @@ priv fn press_fill(kind: Press) -> u32 {
     match kind {
         .Plain | .Off => RAISED,
         .Primary => TEXT,
-        .Lit => PHOSPHOR,
+        .Lit => TEXT,
         .Go => ACCENT,
         .Muted => BAD,
         .Danger => BG,
@@ -348,7 +348,7 @@ pub fn field_style(mut v: ui.View<Msg>, id: ui.Id) -> ui.StyleId {
         hover_bg: .Some(lit(LCD, HOVER / 2.0)),
         border_w: HAIR,
         border: .Some(rgb(LINE)),
-        color: .Some(rgb(PHOSPHOR)),
+        color: .Some(rgb(TEXT)),
         caret_ink: .Some(rgb(TEXT)),
         pad: ui.Insets.xy(SP12, FIELD_PAD_Y),
         font: ui.Font.sized(TYPE, MONO),

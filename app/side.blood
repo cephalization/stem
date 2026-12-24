@@ -80,7 +80,7 @@ priv fn script_block(mut v: ui.View<Msg>, key: str, script: str) {
         v.scroll("lines", ui.Box { max_h: SCRIPT_MAX_H, gap: SP4 }) { mut v =>
             let lines = std.text.split(script, "\n")
             for i in 0..lines.len() {
-                v.text_box("l$i", if lines[i].is_empty() { " " } else { lines[i].clone() }, .Fill, .Hug, type_style(mut v, PHOSPHOR, TYPE_TINY, MONO))
+                v.text_box("l$i", if lines[i].is_empty() { " " } else { lines[i].clone() }, .Fill, .Hug, type_style(mut v, MUTED, TYPE_TINY, MONO))
             }
         }
     }
