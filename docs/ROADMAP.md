@@ -6,6 +6,9 @@ Add it under the milestone it blocks.
 
 ## In progress
 
+**Milestone S: the clip sequencer** (`docs/SEQUENCER.md`). `s1-model` first; then
+`s2-editor`, `s3-timeline` and `s4-script` in parallel.
+
 **Milestone L: Ledger and the shared agent** (concept C in `docs/design/agent.html`; decisions
 of 2026-12-23). Four branches run in parallel, then get joined.
 

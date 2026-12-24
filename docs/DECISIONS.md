@@ -80,3 +80,12 @@ What Tony has decided, newest last. Each entry: the decision, then why or what i
   offer, their requests go through the server. Otherwise their own provider is used.
   *My reading, to confirm:* the server makes the model call itself, so its keys never
   travel to clients; a settings page lists the server's models beside the local ones.
+
+## 2026-12-23: the clip sequencer
+
+- **Focus on the clip sequencer.** A clip has a step count (1 to 64) and a step size (1/8,
+  1/16, 1/32, triplets), is exactly as long as its steps, and can start anywhere: the
+  timeline stops being a grid of one-bar slots.
+- **Kept phrases keep the player's timing; Quantize is a button** with a strength.
+- **First tools:** shift and rotate, double and halve, all 12 notes with scales, per-note
+  chance and repeats. The plan and the open points are in `docs/SEQUENCER.md`.
