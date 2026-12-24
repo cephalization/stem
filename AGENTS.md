@@ -30,7 +30,7 @@ build/stem-app [IP[:PORT]]      # STEM_SERVER, STEM_NAME, STEM_HOME (autosave di
 build/midi-probe [SECONDS]      # prints incoming MIDI; build it with: blood build stem.mididev.probe.main -o build/midi-probe
 build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem);
                                 # with ANTHROPIC_API_KEY it offers its model to everyone who joins (STEM_MODEL picks it)
-build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch | note TRACK PITCH STEP
+build/stem-cli IP[:PORT] show   # also: starter | tempo BPM | watch | note TRACK PITCH STEP [CLIP]
 build/stem-cli IP[:PORT] ask "make the bass busier in bar 2"   # the agent, without the window; --local skips the server's model
 build/stem-cli IP[:PORT] ledger # every line, newest first; then: undo N | redo N
 build/stem-render OUT.wav [PROJECT.stem] [PASSES]
