@@ -19,6 +19,9 @@ of 2026-12-23). Four branches run in parallel, then get joined.
 - L5. Join them (unclaimed until L1 to L4 land): the ledger column and ask box in the
   window, the agent run (prompt, model call off the UI thread, script, ledger line), and a
   settings page.
+  Also: source `.env` in the scripts that run stem and document it in `AGENTS.md`; the
+  server offers its model to clients (new wire messages, server makes the call); the agent is
+  hidden when nothing is configured; keys go in the keychain.
 
 ## Next
 

@@ -70,6 +70,13 @@ What Tony has decided, newest last. Each entry: the decision, then why or what i
 - **Model providers:** Claude, OpenAI, an OpenAI subscription sign-in, and any
   OpenAI-compatible endpoint. A settings page will hold the model configuration and other
   settings. The first spike goes through Claude only.
-- *Assumed, not yet confirmed by Tony:* the agent's model call runs on the machine of the
-  person who asked, with their own key; the result is shared through the ledger. Keys never
-  leave that machine and are never written to the project or the repo.
+- **Keys and sign-in details are stored securely** (the system keychain), never in the
+  settings file, the project or the repo. For development, environment variables are enough;
+  a git-ignored `.env` holds them (`.env.example` lists the names).
+- **The agent is optional.** With no key and no server model, the app works as before and
+  the agent is simply absent.
+- **A server can hold its own keys and offer its model to connected clients.** Each person
+  has a setting, "use the server's model", on by default; with it on and a server model on
+  offer, their requests go through the server. Otherwise their own provider is used.
+  *My reading, to confirm:* the server makes the model call itself, so its keys never
+  travel to clients; a settings page lists the server's models beside the local ones.

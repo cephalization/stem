@@ -10,3 +10,8 @@ build/
 *.stem
 /stem
 .claude/worktrees/
+
+# Local secrets for development; see .env.example
+.env
+.env.*
+!.env.example
