@@ -1,0 +1,424 @@
+namespace stem
+
+// The ledger column, the ask box and the settings page, in the real `draw` and `update`
+// behind a window with no screen: presses and keys arrive as they would from macOS.
+
+priv fn redraw(mut w: ui.Scene<Msg>, mut sh: ui.Window, s: State) needs { ui.WindowHost } {
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+}
+
+/// The app as `ui` is handed it here. A block given to `ui` from a function (rather than
+/// from the test itself) may use no service, and `update` needs the network: so the block
+/// only queues the message and `rig_apply` applies it, as the phone host does.
+priv struct Rig { state: State, inbox: Vec<Msg> = [] }
+
+priv fn rig_apply(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, move b: Rig, tick_first: bool, desk: std.sync.Mutex<AgentDesk>, player: std.sync.Mutex<stem.engine.Player>) needs { ui.WindowHost, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, stem.llm.KeyStore } {
+    let Rig { state, inbox } = move b
+    let _ = std.mem.replace(mut s, move state)
+    let tick = std.sync.Atomic.new(0u64)
+    let clock = std.sync.Atomic.new(0u64)
+    let todo: Vec<Msg> = move inbox
+    let at: u64 = 0
+    while at < todo.len() {
+        let cmds = ui.dispatch_prepare(mut w)
+        if tick_first { agent_in(mut s, mut cmds, desk, player, tick, clock) }
+        update(mut s, todo[at].clone(), mut cmds, player, tick, clock)
+        ui.dispatch_commit(mut w, move cmds)
+        // What `update` asked of the window (the focus) is done now; what it sent is next.
+        loop {
+            let .Some(next) = ui.pop_next_send(mut w, 0) else { break }
+            todo.push(move next)
+        }
+        agent_out(mut s, desk, "/nowhere")
+        redraw(mut w, mut sh, s)
+        at += 1
+    }
+    redraw(mut w, mut sh, s)
+    let _ = std.sync.Atomic.into_inner(move tick)
+    let _ = std.sync.Atomic.into_inner(move clock)
+}
+
+priv fn blank() -> State { State { session: stem.client.Session.solo("t", 0x8000_0002) } }
+
+/// One event from the host, through `update` and what the app's loop does after it.
+priv fn feed(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, ev: ui.engine.HostEvent, desk: std.sync.Mutex<AgentDesk>, player: std.sync.Mutex<stem.engine.Player>) needs { ui.WindowHost, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, stem.llm.KeyStore } {
+    let b = Rig { state: std.mem.replace(mut s, blank()) }
+    let _ = sh.route_event_with(ev, mut w, mut b, { b, mut v => draw(b.state, mut v) }, { mut b, move msg, move cmds =>
+        b.inbox.push(move msg)
+        cmds
+    })
+    rig_apply(mut w, mut sh, mut s, move b, false, desk, player)
+}
+
+/// A tick of the app's loop: replies the worker left, `update`, and what it left to do.
+priv fn tock(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, desk: std.sync.Mutex<AgentDesk>, player: std.sync.Mutex<stem.engine.Player>) needs { ui.WindowHost, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, stem.llm.KeyStore } {
+    let b = Rig { state: std.mem.replace(mut s, blank()), inbox: [Msg.Tick] }
+    rig_apply(mut w, mut sh, mut s, move b, true, desk, player)
+}
+
+/// A press and release in the middle of the node `id`. False if it is not on screen.
+priv fn press(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, id: ui.Id, desk: std.sync.Mutex<AgentDesk>, player: std.sync.Mutex<stem.engine.Player>) -> bool needs { ui.WindowHost, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, stem.llm.KeyStore } {
+    let .Some(r) = w.rect_of(id) else { return false }
+    let x = ((r.x + r.w / 2.0) * 16.0).to_i32()
+    let y = ((r.y + r.h / 2.0) * 16.0).to_i32()
+    feed(mut w, mut sh, mut s, host(ui.engine.EV_DOWN, 0, x, y), desk, player)
+    feed(mut w, mut sh, mut s, host(ui.engine.EV_UP, 0, x, y), desk, player)
+    true
+}
+
+/// A key that is no character (`code` as the host sends it), with `mods` held (1 is Cmd, 2 Shift).
+priv fn key(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, code: i32, mods: u32, desk: std.sync.Mutex<AgentDesk>, player: std.sync.Mutex<stem.engine.Player>) needs { ui.WindowHost, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, stem.llm.KeyStore } {
+    feed(mut w, mut sh, mut s, host(ui.engine.EV_KEY, mods, code, 0), desk, player)
+}
+
+/// A character typed: down, then up.
+priv fn typed(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut s: State, text: str, desk: std.sync.Mutex<AgentDesk>, player: std.sync.Mutex<stem.engine.Player>) needs { ui.WindowHost, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, stem.llm.KeyStore } {
+    let b: [u8] = text
+    for ch in b {
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_TEXT, 0, 0, ch.to_i32()), desk, player)
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_KEY_UP, 0, ch.to_i32(), 0), desk, player)
+    }
+}
+
+priv const K_TAB: i32 = 9
+priv const K_ENTER: i32 = 13
+priv const K_ESC: i32 = 27
+priv const K_BACK: i32 = 127
+priv const K_UP: i32 = 63232
+priv const K_DOWN: i32 = 63233
+priv const K_Z: i32 = 122
+priv const K_COMMA: i32 = 44
+
+priv fn line(ix: u64) -> ui.Id { side_node().child("lines").index(ix) }
+
+test "a ledger line is selected, opened and undone by pressing it, and by the keys when the ledger has them" {
+    provide { std.sys.Host, ui.WindowHost, stem.llm.KeyStore.None } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = std.sync.Mutex.new(AgentDesk.new(.None))
+        let drums = tracks(s.session.replica.project)[0].id
+        s.armed = .Some(bass(s))
+        send(mut s, .Tempo { up: true }, player)
+        send(mut s, .ToggleMute { id: drums }, player)
+        send(mut s, .Tempo { up: true }, player)
+        let ids = [r.id for r in ledger_rows(s)]
+        assert ids.len() == 3
+
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, WINDOW_W, WINDOW_H)
+        w.prefer(.Instant)
+        redraw(mut w, mut sh, s)
+        tock(mut w, mut sh, mut s, desk, player)
+        assert w.focused() == keys_node() && s.pane is .Instrument
+
+        // The column stands left of the timeline, and a line is 32 points of it.
+        let .Some(side) = w.rect_of(side_node()) else { assert false; return }
+        let .Some(main) = w.rect_of(main_node()) else { assert false; return }
+        let .Some(row) = w.rect_of(line(1).child("row")) else { assert false; return }
+        assert side.x == 0.0 && side.w == SIDE_W - HAIR && main.x == SIDE_W && row.h == LEDGER_ROW && row.w == side.w
+
+        // A press selects the line and gives the ledger the keys. What it changed is
+        // marked in the song: the muted track wears the maker's mark.
+        assert press(mut w, mut sh, mut s, line(1).child("row"), desk, player)
+        assert s.ledger_sel == .Some(ids[1]) && !s.ledger_open && s.pane is .Ledger && w.focused() == keys_node()
+        assert ledger_touched(s).tracks == [drums] && ledger_touched(s).hue == TEXT
+        let head = main_node().child("timeline").child("tracks").index(0).child("head").child("pick")
+        assert w.rect_of(head.child("led")) is .Some(_)
+        assert w.rect_of(line(1).child("open")) is .None
+
+        // A press on the selected line opens it: the change, and a touch-sized Undo.
+        assert press(mut w, mut sh, mut s, line(1).child("row"), desk, player)
+        let flip = line(1).child("open").child("in").child("do").child("flip")
+        let .Some(undo) = w.rect_of(flip) else { assert false; return }
+        assert s.ledger_open && undo.h == TOUCH && undo.x + undo.w <= side.w - EDGE + 0.5
+        assert w.rect_of(line(1).child("open").child("in").child("changes").child("c0")) is .Some(_)
+        assert s.session.replica.project.mix(drums).mute
+        assert press(mut w, mut sh, mut s, flip, desk, player)
+        assert ledger_rows(s)[1].undone && !s.session.replica.project.mix(drums).mute
+        // Undone, it is struck through, and the same button brings it back.
+        assert w.rect_of(line(1).child("row").child("what").child("strike")) is .Some(_)
+        assert press(mut w, mut sh, mut s, flip, desk, player)
+        assert !ledger_rows(s)[1].undone && s.session.replica.project.mix(drums).mute
+
+        // Esc closes the open line and leaves the keys in the ledger; the arrows move.
+        key(mut w, mut sh, mut s, K_ESC, 0, desk, player)
+        assert !s.ledger_open && s.pane is .Ledger
+        key(mut w, mut sh, mut s, K_DOWN, 0, desk, player)
+        assert s.ledger_sel == .Some(ids[2])
+        key(mut w, mut sh, mut s, K_UP, 0, desk, player)
+        key(mut w, mut sh, mut s, K_UP, 0, desk, player)
+        assert s.ledger_sel == .Some(ids[0])
+        // Return opens and closes; Backspace undoes and brings back.
+        key(mut w, mut sh, mut s, K_ENTER, 0, desk, player)
+        assert s.ledger_open && w.rect_of(line(0).child("open")) is .Some(_)
+        key(mut w, mut sh, mut s, K_ENTER, 0, desk, player)
+        assert !s.ledger_open
+        assert s.session.replica.project.tempo.rec == 124_000
+        key(mut w, mut sh, mut s, K_BACK, 0, desk, player)
+        assert s.session.replica.project.tempo.rec == 122_000 && ledger_rows(s)[0].undone
+        key(mut w, mut sh, mut s, K_BACK, 0, desk, player)
+        assert s.session.replica.project.tempo.rec == 124_000 && !ledger_rows(s)[0].undone
+        // Cmd-Z and Shift-Cmd-Z work from here too.
+        key(mut w, mut sh, mut s, K_Z, 1, desk, player)
+        assert s.session.replica.project.tempo.rec == 122_000
+        key(mut w, mut sh, mut s, K_Z, 3, desk, player)
+        assert s.session.replica.project.tempo.rec == 124_000
+
+        // While the ledger has the keys the home row plays nothing. Tab gives them back.
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_TEXT, 0, 0, 97), desk, player)
+        assert s.held.len() == 0
+        key(mut w, mut sh, mut s, K_TAB, 0, desk, player)
+        assert s.pane is .Instrument
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_TEXT, 0, 0, 97), desk, player)
+        assert s.held.len() == 1
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_KEY_UP, 0, 97, 0), desk, player)
+        assert s.held.len() == 0
+        // Tab again, and Esc with nothing open: back to the instrument.
+        key(mut w, mut sh, mut s, K_TAB, 0, desk, player)
+        assert s.pane is .Ledger
+        key(mut w, mut sh, mut s, K_ESC, 0, desk, player)
+        assert s.pane is .Instrument
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "a request typed in the ask box plays no notes, is sent with Return, and its line appears" {
+    provide { std.sys.Host, ui.WindowHost, stem.llm.KeyStore.None } {
+        let s = with_stub()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = stub_desk("```js\nsong.setTempo(98);\n```\n---\nASK: Louder, or busier?\n---\n```js\nsong.nope();\n```\n---\n```js\nsong.nope();\n```")
+        let track = bass(s)
+        s.armed = .Some(track)
+        send(mut s, .Tempo { up: true }, player)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, WINDOW_W, WINDOW_H)
+        w.prefer(.Instant)
+        redraw(mut w, mut sh, s)
+        tock(mut w, mut sh, mut s, desk, player)
+        let ask = side_node().child("ask")
+        let .Some(field) = w.rect_of(ask_node()) else { assert false; return }
+        assert field.h == TOUCH && w.focused() == keys_node()
+
+        // Slash puts the caret in the box. What is typed there is text and nothing else:
+        // no note, no transport, and Cmd-Z does not reach the project.
+        typed(mut w, mut sh, mut s, "/", desk, player)
+        assert w.focused() == ask_node() && s.ask.is_empty() && s.keys_away
+        typed(mut w, mut sh, mut s, "as df", desk, player)
+        assert s.ask == "as df" && s.held.len() == 0 && s.capture.count(track) == 0 && !s.playing
+        key(mut w, mut sh, mut s, K_Z, 1, desk, player)
+        assert s.session.replica.project.tempo.rec == 122_000 && ledger_rows(s).len() == 1 && !ledger_rows(s)[0].undone
+        typed(mut w, mut sh, mut s, "j", desk, player)
+        assert !s.ask.is_empty() && s.held.len() == 0
+
+        // Return sends it: the box gives way to the working line and Cancel, and the keys
+        // go back to the instrument.
+        key(mut w, mut sh, mut s, K_ENTER, 0, desk, player)
+        assert agent_busy(s) && s.ask.is_empty() && w.focused() == keys_node() && !s.keys_away
+        let .Some(cancel) = w.rect_of(ask.child("busy").child("cancel")) else { assert false; return }
+        assert cancel.h == TOUCH && w.rect_of(ask_node()) is .None
+        assert work(desk) == 1
+        tock(mut w, mut sh, mut s, desk, player)
+        // The line is the newest, by the agent, selected; its clip-less change shows in the song.
+        let rows = ledger_rows(s)
+        assert !agent_busy(s) && rows.len() == 2 && rows[0].agent && rows[0].selected && rows[0].asked_by == "t"
+        assert s.session.replica.project.tempo.rec == 98_000
+        assert w.rect_of(line(0).child("row")) is .Some(_) && w.rect_of(ask_node()) is .Some(_)
+
+        // A question from the agent stands above the box, for the next request to answer.
+        assert w.rect_of(ask.child("question")) is .None
+        assert press(mut w, mut sh, mut s, ask_node(), desk, player)
+        assert w.focused() == ask_node()
+        typed(mut w, mut sh, mut s, "more", desk, player)
+        assert press(mut w, mut sh, mut s, ask.child("box").child("send"), desk, player)
+        assert agent_busy(s) && work(desk) == 1
+        tock(mut w, mut sh, mut s, desk, player)
+        assert s.agent.question == "Louder, or busier?" && w.rect_of(ask.child("question").child("q")) is .Some(_)
+        assert w.rect_of(ask_node()) is .Some(_) && ledger_rows(s)[0].detail == "No change"
+
+        // A script that fails twice: the words say so, and the script can be looked at.
+        typed(mut w, mut sh, mut s, "/x", desk, player)
+        key(mut w, mut sh, mut s, K_ENTER, 0, desk, player)
+        for _ in 0..2 {
+            let _ = work(desk)
+            tock(mut w, mut sh, mut s, desk, player)
+        }
+        assert !agent_busy(s) && s.agent.error == "Script failed. Ask another way."
+        assert w.rect_of(ask.child("error")) is .Some(_) && w.rect_of(ask.child("failed")) is .None
+        assert press(mut w, mut sh, mut s, ask.child("more").child("script"), desk, player)
+        assert s.error_open && w.rect_of(ask.child("failed")) is .Some(_)
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "with no agent there is no ask box, only what to do and the way to Settings; the rest works as before" {
+    provide { std.sys.Host, ui.WindowHost, stem.llm.KeyStore.None } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = std.sync.Mutex.new(AgentDesk.new(.None))
+        let track = bass(s)
+        s.armed = .Some(track)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, WINDOW_W, WINDOW_H)
+        w.prefer(.Instant)
+        redraw(mut w, mut sh, s)
+        tock(mut w, mut sh, mut s, desk, player)
+        let ask = side_node().child("ask")
+        assert !agent_ready(s)
+        assert w.rect_of(ask.child("off")) is .Some(_) && w.rect_of(ask_node()) is .None
+        // The ledger says it is empty in two words.
+        assert w.rect_of(side_node().child("none").child("t")) is .Some(_)
+        // Slash has nowhere to go; the home row plays and space is the transport.
+        typed(mut w, mut sh, mut s, "/", desk, player)
+        assert w.focused() == keys_node() && !s.keys_away
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_TEXT, 0, 0, 97), desk, player)
+        assert s.held.len() == 1
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_KEY_UP, 0, 97, 0), desk, player)
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_TEXT, 0, 0, 32), desk, player)
+        assert s.held.len() == 0 && s.playing && s.capture.count(track) == 1
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_TEXT, 0, 0, 32), desk, player)
+        assert !s.playing
+
+        // The button opens Settings, where the keys play nothing; Esc comes back.
+        let .Some(to) = w.rect_of(ask.child("to").child("settings")) else { assert false; return }
+        assert to.h == TOUCH
+        assert press(mut w, mut sh, mut s, ask.child("to").child("settings"), desk, player)
+        assert s.settings_open && w.rect_of(settings_node()) is .Some(_) && w.rect_of(main_node()) is .None
+        feed(mut w, mut sh, mut s, host(ui.engine.EV_TEXT, 0, 0, 97), desk, player)
+        assert s.held.len() == 0
+        key(mut w, mut sh, mut s, K_ESC, 0, desk, player)
+        assert !s.settings_open && w.rect_of(main_node()) is .Some(_)
+        // Cmd-comma opens it too, and the button on the face closes it.
+        key(mut w, mut sh, mut s, K_COMMA, 1, desk, player)
+        assert s.settings_open
+        assert press(mut w, mut sh, mut s, ui.key("root").child("top").child("c-settings").child("settings"), desk, player)
+        assert !s.settings_open
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "settings: a provider, a model, the server's model and a key are set by hand, and the key is never held" {
+    provide { std.sys.Host, ui.WindowHost, stem.llm.KeyStore.None } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = std.sync.Mutex.new(AgentDesk.new(.None))
+        send(mut s, .SettingsOpen, player)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, WINDOW_W, WINDOW_H)
+        w.prefer(.Instant)
+        redraw(mut w, mut sh, s)
+        tock(mut w, mut sh, mut s, desk, player)
+        let agent = settings_node().child("agent")
+        let list = agent.child("provider").child("list")
+        // The four providers, each `TOUCH` tall, and nothing to save yet.
+        let .Some(first) = w.rect_of(list.index(0)) else { assert false; return }
+        assert first.h == TOUCH && w.rect_of(list.index(3)) is .Some(_) && w.rect_of(list.index(4)) is .None
+        assert provider_status(s, .Claude) == "No key" && provider_status(s, .OpenAi) == "No key · Not available yet" && provider_status(s, .OpenAiSubscription) == "Not available yet"
+        assert !s.agent.unsaved
+
+        // A press chooses a provider; its own model field and key field follow.
+        assert press(mut w, mut sh, mut s, list.index(1), desk, player)
+        assert s.agent.settings.provider is .OpenAi && s.agent.unsaved
+        assert w.rect_of(agent.child("model").child("model-1")) is .Some(_) && w.rect_of(agent.child("key").child("key-1")) is .Some(_)
+        // A subscription is signed in to: it has no key field.
+        assert press(mut w, mut sh, mut s, list.index(2), desk, player)
+        assert w.rect_of(agent.child("key")) is .None
+        assert press(mut w, mut sh, mut s, list.index(0), desk, player)
+        assert s.agent.settings.provider is .Claude
+
+        // Typing in the model field changes the model and plays nothing.
+        s.armed = .Some(bass(s))
+        assert press(mut w, mut sh, mut s, agent.child("model").child("model-0"), desk, player)
+        assert w.focused() == agent.child("model").child("model-0")
+        typed(mut w, mut sh, mut s, "a", desk, player)
+        assert s.agent.settings.claude.model != stem.llm.Settings.new().claude.model && s.agent.settings.claude.model.contains("a") && s.held.len() == 0
+
+        // The toggle, then Save: it is written (to nowhere, here) and says so.
+        let before = s.agent.settings.defer_to_server
+        assert press(mut w, mut sh, mut s, agent.child("defer").child("defer"), desk, player)
+        assert s.agent.settings.defer_to_server == !before
+        assert press(mut w, mut sh, mut s, agent.child("save").child("save"), desk, player)
+        assert s.agent.settings_error == "Settings not saved. Check the folder."
+        assert w.rect_of(agent.child("trouble")) is .Some(_)
+
+        // A key is typed, counted but not shown, and handed over on Return: the state lets
+        // go of it at once. This store keeps nothing, and the page says so.
+        assert press(mut w, mut sh, mut s, agent.child("key").child("key-0"), desk, player)
+        typed(mut w, mut sh, mut s, "sk", desk, player)
+        assert s.key_draft == "sk" && w.rect_of(agent.child("key").child("typed")) is .Some(_) && s.held.len() == 0
+        key(mut w, mut sh, mut s, K_ENTER, 0, desk, player)
+        assert s.key_draft.is_empty() && s.agent.settings_error == "Key not saved. Unlock the Keychain."
+        assert w.rect_of(agent.child("key").child("typed")) is .None && agent_key_source(s, .Claude) is .Nowhere
+        // A key half typed is dropped when the page is left.
+        assert press(mut w, mut sh, mut s, agent.child("key").child("key-0"), desk, player)
+        typed(mut w, mut sh, mut s, "sk", desk, player)
+        assert s.key_draft == "sk"
+        key(mut w, mut sh, mut s, K_ESC, 0, desk, player)
+        assert !s.settings_open && s.key_draft.is_empty()
+
+        // Only a key in the Keychain can be removed from here.
+        send(mut s, .SettingsOpen, player)
+        tock(mut w, mut sh, mut s, desk, player)
+        assert w.rect_of(agent.child("key").child("remove-key")) is .None
+        s.agent.key_sources[0] = .Store
+        tock(mut w, mut sh, mut s, desk, player)
+        let .Some(remove) = w.rect_of(agent.child("key").child("remove-key")) else { assert false; return }
+        assert remove.h == TOUCH && provider_status(s, .Claude) == "In Keychain"
+        // Done goes back.
+        assert press(mut w, mut sh, mut s, settings_node().child("head").child("done"), desk, player)
+        assert !s.settings_open
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "a narrow window shows the ledger or the instrument, and Tab or the button turns the page" {
+    provide { std.sys.Host, ui.WindowHost, stem.llm.KeyStore.None } {
+        let s = with_stub()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let desk = stub_desk("ASK: Which bar?")
+        send(mut s, .Tempo { up: true }, player)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, 900.0, 700.0)
+        w.prefer(.Instant)
+        redraw(mut w, mut sh, s)
+        tock(mut w, mut sh, mut s, desk, player)
+        assert paged(900.0) && !paged(WINDOW_W)
+        let .Some(main) = w.rect_of(main_node()) else { assert false; return }
+        assert main.x == 0.0 && main.w == 900.0 && w.rect_of(side_node()) is .None
+
+        // The button on the face turns to the ledger, the whole width of the window.
+        assert press(mut w, mut sh, mut s, ui.key("root").child("top2").child("c-ledger").child("ledger"), desk, player)
+        let .Some(side) = w.rect_of(side_node()) else { assert false; return }
+        let .Some(field) = w.rect_of(ask_node()) else { assert false; return }
+        assert s.pane is .Ledger && side.w == 900.0 && w.rect_of(main_node()) is .None
+        assert field.y + field.h <= 700.0 && w.rect_of(line(0).child("row")) is .Some(_)
+        key(mut w, mut sh, mut s, K_TAB, 0, desk, player)
+        assert s.pane is .Instrument && w.rect_of(main_node()) is .Some(_)
+
+        // Slash turns to the ledger and puts the caret in the box; after the request is
+        // sent the page stays, so the answer is seen.
+        typed(mut w, mut sh, mut s, "/", desk, player)
+        assert s.pane is .Ledger && s.keys_away
+        tock(mut w, mut sh, mut s, desk, player)
+        assert w.focused() == ask_node() && s.ask.is_empty()
+        typed(mut w, mut sh, mut s, "hats", desk, player)
+        key(mut w, mut sh, mut s, K_ENTER, 0, desk, player)
+        assert agent_busy(s) && work(desk) == 1
+        tock(mut w, mut sh, mut s, desk, player)
+        assert s.pane is .Ledger && s.agent.question == "Which bar?" && w.rect_of(side_node().child("ask").child("question")) is .Some(_)
+        let _ = std.sync.Mutex.into_inner(move player)
+        let _ = std.sync.Mutex.into_inner(move desk)
+    }
+}
+
+test "words fitted to a column are cut on a character and end with an ellipsis" {
+    assert fit_cells("Tempo 98 bpm", 20) == "Tempo 98 bpm"
+    assert fit_cells("Added 6 notes · Bass bar 7", 10) == "Added 6 n…"
+    assert fit_cells("a·b·c·d", 4) == "a·b…"
+    assert fit_cells("abc", 0) == "" && fit_cells("", 3) == ""
+    assert w_key_typed(1) == "1 character" && w_key_typed(51) == "51 characters"
+    assert w_joined("No key", "") == "No key" && w_joined("", "Not available yet") == "Not available yet"
+}

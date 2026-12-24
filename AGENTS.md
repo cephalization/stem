@@ -26,7 +26,7 @@ the scripts log to `build/logs/` and print the tail.
 `docs/ARCHITECTURE.md` says what each package is. Running things:
 
 ```sh
-build/stem-app [IP[:PORT]]      # STEM_SERVER, STEM_NAME, STEM_HOME (autosave dir); STEM_OPEN=n opens track n's clip; STEM_SIZE=WxH
+build/stem-app [IP[:PORT]]      # STEM_SERVER, STEM_NAME, STEM_HOME (autosave dir); STEM_OPEN=n opens track n's clip; STEM_SIZE=WxH; STEM_SHOW=steps
 build/midi-probe [SECONDS]      # prints incoming MIDI; build it with: blood build stem.mididev.probe.main -o build/midi-probe
 build/stem-server               # STEM_BIND (default `tailscale ip -4`, else 127.0.0.1), STEM_PORT (7836), STEM_FILE (project.stem);
                                 # with ANTHROPIC_API_KEY it offers its model to everyone who joins (STEM_MODEL picks it)
@@ -117,6 +117,21 @@ Things that have already cost time here:
   see key-up. Clicking a button takes focus; hand it back with `cmds.focus(id)` in `update`.
 - `v.on_click` goes inside a container's block, before its children. A `v.field` puts its
   text at the top of its padding; centre it with vertical padding.
+- `STEM_SHOW="tempo;sam;ask=TEXT;open;ledger"` makes the app act by itself after it opens
+  (edits, a request to the agent, the ledger's selection, `settings`, `nokeys`): the steps
+  are listed in `app/show.blood`. `scripts/preview` uses it with the canned replies in
+  `scripts/stub/` to photograph the ledger, a question, the no-agent state and Settings,
+  at the default size and at 900 by 700. Add a step there to photograph a new state.
+- Commands go in the root's `on_input` (`page_key` in `app/view.blood`), not `View.key`,
+  which also fires while a text field has the caret. A field's own keys (Return, Esc) are
+  `v.on_key` straight after the `v.field`.
+- A block that uses a service (`update` needs the network) can be handed to `ui` from a
+  `test` or `main`, not from a helper function: the helper's block queues the message and
+  the helper applies it after (`rig_apply` in `app/side_tests.blood`, which also runs the
+  commands with `ui.pop_next_send`). A view block cannot `return` early either: split it
+  into two functions.
+- `Scene.step_with` redraws only what a message or event marked. After changing state by
+  hand in a test, send a message (a `Tick`) before reading `rect_of`.
 - The real `draw`/`update` can be driven headlessly (`ui.Scene.open`, `ui.Window.headless`);
   the last test in `app/app_tests.blood` is the example.
 - Tests build unoptimised and a case times out at 30 s: keep audio tests to a second or two.

@@ -10,6 +10,13 @@ pub const USAGE: str = "usage: stem-cli IP[:PORT] show | starter | tempo BPM | n
 pub const LINE_NOTHING: str = "Changed nothing"
 pub fn line_several(count: u64) -> str { "Made $count changes" }
 
+/// What a request through the server failed with. The same words as the app's
+/// (`app/words_agent.blood`).
+pub const FAULT_LOST: str = "Connection lost. Ask again."
+pub const FAULT_NO_MODEL: str = "Server has no model. Choose one in Settings."
+pub const FAULT_BUSY: str = "Agent busy. Try again."
+pub const FAULT_TOO_LARGE: str = "Request too large. Shorten it."
+
 pub const NO_AGENT_STUB: str = "stub model: canned replies from STEM_AGENT_STUB, not a real model"
 pub const NO_LINE: str = "No such line. Run ledger to list them."
 pub const NOTHING_TO_FLIP: str = "Nothing to change."

@@ -1,0 +1,70 @@
+namespace stem
+
+// `STEM_SHOW`: things the app does by itself after it opens, so that `scripts/preview` can
+// photograph a state nobody clicked to reach. Steps are separated by `;` and taken one at
+// a time, a few frames apart, never while the agent is at work:
+//
+//   tempo  mute  bar      an edit of ours: tempo up, mute track 1, a clip on track 2 bar 3
+//   sam                   a line by someone else (track 3's volume)
+//   undo                  Cmd-Z
+//   ask=TEXT              a request to the agent (with `STEM_AGENT_STUB` for a model)
+//   type=TEXT             text in the ask box, not sent
+//   up  down  open        the ledger's selection; open or close the selected line
+//   ledger                the keys go to the ledger (Tab)
+//   settings              the settings page
+//   nokeys                forget every key and the stub: the state with no agent
+//
+// Development only, like the stub: nothing a person does sets it.
+
+/// Frames between two steps: long enough for each to be drawn.
+priv const SHOW_EVERY: u64 = 4
+
+pub fn show_parse(text: str) -> Vec<str> {
+    let steps: Vec<str> = []
+    for part in std.text.split(text, ";") {
+        let step = part.trim()
+        if !step.is_empty() { steps.push(step) }
+    }
+    steps
+}
+
+/// A line of the ledger by another person, with the edit it tells of.
+priv fn show_other(mut s: State) {
+    let rows = tracks(s.session.replica.project)
+    if rows.len() == 0 { return }
+    let track = rows[std.num.min(2, rows.len() - 1)].id
+    let mix = s.session.replica.project.mix(track)
+    let after: stem.model.Body = .Mix { id: track, rec: stem.model.MixRec { gain_milli: 650, ..mix } }
+    let before = s.session.replica.project.slot_now(after)
+    s.session.edit(after.clone())
+    let changes: Vec<stem.model.Change> = [stem.model.Change { before, after }]
+    let line = ledger_line(s.session.replica.project, changes)
+    let entry = s.session.replica.new_entry(stem.model.EntryRec { number: 0, by: 7, name: "sam", line, changes: move changes })
+    s.session.edit(move entry)
+}
+
+/// On a tick: takes the next step when it is due. Returns the message it stands for, if
+/// it is one; a step that is not a message has been done.
+pub fn show_next(mut s: State) -> Option<Msg> {
+    if s.show.len() == 0 || agent_busy(s) || s.frames < s.show_at { return .None }
+    let .Some(step) = s.show.try_remove(0) else { return .None }
+    s.show_at = s.frames + SHOW_EVERY
+    let rows = tracks(s.session.replica.project)
+    if std.text.starts_with(step, "ask=") { return .Some(Msg.AgentAsk { text: step[4..step.len()].clone() }) }
+    if std.text.starts_with(step, "type=") { return .Some(Msg.AskText { text: step[5..step.len()].clone() }) }
+    if step == "tempo" { return .Some(Msg.Tempo { up: true }) }
+    if step == "mute" && rows.len() > 0 { return .Some(Msg.ToggleMute { id: rows[0].id }) }
+    if step == "bar" && rows.len() > 1 { return .Some(Msg.Bar { track: rows[1].id, bar: 2 }) }
+    if step == "undo" { return .Some(Msg.Undo) }
+    if step == "up" { return .Some(Msg.LedgerMove { down: false }) }
+    if step == "down" { return .Some(Msg.LedgerMove { down: true }) }
+    if step == "open" { return .Some(Msg.LedgerToggle) }
+    if step == "ledger" { return .Some(Msg.PaneNext) }
+    if step == "settings" { return .Some(Msg.SettingsOpen) }
+    if step == "sam" { show_other(mut s) }
+    if step == "nokeys" {
+        s.agent.key_sources = [.Nowhere, .Nowhere, .Nowhere, .Nowhere]
+        s.agent.env.stub = false
+    }
+    .None
+}

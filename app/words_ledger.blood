@@ -3,6 +3,17 @@ namespace stem
 // Every string the ledger shows. The rules are in docs/DESIGN.md under Words: a line says
 // what happened in the past tense, verb first, then where. Nothing here explains anything.
 
+/// The head of the ledger column.
+pub const LEDGER_TITLE: str = "Ledger"
+/// Where the lines would be, before there are any.
+pub const LEDGER_EMPTY: str = "Nothing yet"
+/// The buttons of an open line.
+pub const LEDGER_UNDO: str = "Undo"
+pub const LEDGER_BRING_BACK: str = "Bring back"
+
+/// In an open line that has been undone: `Undone by sam`.
+pub fn words_undone_by(name: str) -> str { "Undone by $name" }
+
 /// Who a line is by when the agent did it.
 pub const LEDGER_AGENT: str = "Agent"
 /// The detail of a line that has been undone.

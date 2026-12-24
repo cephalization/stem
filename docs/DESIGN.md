@@ -106,13 +106,64 @@ there, never a one-off value. Every string is in `app/words.blood` (see Words be
 
 ## Layout
 
-**Window.** `root` is a column: the face, then `body`. `body` is a row whose only child now
-is `main` (the timeline over the editor pane). **The ledger column goes first in `body`**,
-`SIDE_W` wide: make `side_w` in `app/view.blood` return its width, and add the column before
-`main` in `draw`. `timeline`, `editor` and everything under them take their width as an
-argument (`main_w` = window less `side_w`), so they need no other change; under `STRIP_W`
-the strip's faders already drop to a second row and under `TOP_W` the capture pips are left
-out. The face stays the full width of the window.
+**Window.** `root` is a column: the face, then `body`. `body` is a row: the ledger column
+(`side`, `SIDE_W` wide, `app/side.blood`), a hairline, then `main` (the timeline over the
+editor pane). `timeline`, `editor` and everything under them take their width as an
+argument, so beside the ledger they lay out narrower: under `STRIP_W` (`DRUM_STRIP_W` for
+drums) the strip's faders drop to a second row, under `PATCH_W` the sounds take a row too,
+under `FOOT_W` capture goes below the Add buttons, and under `TOP_W` the capture pips are
+left out. The face stays the full width of the window. The window opens 1240 by 888: wide
+enough for the face in one row with two other people here, tall enough for all fifteen
+synth rows beside the ledger.
+
+**Narrow windows.** Under `SIDE_FROM_W` (1100) there is no room for both, so the window is
+paged: it shows the ledger or the instrument, the whole width, whichever has the keys. Tab
+turns the page, and so does a Ledger button that the face gains there. `/` turns to the
+ledger and puts the caret in the ask box. The phone gets this layout.
+
+**Ledger column.** Top to bottom: a 2-point rule, `PHOSPHOR` while the keys work the
+ledger; the head (LEDGER, the tab cap, the arrow caps); the lines, newest first, scrolling;
+a hairline; the ask box.
+
+- A line is `LEDGER_ROW` (32) tall: number, the maker's mark, a name, what happened, and a
+  detail at the right (`Undone`, `No change`, how long the agent took). The mark is a disc
+  in the person's colour, or a square in `AGENT`; an agent's line carries the name of who
+  asked. Words that do not fit are cut with `…`. An undone line is at `DISABLED` strength
+  with a hairline through its words.
+- The selected line has the `SELECTED` tint and a `PHOSPHOR` bar at its left. Pressing it
+  again opens it: the request (muted), each change, the script in a display block
+  (`SCRIPT_MAX_H`, then it scrolls), and Undo (primary) or Bring back at the right.
+- What the selected line changed is marked in the song: its clips get a ring in the maker's
+  colour and the maker's mark in their top-left corner; its tracks get the mark beside
+  their name.
+- With no lines: `Nothing yet`.
+
+**Ask box.** A `/` cap, a text field in a display (`Ask for a change`), and Ask, which is
+primary once there is text. Return sends. While a request is out the field gives way to the
+request, a lamp with the working line, and Cancel. A question from the agent stays above
+the field in `AGENT` with its square. A failure is one line in `BAD`, the detail under it
+in muted, and Show script when there is a script to show. With no agent there is no field:
+the line from `agent_off_words` and a Settings button.
+
+**Settings.** A page, not a panel: it takes the place of `body` under the face, so the
+transport stays in reach and there is room for more sections. `ui` has no free positioning
+for a panel of our own, and its dialogs are drawn from its own tokens and take the keyboard
+for themselves. The page is `SETTINGS_W` wide at most and scrolls in a short window. Its
+head is SETTINGS and Done; each section is an uppercase title over rows of a
+`SETTINGS_LABEL_W` label and its controls. Agent is the only section:
+
+- Provider: a list in a hairline frame, one `TOUCH` row each. A lamp is lit on the model in
+  use, the row of the chosen provider has the selected tint, and at the right is where its
+  key is (`From environment`, `In Keychain`, `No key`) and `Not available yet` for the
+  three that cannot be called. A connected server's model is the first row.
+- Model: a text field for the chosen provider.
+- API key: a field whose ink is its ground once anything is in it, so a key is never
+  drawn; `N characters` beside it says something is there. Save key (or Return) hands it to
+  the key store and empties the field. Remove key shows only for a key in the Keychain.
+  The text is held in `State.key_draft` from the first character until it is saved, the
+  provider changes, or the page is left. A subscription has no key row.
+- Use the server's model: lit when on. Then any trouble in `BAD`, then Save, primary when
+  there is something to save.
 
 **Scale.** Every gap and padding is `SP4` to `SP32`: 4 between the parts of one control, 8
 between controls, 12 inside a control, 16 at the window's edge and between groups.
@@ -122,10 +173,10 @@ and step 1 both start at `EDGE + HEAD_W + GAP`, and the last bar and step 16 bot
 right edge, so with 8 bars shown a bar is two steps wide. `app_tests` has a test for this.
 
 **Face.** Left to right: Play, Click; the display; Tempo (minus, plus), Swing; Undo, Redo;
-flexible space; people; Server and Connect. It is 76 points tall: `SP4`, the 44-point
+flexible space; people; Server and Connect; Ledger (paged windows only); Settings. It is 76 points tall: `SP4`, the 44-point
 controls, `SP4`, the legend, `SP8`. The window uses `ui.app.Toolbar.Unified`, which centres
 the close, minimise and zoom buttons at y = 26: the centre of the controls. It is one row
-from `TOP_W` (1072) plus the width of the people's lamps; under that, people and the
+from `TOP_W` (1120) plus the width of the people's lamps; under that, people and the
 connection take a second row.
 
 **Rows, top to bottom.** Face; bar ruler and channels; Add drums, Add synth and capture; a
@@ -170,12 +221,26 @@ note is still told from an empty hole by its colour.
 
 ## Keys
 
+The home row plays notes, so no command is a bare letter. The keys work one of two panes,
+the instrument or the ledger (`State.pane`); a 2-point `PHOSPHOR` rule along the top of a
+pane says which. A press in a pane gives it the keys. While a text field has the caret
+neither rule is lit, and what is typed is text and nothing else: no note, no transport, and
+⌘Z does not reach the project. Only ⌘, works from inside a field.
+
 Bindings that exist, and so are printed:
 
 | Key | Does | Printed |
 |---|---|---|
 | space | Play, stop | Under Play |
-| ⌘Z / ⇧⌘Z | Undo / redo | Under Undo and Redo |
+| ⌘Z / ⇧⌘Z | Undo / redo, in either pane | Under Undo and Redo |
+| tab | The other pane (in a paged window, the other page) | In the ledger's head; under Ledger on the face |
+| ↑ ↓ (ledger) | Select the line above, below | In the ledger's head |
+| return (ledger) | Open or close the selected line | On the selected line |
+| ⌫ (ledger) | Undo the selected line, or bring it back | In Undo and Bring back |
+| / | Caret to the ask box | Left of the ask box |
+| return (ask box) | Send | In Ask, in the wide column |
+| esc | Close settings; else close the open line; else back to the instrument. From a field, back to the instrument | In Done |
+| ⌘, | Settings | Under Settings |
 | ⌘D | Duplicate the open clip | In Duplicate |
 | ← → | Previous, next clip of the track | Beside the clip's title |
 | ↑ ↓ | Previous, next track | Beside the track's name |
@@ -188,8 +253,11 @@ Return in the name field finishes the rename; nothing is printed for it.
 Suggested for the controls that have no key yet (not built; letters are taken):
 `1` to `9` select a track; `-` and `=` tempo down and up; `[` and `]` swing; `\` click;
 return keeps 1 bar, ⇧return 2, ⌥return 4; ⌘⌫ deletes the clip, ⇧⌘⌫ the track; ⌘T adds a
-synth, ⇧⌘T drums; ⌥M and ⌥S mute and solo the selected track; `/` puts the caret in the ask
-box and esc gives the keyboard back to the instrument; ⌘, opens settings.
+synth, ⇧⌘T drums; ⌥M and ⌥S mute and solo the selected track.
+
+Commands are bound in `draw`'s `on_input` on the root (`page_key` in `app/view.blood`), not
+with `View.key`: a `View.key` binding fires inside a text field too, which is how ⌘Z in the
+ask box would have undone the song. ⌘, is the one `View.key` left.
 
 ## What `ui` could not draw
 
@@ -209,6 +277,16 @@ box and esc gives the keyboard back to the instrument; ⌘, opens settings.
   pressed fills, so button caps are flat.
 - **Free positioning.** There is none. A playhead is a spacer and a line laid over each lane.
 - Horizontal scrolling (vertical only), as before.
+- **Struck-through text.** There is none. An undone ledger line has a hairline laid over
+  its words, as long as the words are (they are monospaced).
+- **A secret field.** There is none. The API key field is an ordinary field whose ink is
+  the colour of its ground; the characters are still in the field and in `State.key_draft`
+  until saved, and can be selected and copied out while they are.
+- **Scrolling to a node.** There is none, so moving the ledger's selection with the arrows
+  past the bottom of the column does not bring the line into view.
+- **Asking what has the focus while drawing.** `draw` cannot, so `State.keys_away` follows
+  the root's blur and focus events to know when a field has the caret.
+- **A panel over the page.** No free positioning; Settings is a page.
 
 Drawn and working: discs, capsules, hairline borders, canvas triangles (Play), per-node
 hover and pressed fills, text in registered faces.
@@ -216,6 +294,11 @@ hover and pressed fills, text in registered faces.
 ## Known gaps
 
 - Hover, pressed and focus looks have not been seen live; nor has a real click.
+- The ledger, ask box and settings were seen in screenshots driven by `STEM_SHOW`, and
+  driven by synthetic presses and keys in tests. No real key or click has reached them.
+- Your own line and the agent's are both near-white (`TEXT` and `AGENT`): the square and
+  the disc tell them apart, the ring colour on a clip barely does.
+- A long script line wraps mid-word in the script block.
 - Editor rows share the available height (synth 22 to 44 points, drums 32 to 44), so at the
   default size synth cells are about 24 points tall, under `TOUCH`.
 - A person whose name is longer than about a dozen characters pushes the face to two rows

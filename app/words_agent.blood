@@ -8,6 +8,9 @@ namespace stem
 pub const W_ASK: str = "Ask"
 pub const W_ASK_HINT: str = "Ask for a change"
 pub const W_ASK_CANCEL: str = "Cancel"
+/// Under a request that failed in its script: shows the script, and puts it away.
+pub const W_ASK_SHOW_SCRIPT: str = "Show script"
+pub const W_ASK_HIDE_SCRIPT: str = "Hide script"
 
 /// Beside the ask box while the agent is at work: `Working · 1.2 s`.
 pub fn w_agent_working(ms: u64) -> str { "Working · ${ms / 1000}.${(ms % 1000) / 100} s" }
@@ -19,13 +22,27 @@ pub const W_AGENT_LOST: str = "Connection lost. Ask again."
 
 // Settings.
 pub const W_SETTINGS: str = "Settings"
+/// The way back from the settings page.
+pub const W_SET_DONE: str = "Done"
+/// The section that holds the agent's model. Other sections will follow it.
+pub const W_SET_AGENT: str = "Agent"
 pub const W_SET_MODEL: str = "Model"
+pub const W_SET_MODEL_HINT: str = "Name a model"
 pub const W_SET_PROVIDER: str = "Provider"
 pub const W_SET_KEY: str = "API key"
 pub const W_SET_KEY_HINT: str = "Paste a key"
+pub const W_SET_KEY_SAVE: str = "Save key"
 pub const W_SET_KEY_REMOVE: str = "Remove key"
 pub const W_SET_DEFER: str = "Use the server's model"
 pub const W_SET_SAVE: str = "Save"
+/// Beside a provider that cannot be called yet.
+pub const W_SET_UNAVAILABLE: str = "Not available yet"
+
+/// Beside the key field, which never shows what is in it: `51 characters`.
+pub fn w_key_typed(count: u64) -> str { if count == 1 { "1 character" } else { "$count characters" } }
+
+/// Two facts about a provider on one line: `No key · Not available yet`.
+pub fn w_joined(a: str, b: str) -> str { if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "$a · $b" } }
 
 /// Where a provider's key is, without showing it.
 pub fn w_key_source(source: stem.llm.KeySource) -> str {
