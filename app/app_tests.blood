@@ -527,8 +527,8 @@ test "the page hears the home row, and the server field keeps what is typed in i
 
         // Click the server field, hold a key down while doing it, and type: nothing plays,
         // the held note is let go, and the text goes in the field.
-        let .Some(field) = w.rect_of(ui.key("root").child("top").child("server")) else { assert false; return }
-        let .Some(play) = w.rect_of(ui.key("root").child("top").child("play")) else { assert false; return }
+        let .Some(field) = w.rect_of(ui.key("root").child("top").child("c-server").child("server")) else { assert false; return }
+        let .Some(play) = w.rect_of(ui.key("root").child("top").child("c-play").child("play")) else { assert false; return }
         let fx = ((field.x + 20.0) * 16.0).to_i32()
         let fy = ((field.y + 20.0) * 16.0).to_i32()
         let px = ((play.x + 20.0) * 16.0).to_i32()
@@ -573,7 +573,7 @@ test "the page hears the home row, and the server field keeps what is typed in i
         assert s.session.replica.project.tempo.rec == before
 
         // A click on nothing in particular, or on a step, leaves the keys playing.
-        let .Some(cell) = w.rect_of(ui.key("root").child("editor-wrap").child("editor").child("grid").child("rows").index(3).child("cells").index(9)) else { assert false; return }
+        let .Some(cell) = w.rect_of(main_node().child("editor-wrap").child("editor").child("grid").child("rows").index(3).child("cells").index(9)) else { assert false; return }
         let cx = ((cell.x + 5.0) * 16.0).to_i32()
         let cy = ((cell.y + 5.0) * 16.0).to_i32()
         let last: Vec<ui.engine.HostEvent> = [
@@ -929,7 +929,7 @@ test "the timeline shows eight bars and grows by four when the last one is used"
         send(mut s, .Bar { track, bar: 15 }, player)
         assert shown_bars(s.session.replica.project) == 16
         send(mut s, .Duplicate, player)
-        assert s.status == "no empty bar after this clip"
+        assert s.status == W_NO_BAR_AFTER
         let _ = std.sync.Mutex.into_inner(move player)
     }
 }
@@ -948,7 +948,7 @@ test "every editor row is on screen in the default window, and rows never shrink
     provide { std.sys.Host, ui.WindowHost } {
         let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
         s.session.add_demo()
-        let rows = ui.key("root").child("editor-wrap").child("editor").child("grid").child("rows")
+        let rows = main_node().child("editor-wrap").child("editor").child("grid").child("rows")
         let pluck = tracks(s.session.replica.project)[3].id
         s.armed = .Some(pluck)
         s.selected = clip_at(s.session.replica.project, pluck, 0)
@@ -961,7 +961,7 @@ test "every editor row is on screen in the default window, and rows never shrink
         assert top.h >= STEP_MIN && last.h >= STEP_MIN
         assert last.y + last.h <= view.y + view.h + 0.5 && view.y + view.h <= 860.0 - EDGE
         // The strip above them is whole too.
-        let .Some(delay) = w.rect_of(ui.key("root").child("editor-wrap").child("editor").child("strip").child("delay")) else { assert false; return }
+        let .Some(delay) = w.rect_of(main_node().child("editor-wrap").child("editor").child("strip").child("delay")) else { assert false; return }
         assert delay.h == TOUCH && delay.x + delay.w < 1180.0 - EDGE
 
         // The nine drum rows as well.
@@ -987,7 +987,7 @@ test "every editor row is on screen in the default window, and rows never shrink
         assert row.h == STEP_MIN && sview.h < 15.0 * STEP_MIN && sview.y + sview.h <= 600.0 - EDGE
 
         // A narrow window: the faders drop to a row of their own instead of running off the edge.
-        let strip = ui.key("root").child("editor-wrap").child("editor")
+        let strip = main_node().child("editor-wrap").child("editor")
         assert w.rect_of(strip.child("strip2")) is .None
         let narrow = laid_out(s, 900.0, 860.0)
         let .Some(far) = narrow.rect_of(strip.child("strip2").child("delay")) else { assert false; return }
@@ -999,7 +999,7 @@ test "every editor row is on screen in the default window, and rows never shrink
         for _ in 0..6 { send(mut s, .AddTrack { kind: .Drums }, player) }
         let _ = std.sync.Mutex.into_inner(move player)
         let busy = laid_out(s, 1180.0, 860.0)
-        let .Some(list) = busy.rect_of(ui.key("root").child("timeline").child("tracks")) else { assert false; return }
+        let .Some(list) = busy.rect_of(main_node().child("timeline").child("tracks")) else { assert false; return }
         let .Some(bview) = busy.rect_of(rows) else { assert false; return }
         assert list.h < 10.0 * TOUCH && list.h >= 3.0 * TOUCH
         assert bview.h >= 3.0 * DRUM_STEP_MIN && bview.y + bview.h <= 860.0 - EDGE
@@ -1026,13 +1026,13 @@ test "dragging a fader in the real window moves it, once, and a ring shows who e
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
 
         // Sam's name is on the drum clip, and there is a pill to follow them by.
-        let tracks_at = ui.key("root").child("timeline").child("tracks")
-        assert w.rect_of(tracks_at.index(0).index(0).child("label").child("who")) is .Some(_)
-        assert w.rect_of(tracks_at.index(1).index(0).child("label").child("who")) is .None
-        let .Some(pill) = w.rect_of(ui.key("root").child("top").child("peer").index(4)) else { assert false; return }
+        let tracks_at = main_node().child("timeline").child("tracks")
+        assert w.rect_of(tracks_at.index(0).index(0).child("ring").child("clip").child("label").child("who")) is .Some(_)
+        assert w.rect_of(tracks_at.index(1).index(0).child("ring").child("clip").child("label").child("who")) is .None
+        let .Some(pill) = w.rect_of(ui.key("root").child("top").child("c-peer").index(4).child("peer")) else { assert false; return }
         assert pill.h == TOUCH
 
-        let .Some(f) = w.rect_of(ui.key("root").child("editor-wrap").child("editor").child("strip").child("gain")) else { assert false; return }
+        let .Some(f) = w.rect_of(main_node().child("editor-wrap").child("editor").child("strip").child("gain")) else { assert false; return }
         let y = ((f.y + f.h / 2.0) * 16.0).to_i32()
         let x0 = ((f.x + f.w * 0.5) * 16.0).to_i32()
         let x1 = ((f.x + f.w * 0.25) * 16.0).to_i32()
@@ -1369,7 +1369,7 @@ test "in the real window, a drag across cells makes a long note and a drag upwar
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
 
         // The top row is G4 (67). Cells are one step wide, edge to edge.
-        let cells = ui.key("root").child("editor-wrap").child("editor").child("grid").child("rows").index(0).child("cells")
+        let cells = main_node().child("editor-wrap").child("editor").child("grid").child("rows").index(0).child("cells")
         let .Some(c2) = w.rect_of(cells.index(2)) else { assert false; return }
         let .Some(c6) = w.rect_of(cells.index(6)) else { assert false; return }
         let .Some(c3) = w.rect_of(cells.index(3)) else { assert false; return }
@@ -1421,8 +1421,8 @@ test "in the real window, a drag across cells makes a long note and a drag upwar
             let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
         }
         assert notes_with_vel(s.session.replica.project, clip).len() == 0
-        let .Some(f) = w.rect_of(ui.key("root").child("top").child("swing")) else { assert false; return }
-        let .Some(click) = w.rect_of(ui.key("root").child("top").child("click")) else { assert false; return }
+        let .Some(f) = w.rect_of(ui.key("root").child("top").child("c-swing").child("swing")) else { assert false; return }
+        let .Some(click) = w.rect_of(ui.key("root").child("top").child("c-click").child("click")) else { assert false; return }
         assert f.h == TOUCH && click.x + click.w < f.x
         let fx = ((f.x + f.w / 2.0) * 16.0).to_i32()
         let fy = ((f.y + f.h / 2.0) * 16.0).to_i32()
@@ -1466,17 +1466,17 @@ test "the top bar is one row when it fits and two when it does not, and nothing 
         s.midi_sources = 1
         let top = ui.key("root").child("top")
         let wide = laid_out(s, 1180.0, 860.0)
-        let .Some(connect) = wide.rect_of(top.child("connect")) else { assert false; return }
-        let .Some(redo) = wide.rect_of(top.child("redo")) else { assert false; return }
-        let .Some(pill) = wide.rect_of(top.child("peer").index(4)) else { assert false; return }
+        let .Some(connect) = wide.rect_of(top.child("c-connect").child("connect")) else { assert false; return }
+        let .Some(redo) = wide.rect_of(top.child("c-redo").child("redo")) else { assert false; return }
+        let .Some(pill) = wide.rect_of(top.child("c-peer").index(4).child("peer")) else { assert false; return }
         assert connect.x + connect.w <= 1180.0 - EDGE + 0.5 && redo.x + redo.w <= pill.x
         assert wide.rect_of(ui.key("root").child("top2")) is .None
 
         let narrow = laid_out(s, 900.0, 860.0)
         let second = ui.key("root").child("top2")
-        let .Some(c2) = narrow.rect_of(second.child("connect")) else { assert false; return }
-        let .Some(r2) = narrow.rect_of(top.child("redo")) else { assert false; return }
-        let .Some(swing) = narrow.rect_of(top.child("swing")) else { assert false; return }
+        let .Some(c2) = narrow.rect_of(second.child("c-connect").child("connect")) else { assert false; return }
+        let .Some(r2) = narrow.rect_of(top.child("c-redo").child("redo")) else { assert false; return }
+        let .Some(swing) = narrow.rect_of(top.child("c-swing").child("swing")) else { assert false; return }
         assert c2.x + c2.w <= 900.0 - EDGE + 0.5 && r2.x + r2.w <= 900.0 - EDGE && c2.y >= r2.y + r2.h
         assert swing.w == SWING_W && swing.h == TOUCH
     }
@@ -1487,20 +1487,21 @@ test "the timeline and the editor share their edges: bar 1 over step 1, and the 
         let s = State { session: stem.client.Session.solo("t", 0x8000_0001) }
         s.session.add_demo()
         open_track(mut s, 0)
-        let lane = ui.key("root").child("timeline").child("tracks").index(0)
-        let cells = ui.key("root").child("editor-wrap").child("editor").child("grid").child("rows").index(0).child("cells")
+        let lane = main_node().child("timeline").child("tracks").index(0)
+        let cells = main_node().child("editor-wrap").child("editor").child("grid").child("rows").index(0).child("cells")
         for width in [1180.0f32, 940.0f32] {
             let w = laid_out(s, width, 860.0)
             let bars = shown_bars(s.session.replica.project)
             let .Some(first) = w.rect_of(lane.index(0)) else { assert false; return }
             let .Some(last) = w.rect_of(lane.index(bars - 1)) else { assert false; return }
-            let .Some(c0) = w.rect_of(cells.index(0).child("top").child("fill")) else { assert false; return }
-            let .Some(c15) = w.rect_of(cells.index(15).child("top").child("fill")) else { assert false; return }
+            let .Some(c0) = w.rect_of(cells.index(0)) else { assert false; return }
+            let .Some(c15) = w.rect_of(cells.index(15)) else { assert false; return }
             assert std.f32.abs(first.x - (EDGE + HEAD_W + GAP)) < 0.5 && std.f32.abs(c0.x - first.x) < 0.5
             assert std.f32.abs(last.x + last.w - (width - EDGE)) < 0.5 && std.f32.abs(c15.x + c15.w - (width - EDGE)) < 0.5
-            // Nothing in the top bar is squeezed: it is one row here, and ends at the edge.
-            let .Some(connect) = w.rect_of(ui.key("root").child("top").child("connect")) else { assert false; return }
-            let .Some(faster) = w.rect_of(ui.key("root").child("top").child("tempo").child("faster")) else { assert false; return }
+            // Nothing on the face is squeezed: it ends at the edge, in one row or in two.
+            let row = if width >= TOP_W { "top" } else { "top2" }
+            let .Some(connect) = w.rect_of(ui.key("root").child(row).child("c-connect").child("connect")) else { assert false; return }
+            let .Some(faster) = w.rect_of(ui.key("root").child("top").child("c-tempo").child("tempo").child("faster")) else { assert false; return }
             assert connect.x + connect.w <= width - EDGE + 0.5 && faster.w == TOUCH
         }
     }
@@ -1784,6 +1785,57 @@ test "an agent run is one line with its request, script and time, and undoes lik
     }
 }
 
+test "the face is one row at its narrowest, with every control clear of the next" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let top = ui.key("root").child("top")
+        let w = laid_out(s, TOP_W, 860.0)
+        assert w.rect_of(ui.key("root").child("top2")) is .None
+        let .Some(play) = w.rect_of(top.child("c-play").child("play")) else { assert false; return }
+        let .Some(redo) = w.rect_of(top.child("c-redo")) else { assert false; return }
+        let .Some(server) = w.rect_of(top.child("c-server").child("server")) else { assert false; return }
+        let .Some(connect) = w.rect_of(top.child("c-connect").child("connect")) else { assert false; return }
+        // The controls are `TOUCH` tall on the centre line of the window's own buttons.
+        assert play.w == TOUCH && play.h == TOUCH && play.y + play.h / 2.0 == SP4 + TOUCH / 2.0 && play.x >= TRAFFIC_W
+        assert redo.x + redo.w + SP8 <= server.x && server.y == play.y && connect.h == TOUCH
+        assert connect.x + connect.w <= TOP_W - EDGE + 0.5
+    }
+}
+
+test "a playhead crosses the lanes of its bar and a press still reaches the lane under it" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = fresh()
+        let tick = std.sync.Atomic.new(0u64)
+        let clock = std.sync.Atomic.new(0u64)
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let track = bass(s)
+        s.playing = true
+        s.tick = BAR + BAR / 2
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096u64, 1180.0, 860.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(s, mut v) })
+        let rows = main_node().child("timeline").child("tracks")
+        let .Some(lane) = w.rect_of(rows.index(1).index(1)) else { assert false; return }
+        let .Some(line) = w.rect_of(rows.index(1).index(1).child("now").index(0).child("line")) else { assert false; return }
+        // Half way through bar 2, in every track's lane, and in no other bar.
+        assert line.w == RING && std.f32.abs(line.x - (lane.x + lane.w / 2.0)) < 2.0 && line.h >= TOUCH - 2.0 * HAIR - 0.5
+        assert w.rect_of(rows.index(0).index(1).child("now").index(0).child("line")) is .Some(_)
+        assert w.rect_of(rows.index(1).index(2).child("now").index(0).child("line")) is .None
+        let x = ((line.x + 1.0) * 16.0).to_i32()
+        let y = ((line.y + line.h / 2.0) * 16.0).to_i32()
+        for ev in [host(ui.engine.EV_DOWN, 0, x, y), host(ui.engine.EV_UP, 0, x, y)] {
+            let _ = sh.route_event_with(ev, mut w, mut s, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+                update(mut s, move msg, mut cmds, player, tick, clock)
+                cmds
+            })
+        }
+        let .Some(open) = s.selected else { assert false; return }
+        assert clip_place(s.session.replica.project, open) == .Some((track, 1))
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
 priv fn note_added(clip: stem.model.Id, seq: u32) -> stem.model.Change {
     let rec = stem.model.NoteRec { clip, pitch: 45, vel: 100, start: 0, len: STEP }
     stem.model.Change { before: .Note { id: stem.model.Id { client: 5, seq }, rec: stem.model.NoteRec { deleted: true, ..rec } }, after: .Note { id: stem.model.Id { client: 5, seq }, rec } }
@@ -1808,4 +1860,13 @@ test "change lines and the ledger line for notes in several places" {
     let tempo = stem.model.Change { before: .Tempo { milli_bpm: 120_000 }, after: .Tempo { milli_bpm: 97_500 } }
     assert ledger_line(p, [tempo.clone()]) == "Tempo 97.5 bpm"
     assert ledger_line(p, [tempo, note_added(riff, 1)]) == "Made 2 changes"
+}
+
+test "words: counts carry their unit, and a kept phrase reads as a ledger line" {
+    assert w_notes(1) == "1 note" && w_notes(6) == "6 notes"
+    assert w_keep(1) == "Keep 1 bar" && w_keep(4) == "Keep 4 bars"
+    assert w_length(1) == "Length 1 step" && w_length(3) == "Length 3 steps"
+    assert w_midi(1) == "1 MIDI input" && w_midi(2) == "2 MIDI inputs"
+    assert w_kept(6, "Bass", 3) == "Kept 6 notes · Bass bar 3"
+    assert w_clip_title("Bass", 7) == "Bass · bar 7" && w_note(57) == "A3" && w_pan(-500) == "L50"
 }

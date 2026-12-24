@@ -145,7 +145,7 @@ pub struct State {
     /// The track the keys play. Selecting a clip selects its track.
     pub armed: Option<stem.model.Id> = .None
     pub server: str = ""
-    pub status: str = "working alone"
+    pub status: str = W_ALONE
     pub others: Vec<Other> = []
     pub frames: u64 = 0
     /// Set once this session has put starter content into an empty project.
@@ -370,7 +370,7 @@ pub fn armed_track(s: State) -> Option<(stem.model.Id, stem.model.TrackKind)> {
 priv fn track_name(p: stem.model.Project, track: stem.model.Id) -> str {
     match p.tracks.get_view(track) {
         .Some(t) => t.rec.name.clone(),
-        .None => "track",
+        .None => W_TRACK,
     }
 }
 
@@ -636,14 +636,14 @@ priv fn key_up(mut s: State, ch: u32, player: std.sync.Mutex<stem.engine.Player>
 
 priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>, clock: std.sync.Atomic<u64>) {
     let .Some((track, kind)) = armed_track(s) else {
-        s.status = "pick a track, play, then keep"
+        s.status = W_KEEP_NO_TRACK
         return
     }
     let name = track_name(s.session.replica.project, track)
     let now = now_lin(mut s, clock)
     let kept = s.capture.keep(track, std.num.max(bars, 1), now, loop_bars(s.session.replica.project) * BAR)
     if kept.hits.len() == 0 {
-        s.status = "nothing played on $name yet"
+        s.status = w_nothing_played(name)
         return
     }
     // Played against the transport, it lands where it was heard. Played with the transport
@@ -663,7 +663,7 @@ priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>
         match free {
             .Some(bar) => bar,
             .None => {
-                s.status = "no empty bar on $name: open the clip to keep into"
+                s.status = w_no_empty_bar(name)
                 return
             }
         }
@@ -708,14 +708,14 @@ priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>
     }
     s.capture.forget(track)
     let .Some(start) = first else {
-        s.status = "those notes are already on $name"
+        s.status = w_already_kept(name)
         return
     }
     let count = taken.len()
     edit_many(mut s, move bodies)
     s.pending_line = words_kept(count, name, start.0 + 1)
     select(mut s, .Some(start.1))
-    s.status = "kept $count notes on $name from bar ${start.0 + 1}"
+    s.status = w_kept(count, name, start.0 + 1)
     resync(s, player)
 }
 
@@ -732,7 +732,7 @@ priv fn duplicate(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
         }
     }
     let .Some(dest) = to else {
-        s.status = "no empty bar after this clip"
+        s.status = W_NO_BAR_AFTER
         return
     }
     let notes: Vec<stem.model.NoteRec> = []
@@ -1179,7 +1179,7 @@ pub fn open_track(mut s: State, n: u64) {
 pub fn on_event(mut s: State, e: stem.client.Event, player: std.sync.Mutex<stem.engine.Player>) -> bool {
     match e {
         stem.client.Event.Joined => {
-            s.status = "connected to ${s.dialled}"
+            s.status = w_connected(s.dialled)
             s.home_of = s.dialled.clone()
             s.synced = true
             if tracks(s.session.replica.project).len() == 0 && !s.seeded {
@@ -1231,7 +1231,7 @@ pub fn on_event(mut s: State, e: stem.client.Event, player: std.sync.Mutex<stem.
             false
         }
         stem.client.Event.Lost => {
-            s.status = "connection lost; working alone"
+            s.status = W_LOST
             s.others.clear()
             s.follow = .None
             false
@@ -1348,7 +1348,7 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
             // A new synth track takes a sound no other track has, and is named after it.
             let patch: u8 = if kind is .Synth { next_patch(s.session.replica.project) } else { 0 }
             let name = match kind {
-                .Drums => "Drums",
+                .Drums => W_DRUMS,
                 .Synth => patch_name(patch),
             }
             let clip = s.session.replica.fresh_id()
@@ -1507,8 +1507,8 @@ pub fn dial(mut s: State, server: str) needs { std.sys.Net } {
     let (ip, port) = server_addr(server)
     s.status = try {
         s.session.connect(ip, port)?
-        "connecting to $server…"
-    } catch { std.sys.IoError { .. } => "could not reach $server" }
+        w_connecting(server)
+    } catch { std.sys.IoError { .. } => w_unreachable(server) }
 }
 
 /// A state for someone working alone, with nothing in the project yet. For hosts outside

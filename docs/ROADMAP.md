@@ -12,8 +12,7 @@ of 2026-12-23). Four branches run in parallel, then get joined.
 - L1. Ledger in the model: every action by anyone is a shared, numbered line that anyone
   can undo or bring back. `l1-ledger`: done on the branch, 2026-12-23, checked by tests
   only. Nothing draws it yet (that is L5); `docs/ARCHITECTURE.md` says how it works.
-- L2. The look: black and amber Console and Phosphor restyle of the existing screen, keys
-  printed beside controls, all strings in `app/words.blood`. `l2-look`
+- L2. Done on `l2-look`: see Done.
 - L3. `script` package: PsychoScript embedded, a `song` API whose calls become model edits. `l3-script`
   (built and tested on its branch, not merged; `docs/SCRIPT.md`). Known, for L5 to deal with:
   - No model has written a script against the API yet. The reference and the error messages
@@ -58,6 +57,9 @@ of 2026-12-23). Four branches run in parallel, then get joined.
       only links it for macOS so far).
     - Blood's TLS is pre-alpha and unaudited by its own README, and speaks TLS 1.3 only.
     - The phone build does not include `llm` or `keychain`; nobody has tried `http` on iOS.
+- Found in L2, not fixed: knobs need the value at the start of a drag kept in `State`
+  (`ui` reports only the pointer); none of the keys suggested in `docs/DESIGN.md` under Keys
+  is bound; the phone host does not register the label font; `ui` has no letter-spacing.
 - L5. Join them (unclaimed until L1 to L4 land): the ledger column and ask box in the
   window, the agent run (prompt, model call off the UI thread, script, ledger line), and a
   settings page.
@@ -161,3 +163,4 @@ Known problems in Milestone L:
 - 2026-12-23: `mididev` (CoreMIDI input, hot-plug, tested with a virtual source), swing, velocity response, smoothed delay time, metronome in the engine, about a quarter less CPU.
 - 2026-12-23: MIDI keyboards play the selected track and are captured with velocity (tested with a virtual source, no hardware); Click and Swing in the top bar; drag for note length and velocity; Keep preview pips.
 - 2026-12-23: UI tightening pass: grouped top bar, shared edges for timeline and editor, spacing scale, contrast fixes, disabled and pressed states, note previews on clips, status line. Hover, pressed and focus looks not seen live.
+- 2026-12-23: L2, the Ledger look (`l2-look`): black and amber restyle of the desktop screen, face with round transport buttons and a display, channel rows, perforated step grid, playhead line, key caps beside the controls that have keys, every string in `app/words.blood`, room left for the ledger column (`side_w`). Checked by tests and screenshots only; hover, pressed and real clicks not seen.

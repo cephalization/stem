@@ -58,6 +58,8 @@ build/stem-script run FILE.js [PROJECT.stem]   # what a PsychoScript file would 
 
 - `docs/DESIGN.md` is the visual language. The tokens are in `app/theme.blood`; UI code
   takes every colour, size and radius from there, never a one-off value.
+- Every string the app shows is in `app/words.blood` (`W_` constants, `w_` functions),
+  never inline. The rules for them are in `docs/DESIGN.md` under Words.
 - Mockups are HTML in `docs/design/`. `scripts/preview` publishes them at `/stem/design/`.
   To propose a look, add or edit a mockup there and send Tony that URL before building it.
 
@@ -128,6 +130,15 @@ Things that have already cost time here:
 - Nothing can wake the `ui` runner from another thread: a background thread leaves work in
   a `Mutex` for the tick to collect (`app/midi.blood`).
 - `scripts/ios build` is a quick link check for the phone host without the simulator.
+- A `///` comment must sit directly on a definition; use `//` for a file's header. A
+  closure call cannot be a `match` subject: bind it with `let` first.
+- A helper that takes `move msg: Msg` and builds a pressable container uses
+  `let g = v.open_row(key, box)`, `v.on_click(move msg)`, children, `v.end(move g)`: a
+  message cannot be moved into the block form's closure. `pill` and `round` in
+  `app/view.blood` are the examples.
+- `dbg` in a test prints nowhere `build/logs/` keeps; assert instead.
+- `corners: .Circle` is a disc only on a square box. `ui` has no letter-spacing, no inset
+  shadow and no outline outside a box (`docs/DESIGN.md` lists what it could not draw).
 - New packages go in `workspace.blood` `members` and in the table in `docs/ARCHITECTURE.md`.
 - The repo root is itself a package (the desktop app, sources in `app/`, namespace `stem`),
   listed as `"."` in `workspace.blood`. That is what makes a bare `blood build` work at the
