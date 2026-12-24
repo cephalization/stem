@@ -1,6 +1,8 @@
 # Visual language
 
 Mockups: `docs/design/index.html`, published by `scripts/preview` at `/stem/design/`.
+Four exploratory looks far from Slate (Console, Phosphor, Blocks, Night) are in
+`docs/design/directions.html`; none is chosen or built.
 
 ## Settled (2026-12-23)
 
