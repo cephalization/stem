@@ -209,6 +209,8 @@ test "keeping a phrase played with the transport stopped: timing, grid and bars"
         // Kept notes leave the buffer.
         assert b.s.capture.count(track) == 0
 
+        assert ledger_rows(b.s)[0].line == "Kept 4 notes · Bass bar 2"
+
         // The whole capture is one undo step, and one redo.
         at(mut b, t0 + 26 * F16, .Undo, player)
         assert clip_at(b.s.session.replica.project, track, 1) is .None && clip_at(b.s.session.replica.project, track, 2) is .None
@@ -433,6 +435,9 @@ test "a project survives being saved and loaded" {
         let .Project(back) = restore(path) else { assert false; return }
         assert back.project.snapshot() == b.s.session.replica.project.snapshot()
         assert back.client == b.s.session.replica.client
+        // The ledger comes back with it, and its lines can still be undone.
+        assert back.project.ledger_lines() == b.s.session.replica.project.ledger_lines() && back.project.ledger.len() == 3
+        assert back.project.undo_edits(back.project.ledger_lines()[0].id, "t").len() == 2
         // New ids and stamps carry on after the old ones.
         assert back.next_seq == b.s.session.replica.next_seq && back.clock == b.s.session.replica.clock
         let _ = std.sync.Mutex.into_inner(move player)
@@ -724,7 +729,8 @@ test "a typed track name is one edit: on Enter, when typing stops, or at the nex
         send(mut s, .NameText { track, text: " Sub " }, player)
         assert name(s, track) == "Bass" && s.session.replica.clock == clock
         send(mut s, .NameDone, player)
-        assert name(s, track) == "Sub" && s.session.replica.clock == clock + 1 && s.history.done.len() == steps + 1
+        // One edit, and the ledger line that tells of it.
+        assert name(s, track) == "Sub" && s.session.replica.clock == clock + 2 && s.history.done.len() == steps + 1
         assert s.rename is .None
         let .Some(t) = s.session.replica.project.tracks.get_view(track) else { assert false; return }
         assert t.rec.patch == stem.model.PATCH_BASS && t.rec.kind is .Synth && !t.rec.deleted
@@ -772,7 +778,7 @@ test "solo silences the other tracks here and changes nothing in the project" {
         // A soloed track that is deleted stops silencing the rest.
         send(mut s, .DeleteTrack { id: drums }, player)
         assert !solo_silences(s, track)
-        assert s.session.replica.clock == clock + 1 && s.history.done.len() == 1
+        assert s.session.replica.clock == clock + 2 && s.history.done.len() == 1
         let _ = std.sync.Mutex.into_inner(move player)
     }
 }
@@ -1268,17 +1274,18 @@ test "dragging in the editor: length sideways, velocity up and down, each one un
         let .Some(clip) = s.selected else { assert false; return }
         let steps = s.history.done.len()
 
-        // A press on an empty cell makes a 16th at once, in one edit; letting go keeps it.
+        // A press on an empty cell makes a 16th at once, in one edit; letting go keeps it
+        // and writes its ledger line.
         let clock = s.session.replica.clock
         send(mut s, drag(clip, 45, 2, 2, 0, false), player)
         assert notes_with_vel(s.session.replica.project, clip) == [(45, 2, 1, KEY_VEL)]
         send(mut s, drag(clip, 45, 2, 2, 0, true), player)
-        assert s.session.replica.clock == clock + 1 && s.history.done.len() == steps + 1 && s.note_drag is .None
-        // A press and release on it takes it away, in one edit.
+        assert s.session.replica.clock == clock + 2 && s.history.done.len() == steps + 1 && s.note_drag is .None
+        // A press and release on it takes it away, in one edit and one line.
         send(mut s, drag(clip, 45, 2, 2, 0, false), player)
         send(mut s, drag(clip, 45, 2, 2, 0, true), player)
         assert notes_with_vel(s.session.replica.project, clip).len() == 0
-        assert s.session.replica.clock == clock + 2 && s.history.done.len() == steps + 2
+        assert s.session.replica.clock == clock + 4 && s.history.done.len() == steps + 2
 
         // Dragged across four cells: one note four steps long, drawn as one bar.
         send(mut s, drag(clip, 45, 2, 2, 0, false), player)
@@ -1514,4 +1521,291 @@ test "a clip's picture marks the sixteenths that start a note" {
         if steps[i] { marked += 1 }
     }
     assert marked > 0 && marked <= notes_in(p, clip)
+}
+
+priv fn top_line(s: State) -> str {
+    let rows = ledger_rows(s)
+    if rows.len() == 0 { "" } else { rows[0].line.clone() }
+}
+
+test "every action writes one line to the ledger, in plain words" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let drums = tracks(s.session.replica.project)[0].id
+        let low = bass(s)
+        let .Some(clip) = clip_at(s.session.replica.project, drums, 0) else { assert false; return }
+        // The starter loop is not something anyone did.
+        assert ledger_rows(s).len() == 0
+
+        send(mut s, .ToggleStep { clip, pitch: 39, step: 3 }, player)
+        let rows = ledger_rows(s)
+        assert rows.len() == 1
+        assert rows[0].line == "Added 1 note · Drums bar 1" && rows[0].number == 1
+        assert rows[0].name == "t" && !rows[0].agent && rows[0].asked_by == "" && rows[0].mine
+        assert rows[0].detail == "" && !rows[0].undone && !rows[0].selected && !rows[0].open
+        assert rows[0].by == s.session.replica.client
+
+        send(mut s, .ToggleStep { clip, pitch: 39, step: 3 }, player)
+        assert top_line(s) == "Removed 1 note · Drums bar 1"
+        send(mut s, .Tempo { up: true }, player)
+        assert top_line(s) == "Tempo 122 bpm"
+        send(mut s, .ToggleMute { id: low }, player)
+        assert top_line(s) == "Muted · Bass"
+        send(mut s, .ToggleMute { id: low }, player)
+        assert top_line(s) == "Unmuted · Bass"
+        send(mut s, .Knob { track: low, knob: .Gain, value: 640, done: true }, player)
+        assert top_line(s) == "Bass volume 64%"
+        send(mut s, .Knob { track: low, knob: .Pan, value: -300, done: true }, player)
+        assert top_line(s) == "Bass pan L30"
+        send(mut s, .Knob { track: low, knob: .Pan, value: 0, done: true }, player)
+        assert top_line(s) == "Bass pan centre"
+        send(mut s, .Knob { track: low, knob: .Reverb, value: 400, done: true }, player)
+        assert top_line(s) == "Bass reverb 40%"
+        send(mut s, .Knob { track: low, knob: .Delay, value: 250, done: true }, player)
+        assert top_line(s) == "Bass delay 25%"
+        send(mut s, .Swing { value: 500, done: true }, player)
+        assert top_line(s) == "Swing 50%"
+        send(mut s, .Bar { track: low, bar: 2 }, player)
+        assert top_line(s) == "Added clip · Bass bar 3"
+        let .Some(made) = s.selected else { assert false; return }
+        send(mut s, .DeleteClip { id: made }, player)
+        assert top_line(s) == "Removed clip · Bass bar 3"
+        send(mut s, .Bar { track: drums, bar: 0 }, player)
+        send(mut s, .Duplicate, player)
+        assert top_line(s) == "Duplicated clip · Drums bar 2"
+        send(mut s, .NameText { track: low, text: "Sub" }, player)
+        send(mut s, .NameDone, player)
+        assert top_line(s) == "Renamed track · Sub"
+        // A track still called after its sound follows the sound; that is not told as a renaming.
+        send(mut s, .AddTrack { kind: .Synth }, player)
+        assert top_line(s) == "Added track · Keys"
+        let keys = tracks(s.session.replica.project)[2].id
+        send(mut s, .SetPatch { track: keys, patch: stem.model.PATCH_LEAD }, player)
+        assert top_line(s) == "Changed sound · Lead"
+        send(mut s, .DeleteTrack { id: drums }, player)
+        assert top_line(s) == "Removed track · Drums"
+
+        // Eighteen actions, eighteen lines, numbered in order with the newest on top.
+        let all = ledger_rows(s)
+        assert all.len() == 18 && all[0].number == 18 && all[17].number == 1
+        // Selecting, playing and soloing change nothing shared and write nothing.
+        send(mut s, .SelectTrack { id: low }, player)
+        send(mut s, .ToggleSolo { id: low }, player)
+        send(mut s, .TogglePlay, player)
+        send(mut s, .Arrow { dir: .Down }, player)
+        assert ledger_rows(s).len() == 18
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "undo takes back our newest line and shows it undone; redo brings it back" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        send(mut s, .Tempo { up: true }, player)
+        send(mut s, .Tempo { up: true }, player)
+        assert s.session.replica.project.tempo.rec == 124_000
+
+        send(mut s, .Undo, player)
+        assert s.session.replica.project.tempo.rec == 122_000
+        // The line stays where it was, marked: undoing adds no line.
+        let rows = ledger_rows(s)
+        assert rows.len() == 2 && rows[0].line == "Tempo 124 bpm"
+        assert rows[0].undone && rows[0].detail == "Undone" && rows[0].undone_by == "t" && !rows[1].undone
+        assert s.history.done.len() == 1 && s.history.undone.len() == 1
+
+        send(mut s, .Undo, player)
+        assert s.session.replica.project.tempo.rec == 120_000 && s.history.done.len() == 0
+        // Nothing of ours is left standing: another undo does nothing.
+        send(mut s, .Undo, player)
+        assert s.session.replica.project.tempo.rec == 120_000
+        // Redo brings back the one undone last, first.
+        send(mut s, .Redo, player)
+        assert s.session.replica.project.tempo.rec == 122_000 && !ledger_rows(s)[1].undone && ledger_rows(s)[0].undone
+        send(mut s, .Redo, player)
+        assert s.session.replica.project.tempo.rec == 124_000 && s.history.undone.len() == 0
+
+        // After something new, redo has nothing to bring back; the undone line is still
+        // in the ledger, and can be brought back from there.
+        send(mut s, .Undo, player)
+        send(mut s, .Swing { value: 300, done: true }, player)
+        assert s.history.undone.len() == 0
+        send(mut s, .Redo, player)
+        assert s.session.replica.project.tempo.rec == 122_000
+        let now = ledger_rows(s)
+        assert now[0].line == "Swing 30%" && now[1].undone
+        send(mut s, .LedgerPick { id: now[1].id }, player)
+        send(mut s, .LedgerBringBack, player)
+        assert s.session.replica.project.tempo.rec == 124_000 && !ledger_rows(s)[1].undone
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "the ledger selection moves, opens a line to show what it changed, and closes" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        // Nothing to select yet.
+        send(mut s, .LedgerMove { down: true }, player)
+        send(mut s, .LedgerOpen, player)
+        assert s.ledger_sel is .None && !s.ledger_open
+
+        send(mut s, .Tempo { up: true }, player)
+        send(mut s, .ToggleMute { id: low }, player)
+        send(mut s, .AddTrack { kind: .Synth }, player)
+        let ids: Vec<stem.model.Id> = [r.id for r in ledger_rows(s)]
+        // The first move lands on the newest line; then down is older, up is newer.
+        send(mut s, .LedgerMove { down: true }, player)
+        assert s.ledger_sel == .Some(ids[0]) && ledger_rows(s)[0].selected
+        send(mut s, .LedgerMove { down: true }, player)
+        send(mut s, .LedgerMove { down: true }, player)
+        send(mut s, .LedgerMove { down: true }, player)
+        assert s.ledger_sel == .Some(ids[2])
+        send(mut s, .LedgerMove { down: false }, player)
+        assert s.ledger_sel == .Some(ids[1])
+        send(mut s, .LedgerMove { down: false }, player)
+        send(mut s, .LedgerMove { down: false }, player)
+        assert s.ledger_sel == .Some(ids[0])
+
+        // Open: the row carries its change lines. Only the open row does.
+        send(mut s, .LedgerOpen, player)
+        let rows = ledger_rows(s)
+        assert rows[0].open && rows[0].selected && rows[0].line == "Added track · Keys"
+        assert rows[0].changes == ["Keys · track added", "Keys bar 1 · clip added"]
+        assert !rows[1].open && rows[1].changes.len() == 0
+        // Moving while open shows the next line's changes.
+        send(mut s, .LedgerMove { down: true }, player)
+        let next = ledger_rows(s)
+        assert !next[0].open && next[1].open && next[1].changes == ["Bass · muted"]
+        send(mut s, .LedgerClose, player)
+        assert !ledger_rows(s)[1].open && s.ledger_sel == .Some(ids[1])
+        // A click selects; a line that is not there cannot be selected.
+        send(mut s, .LedgerPick { id: ids[2] }, player)
+        assert s.ledger_sel == .Some(ids[2])
+        send(mut s, .LedgerPick { id: stem.model.Id { client: 9, seq: 9 } }, player)
+        assert s.ledger_sel == .Some(ids[2])
+
+        // Undo and bring back the selected line, which need not be the newest.
+        send(mut s, .LedgerUndo, player)
+        assert s.session.replica.project.tempo.rec == 120_000 && ledger_rows(s)[2].undone
+        assert s.session.replica.project.mix(low).mute && tracks(s.session.replica.project).len() == 3
+        send(mut s, .LedgerBringBack, player)
+        assert s.session.replica.project.tempo.rec == 122_000 && !ledger_rows(s)[2].undone
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "someone else's line can be undone from the ledger, and undo by key leaves it alone" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        send(mut s, .Tempo { up: true }, player)
+        // Sam mutes the bass on another machine.
+        let low = bass(s)
+        let sam = stem.model.Replica.new(7)
+        for op in s.session.replica.project.snapshot() { sam.receive(op) }
+        let edits: Vec<stem.model.Body> = [.Mix { id: low, rec: stem.model.MixRec { mute: true, ..sam.project.mix(low) } }]
+        let changes = sam.project.changes_for(edits)
+        let ops: Vec<stem.model.Op> = []
+        for e in move edits { ops.push(sam.commit(move e)) }
+        ops.push(sam.commit(sam.new_entry(stem.model.EntryRec { number: 0, by: 7, name: "sam", line: ledger_line(sam.project, changes), changes: move changes })))
+        for op in ops { s.session.replica.receive(op) }
+        assert s.session.replica.project.mix(low).mute
+
+        let rows = ledger_rows(s)
+        assert rows.len() == 2 && rows[0].line == "Muted · Bass" && rows[0].name == "sam" && rows[0].number == 2
+        assert !rows[0].mine && rows[0].by == 7 && rows[1].mine
+        // Undo by key takes back our own newest line, not his.
+        send(mut s, .Undo, player)
+        assert s.session.replica.project.tempo.rec == 120_000 && s.session.replica.project.mix(low).mute
+        // From the ledger, his line can be undone by us.
+        send(mut s, .LedgerPick { id: rows[0].id }, player)
+        send(mut s, .LedgerUndo, player)
+        assert !s.session.replica.project.mix(low).mute
+        let after = ledger_rows(s)
+        assert after[0].undone && after[0].undone_by == "t" && after[0].name == "sam"
+        // It is not ours, so redo by key brings back our tempo, not his mute.
+        send(mut s, .Redo, player)
+        assert s.session.replica.project.tempo.rec == 122_000 && !s.session.replica.project.mix(low).mute
+
+        // He undoes our line over there; here it shows undone and is no longer ours to undo.
+        let back: Vec<stem.model.Op> = []
+        for op in s.session.replica.project.snapshot() { sam.receive(op) }
+        let undo = sam.project.undo_edits(after[1].id, "sam")
+        for b in move undo { back.push(sam.commit(move b)) }
+        for op in back { s.session.replica.receive(op) }
+        send(mut s, .Arrow { dir: .Down }, player)
+        send(mut s, .SelectTrack { id: low }, player)
+        assert ledger_rows(s)[1].undone && ledger_rows(s)[1].undone_by == "sam" && s.history.done.len() == 0
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+test "an agent run is one line with its request, script and time, and undoes like any other" {
+    provide { std.sys.Host } {
+        let s = fresh()
+        let player = std.sync.Mutex.new(stem.engine.Player.new())
+        let low = bass(s)
+        let clip = s.session.replica.fresh_id()
+        let edits: Vec<stem.model.Body> = [.Clip { id: clip, rec: stem.model.ClipRec { track: low, start: 6 * BAR, len: BAR } }]
+        for i in 0..6 {
+            let id = s.session.replica.fresh_id()
+            edits.push(.Note { id, rec: stem.model.NoteRec { clip, pitch: 45, vel: 100, start: i * 2 * STEP, len: STEP } })
+        }
+        edits.push(.Mix { id: low, rec: stem.model.MixRec { gain_milli: 500, ..s.session.replica.project.mix(low) } })
+        let line = record_agent_run(mut s, move edits, AgentRun { request: "make the bass climb through bar 7", script: "song.track(\"Bass\").bar(7)", ms: 940 }, player)
+        assert notes_in(s.session.replica.project, clip) == 6 && s.unsaved
+
+        send(mut s, .LedgerPick { id: line }, player)
+        send(mut s, .LedgerOpen, player)
+        let rows = ledger_rows(s)
+        assert rows.len() == 1 && rows[0].id == line
+        assert rows[0].agent && rows[0].name == "Agent" && rows[0].asked_by == "t" && rows[0].mine
+        // Two unlike things: the line counts them, the open row lists them.
+        assert rows[0].line == "Made 2 changes" && rows[0].detail == "0.9 s"
+        assert rows[0].request == "make the bass climb through bar 7" && rows[0].script == "song.track(\"Bass\").bar(7)"
+        assert rows[0].changes == ["Bass bar 7 · clip added", "Bass bar 7 · 6 notes added", "Bass · volume 50%"]
+
+        // The one who asked can take it back with the key.
+        send(mut s, .Undo, player)
+        assert notes_in(s.session.replica.project, clip) == 0 && clip_at(s.session.replica.project, low, 6) is .None
+        assert s.session.replica.project.mix(low).gain_milli == 800 && ledger_rows(s)[0].detail == "Undone"
+        send(mut s, .Redo, player)
+        assert notes_in(s.session.replica.project, clip) == 6
+
+        // A run with its own line, asked by someone named, that changed nothing.
+        let none = record_agent_run(mut s, [], AgentRun { request: "make it slap", line: "Asked: louder, or busier", asker: "sam" }, player)
+        let top = ledger_rows(s)
+        assert top[0].id == none && top[0].line == "Asked: louder, or busier" && top[0].detail == "No change" && top[0].asked_by == "sam"
+        assert top[0].number == 2
+        let _ = std.sync.Mutex.into_inner(move player)
+    }
+}
+
+priv fn note_added(clip: stem.model.Id, seq: u32) -> stem.model.Change {
+    let rec = stem.model.NoteRec { clip, pitch: 45, vel: 100, start: 0, len: STEP }
+    stem.model.Change { before: .Note { id: stem.model.Id { client: 5, seq }, rec: stem.model.NoteRec { deleted: true, ..rec } }, after: .Note { id: stem.model.Id { client: 5, seq }, rec } }
+}
+
+test "change lines and the ledger line for notes in several places" {
+    let s = fresh()
+    let p = s.session.replica.project
+    let drums = tracks(p)[0].id
+    let low = bass(s)
+    let .Some(beat) = clip_at(p, drums, 0) else { assert false; return }
+    let .Some(riff) = clip_at(p, low, 0) else { assert false; return }
+    let gone = stem.model.NoteRec { clip: riff, pitch: 45, vel: 100, start: 0, len: STEP, deleted: true }
+    assert ledger_line(p, []) == "Changed nothing" && change_lines(p, []).len() == 0
+    assert ledger_line(p, [note_added(riff, 1), note_added(riff, 2)]) == "Added 2 notes · Bass bar 1"
+    assert change_lines(p, [note_added(riff, 1), note_added(riff, 2)]) == ["Bass bar 1 · 2 notes added"]
+    // Added here and removed there, on two tracks.
+    let off = stem.model.Change { before: .Note { id: stem.model.Id { client: 5, seq: 9 }, rec: stem.model.NoteRec { deleted: false, clip: beat, ..gone } }, after: .Note { id: stem.model.Id { client: 5, seq: 9 }, rec: stem.model.NoteRec { clip: beat, ..gone } } }
+    assert ledger_line(p, [note_added(riff, 1), off.clone()]) == "Changed 2 notes · 2 tracks"
+    assert change_lines(p, [note_added(riff, 1), off]) == ["Bass bar 1 · 1 note added", "Drums bar 1 · 1 note removed"]
+    // Tempo with a fraction, as a script might set it.
+    let tempo = stem.model.Change { before: .Tempo { milli_bpm: 120_000 }, after: .Tempo { milli_bpm: 97_500 } }
+    assert ledger_line(p, [tempo.clone()]) == "Tempo 97.5 bpm"
+    assert ledger_line(p, [tempo, note_added(riff, 1)]) == "Made 2 changes"
 }

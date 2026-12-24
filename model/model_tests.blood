@@ -94,12 +94,17 @@ priv fn draw_op(mut t: std.Tape) -> Op {
     let stamp = Stamp { time: 1 + t.pick(6), client: t.pick(3).to_u32() }
     let x = t.pick(200)
     let gone = t.pick(4) == 0
-    let body = match t.pick(5) {
+    let body = match t.pick(6) {
         0 => Body.Tempo { milli_bpm: 60_000 + x.to_u32() * 500 },
         1 => Body.Track { id, rec: TrackRec { name: "t$x", kind: if x % 2 == 0 { .Drums } else { .Synth }, order: x.to_u32(), deleted: gone, patch: x.to_u8() % 5 } },
         2 => Body.Mix { id, rec: MixRec { gain_milli: x.to_u32() * 5, mute: gone, pan_milli: x.to_i32() * 10 - 1000, reverb_milli: x.to_u32(), delay_milli: x.to_u32() * 3 } },
         3 => Body.Clip { id, rec: ClipRec { track: other, start: x * 10, len: 960, deleted: gone } },
-        _ => Body.Note { id, rec: NoteRec { clip: other, pitch: x.to_u8() % 128, vel: 90, start: x, len: 120, deleted: gone } },
+        4 => Body.Note { id, rec: NoteRec { clip: other, pitch: x.to_u8() % 128, vel: 90, start: x, len: 120, deleted: gone } },
+        // A line keeps the number it was made with, whoever rewrites it: here it follows from the id.
+        _ => Body.Entry { id, rec: EntryRec {
+            number: id.seq % 3, by: id.client, name: "p${id.client}", line: "l$x", undone: gone,
+            changes: [Change { before: .Tempo { milli_bpm: 120_000 }, after: .Tempo { milli_bpm: 60_000 + x.to_u32() } }],
+        } },
     }
     Op { stamp, body }
 }
@@ -172,4 +177,186 @@ test "the later swing wins on every replica" {
     a.receive(y)
     b.receive(x)
     assert a.project.swing() == 700 && b.project.swing() == 700
+}
+
+priv fn line_of(r: Replica, id: Id) -> EntryRec {
+    match r.project.ledger.get_view(id) {
+        .Some(s) => s.rec.clone(),
+        .None => EntryRec { number: 0, by: 0, name: "", line: "missing" },
+    }
+}
+
+/// Makes `edits` on `r` and writes the ledger line for them, as the app does. Returns the
+/// ops to send and the line's id.
+priv fn act(mut r: Replica, name: str, line: str, move edits: Vec<Body>, mut sent: Vec<Op>) -> Id {
+    let changes = r.project.changes_for(edits)
+    for e in move edits { sent.push(r.commit(move e)) }
+    let entry = r.new_entry(EntryRec { number: 0, by: r.client, name: name.clone(), line: line.clone(), changes: move changes })
+    let id = entry.entity() ?? SETTINGS
+    sent.push(r.commit(move entry))
+    id
+}
+
+priv fn deliver(mut to: Replica, ops: Vec<Op>) { for op in ops { to.receive(op) } }
+
+priv fn commit_all(mut r: Replica, move bodies: Vec<Body>, mut sent: Vec<Op>) {
+    for b in move bodies { sent.push(r.commit(move b)) }
+}
+
+test "two replicas agree on the ledger's order and numbers, even for lines made at the same moment" {
+    let a = Replica.new(1)
+    let b = Replica.new(2)
+    let first: Vec<Op> = []
+    let one = act(mut a, "tony", "Tempo 90 bpm", [.Tempo { milli_bpm: 90_000 }], mut first)
+    deliver(mut b, first)
+    // Each acts before hearing of the other: both lines are numbered 2 by their authors.
+    let from_a: Vec<Op> = []
+    let from_b: Vec<Op> = []
+    let t = a.fresh_id()
+    let two_a = act(mut a, "tony", "Added track · Keys", [.Track { id: t, rec: TrackRec { name: "Keys", kind: .Synth, order: 0 } }], mut from_a)
+    let two_b = act(mut b, "sam", "Tempo 100 bpm", [.Tempo { milli_bpm: 100_000 }], mut from_b)
+    assert line_of(a, two_a).number == 2 && line_of(b, two_b).number == 2
+    deliver(mut a, from_b)
+    deliver(mut b, from_a)
+    assert same(a.project, b.project)
+    let la = a.project.ledger_lines()
+    assert la == b.project.ledger_lines()
+    // Newest first; the tie goes to the higher id, and the numbers shown do not repeat.
+    assert la == [LedgerLine { id: two_b, number: 3 }, LedgerLine { id: two_a, number: 2 }, LedgerLine { id: one, number: 1 }]
+    // The next line, by anyone, goes on top.
+    assert a.project.next_number() == 4 && b.project.next_number() == 4
+    let more: Vec<Op> = []
+    let four = act(mut b, "sam", "Tempo 110 bpm", [.Tempo { milli_bpm: 110_000 }], mut more)
+    deliver(mut a, more)
+    assert a.project.ledger_lines()[0] == LedgerLine { id: four, number: 4 }
+    assert line_of(a, four).name == "sam" && line_of(a, four).by == 2 && !line_of(a, four).agent
+}
+
+test "anyone can undo anyone's line and bring it back, and everyone sees it undone" {
+    let a = Replica.new(1)
+    let b = Replica.new(2)
+    let sent: Vec<Op> = []
+    let t = a.fresh_id()
+    let c = a.fresh_id()
+    let n = a.fresh_id()
+    let made = act(mut a, "tony", "Added track · Bass", [
+        .Track { id: t, rec: TrackRec { name: "Bass", kind: .Synth, order: 0 } },
+        .Clip { id: c, rec: ClipRec { track: t, start: 0, len: 4 * PPQ } },
+        .Note { id: n, rec: note(c, 45, 0) },
+    ], mut sent)
+    deliver(mut b, sent)
+    assert line_of(b, made).changes.len() == 3
+
+    // Sam, on the other replica, undoes Tony's line.
+    let undo: Vec<Op> = []
+    commit_all(mut b, b.project.undo_edits(made, "sam"), mut undo)
+    assert undo.len() == 4
+    deliver(mut a, undo)
+    assert same(a.project, b.project)
+    assert a.project.tracks.get_view(t) is .Some(s) && s.rec.deleted
+    assert a.project.notes.get_view(n) is .Some(s) && s.rec.deleted
+    assert line_of(a, made).undone && line_of(a, made).undone_by == "sam"
+    // It is still the same line, in the same place: undoing adds no line.
+    assert a.project.ledger_lines() == [LedgerLine { id: made, number: 1 }]
+    // Undoing what is undone does nothing.
+    assert a.project.undo_edits(made, "tony").len() == 0
+
+    // Tony brings it back.
+    let redo: Vec<Op> = []
+    commit_all(mut a, a.project.redo_edits(made, "tony"), mut redo)
+    deliver(mut b, redo)
+    assert same(a.project, b.project)
+    assert b.project.tracks.get_view(t) is .Some(s) && !s.rec.deleted
+    assert b.project.notes.get_view(n) is .Some(s) && !s.rec.deleted && s.rec.pitch == 45
+    assert !line_of(b, made).undone && line_of(b, made).undone_by == "tony"
+    assert b.project.redo_edits(made, "sam").len() == 0
+    assert b.project.undo_edits(Id { client: 9, seq: 9 }, "sam").len() == 0
+}
+
+test "undoing a line leaves alone a slot someone has written since" {
+    let a = Replica.new(1)
+    let b = Replica.new(2)
+    let sent: Vec<Op> = []
+    let t = a.fresh_id()
+    commit_all(mut a, [.Track { id: t, rec: TrackRec { name: "Pad", kind: .Synth, order: 0 } }], mut sent)
+    let line = act(mut a, "tony", "Made 2 changes", [
+        .Tempo { milli_bpm: 90_000 },
+        .Mix { id: t, rec: MixRec { gain_milli: 300 } },
+    ], mut sent)
+    // Sam then sets the tempo himself.
+    deliver(mut b, sent)
+    let later: Vec<Op> = []
+    commit_all(mut b, [.Tempo { milli_bpm: 140_000 }], mut later)
+    deliver(mut a, later)
+
+    let undo: Vec<Op> = []
+    commit_all(mut a, a.project.undo_edits(line, "tony"), mut undo)
+    deliver(mut b, undo)
+    // The fader goes back; Sam's tempo stays.
+    assert b.project.mix(t).gain_milli == 800 && b.project.tempo.rec == 140_000
+    assert line_of(b, line).undone
+    // Bringing it back puts the fader back, and still leaves the tempo to Sam.
+    let redo: Vec<Op> = []
+    commit_all(mut b, b.project.redo_edits(line, "sam"), mut redo)
+    deliver(mut a, redo)
+    assert a.project.mix(t).gain_milli == 300 && a.project.tempo.rec == 140_000 && same(a.project, b.project)
+}
+
+test "changes are one per slot, from what it held to the last thing written" {
+    let r = Replica.new(1)
+    let t = r.fresh_id()
+    r.commit(.Mix { id: t, rec: MixRec { gain_milli: 500 } })
+    let n = r.fresh_id()
+    let c = r.fresh_id()
+    let changes = r.project.changes_for([
+        .Mix { id: t, rec: MixRec { gain_milli: 400 } },
+        .Note { id: n, rec: note(c, 60, 0) },
+        .Mix { id: t, rec: MixRec { gain_milli: 300 } },
+        // Written and put back: no change.
+        .Tempo { milli_bpm: 90_000 },
+        .Tempo { milli_bpm: 120_000 },
+    ])
+    assert changes.len() == 2
+    assert changes[0] == Change { before: .Mix { id: t, rec: MixRec { gain_milli: 500 } }, after: .Mix { id: t, rec: MixRec { gain_milli: 300 } } }
+    // A note that was not there reads as deleted before.
+    assert changes[1] == Change { before: .Note { id: n, rec: NoteRec { deleted: true, ..note(c, 60, 0) } }, after: .Note { id: n, rec: note(c, 60, 0) } }
+}
+
+priv fn numbered(number: u32, time: u64) -> Op {
+    Op { stamp: Stamp { time, client: 1 }, body: .Entry { id: Id { client: 1, seq: number }, rec: EntryRec { number, by: 1, name: "tony", line: "Tempo $number bpm" } } }
+}
+
+test "the ledger keeps the newest lines up to its cap, and every replica drops the same ones" {
+    let most = LEDGER_MOST.to_u32()
+    let a = Project.new()
+    let b = Project.new()
+    // One replica hears them oldest first, the other newest first.
+    for n in 1..=most + 5 { a.apply(numbered(n, n.to_u64())) }
+    for k in 0..most + 5 {
+        let n = most + 5 - k
+        b.apply(numbered(n, n.to_u64()))
+    }
+    assert a.ledger.len() == LEDGER_MOST && b.ledger.len() == LEDGER_MOST
+    assert same(a, b)
+    let lines = a.ledger_lines()
+    assert lines[0].number == most + 5 && lines[LEDGER_MOST - 1].number == 6
+    // The numbers carry on from where they were: nothing is renumbered when a line drops.
+    assert a.next_number() == most + 6
+    // A line that has dropped off stays off: nobody can undo it back in.
+    let Op { body: old, .. } = numbered(3, 900)
+    let Body.Entry { id, rec } = old else { assert false; return }
+    assert !a.apply(Op { stamp: Stamp { time: 900, client: 2 }, body: .Entry { id, rec: EntryRec { undone: true, ..rec.clone() } } })
+    assert a.ledger.len() == LEDGER_MOST && same(a, b)
+    // The project's newest stamp counts the ledger, so a reloaded replica's clock carries on.
+    assert a.latest() == (most + 5).to_u64()
+}
+
+test "a line cannot hold another line" {
+    let p = Project.new()
+    let Op { body: inner, .. } = numbered(1, 1)
+    let nested = EntryRec { number: 2, by: 1, name: "x", line: "x", changes: [Change { before: inner.clone(), after: inner.clone() }] }
+    assert !p.apply(Op { stamp: Stamp { time: 2, client: 1 }, body: .Entry { id: Id { client: 1, seq: 2 }, rec: nested }})
+    assert p.ledger.len() == 0
+    // Nor is a line ever counted among the changes an action makes.
+    assert p.changes_for([inner]).len() == 0
 }

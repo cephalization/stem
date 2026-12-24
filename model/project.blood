@@ -12,6 +12,8 @@ pub struct Project {
     pub mixes: Map<Id, Slot<MixRec>>
     pub clips: Map<Id, Slot<ClipRec>>
     pub notes: Map<Id, Slot<NoteRec>>
+    /// The ledger: at most `LEDGER_MOST` lines. See `ledger.blood`.
+    pub ledger: Map<Id, Slot<EntryRec>>
 }
 
 pub fn Project.new() -> Project {
@@ -21,6 +23,7 @@ pub fn Project.new() -> Project {
         mixes: Map.new<Id, Slot<MixRec>>(),
         clips: Map.new<Id, Slot<ClipRec>>(),
         notes: Map.new<Id, Slot<NoteRec>>(),
+        ledger: Map.new<Id, Slot<EntryRec>>(),
     }
 }
 
@@ -55,6 +58,10 @@ pub fn Project.apply(mut p: Project, op: Op) -> bool {
             if !wins(p.notes, id, stamp) { return false }
             p.notes.insert(id, Slot { stamp, rec })
         }
+        Body.Entry { id, rec } => {
+            if !admit_entry(mut p, id, rec, stamp) { return false }
+            p.ledger.insert(id, Slot { stamp, rec: rec.clone() })
+        }
     }
     true
 }
@@ -84,6 +91,9 @@ pub fn Project.snapshot(p: Project) -> Vec<Op> {
     for id in sorted_ids(p.notes) {
         if p.notes.get_view(id) is .Some(s) { out.push(Op { stamp: s.stamp, body: .Note { id, rec: s.rec } }) }
     }
+    for id in sorted_ids(p.ledger) {
+        if p.ledger.get_view(id) is .Some(s) { out.push(Op { stamp: s.stamp, body: .Entry { id, rec: s.rec.clone() } }) }
+    }
     out
 }
 
@@ -94,6 +104,7 @@ pub fn Project.latest(p: Project) -> u64 {
     for s in p.mixes.values_view() { if s.stamp.time > t { t = s.stamp.time } }
     for s in p.clips.values_view() { if s.stamp.time > t { t = s.stamp.time } }
     for s in p.notes.values_view() { if s.stamp.time > t { t = s.stamp.time } }
+    for s in p.ledger.values_view() { if s.stamp.time > t { t = s.stamp.time } }
     t
 }
 

@@ -69,8 +69,21 @@ pub enum Msg {
     KeysOff,
     /// Turns the last `bars` bars played on the selected track into clips.
     Keep { bars: u64 },
+    /// Takes back the newest line of the ledger that we made and that stands.
     Undo,
+    /// Brings back the line of ours most lately undone.
     Redo,
+    /// Moves the ledger selection one line down (older) or up (newer). With nothing
+    /// selected, either selects the newest line.
+    LedgerMove { down: bool },
+    /// Selects a line of the ledger: a click on it.
+    LedgerPick { id: stem.model.Id },
+    /// Opens the selected line, to show what it changed, or closes it.
+    LedgerOpen,
+    LedgerClose,
+    /// Undoes the selected line, whoever made it, or brings it back.
+    LedgerUndo,
+    LedgerBringBack,
     ServerText { text: str },
     Connect,
 }
@@ -158,7 +171,13 @@ pub struct State {
     /// A track to open as soon as a server has sent its project (`STEM_OPEN`, for screenshots).
     pub open_at_join: Option<u64> = .None
     /// Edits made by the message being handled; they become one undo step.
-    priv pending: Vec<Change> = []
+    priv pending: Vec<stem.model.Change> = []
+    /// The ledger line for those edits, if the action has one of its own; otherwise the
+    /// line is worked out from the edits.
+    priv pending_line: str = ""
+    /// The line of the ledger the keys are on, and whether it is open.
+    pub ledger_sel: Option<stem.model.Id> = .None
+    pub ledger_open: bool = false
     /// Ticks at the project tempo since launch, in millionths, on a clock that never stops,
     /// and the audio frame count it was last brought up to.
     priv lin_micro: u64 = 0
@@ -368,6 +387,14 @@ priv fn settle(mut s: State) {
         if clip_place(s.session.replica.project, id) is .None { s.selected = .None }
     }
     if s.armed is .Some(_) && armed_track(s) is .None { s.armed = .None }
+    // The ledger moves under us too: lines fall off its end, and anyone may undo ours.
+    if s.ledger_sel is .Some(id) {
+        if !s.session.replica.project.ledger.contains(id) {
+            s.ledger_sel = .None
+            s.ledger_open = false
+        }
+    }
+    s.history.refresh(s.session.replica.project)
 }
 
 priv fn touch(mut s: State) {
@@ -377,10 +404,10 @@ priv fn touch(mut s: State) {
     }
 }
 
-/// Makes an edit of ours: it joins the undo step for the message being handled.
+/// Makes an edit of ours: it joins the ledger line for the message being handled.
 priv fn edit(mut s: State, move body: stem.model.Body) {
-    let before = slot_now(s.session.replica.project, body)
-    s.pending.push(Change { before, after: body.clone() })
+    let before = s.session.replica.project.slot_now(body)
+    s.pending.push(stem.model.Change { before, after: body.clone() })
     s.session.edit(move body)
     touch(mut s)
 }
@@ -389,11 +416,104 @@ priv fn edit(mut s: State, move body: stem.model.Body) {
 priv fn edit_many(mut s: State, move bodies: Vec<stem.model.Body>) {
     if bodies.len() == 0 { return }
     for body in bodies {
-        let before = slot_now(s.session.replica.project, body)
-        s.pending.push(Change { before, after: body.clone() })
+        let before = s.session.replica.project.slot_now(body)
+        s.pending.push(stem.model.Change { before, after: body.clone() })
     }
     s.session.edit_all(move bodies)
     touch(mut s)
+}
+
+/// Writes a line to the ledger, for everyone, and remembers it as ours.
+priv fn write_line(mut s: State, move rec: stem.model.EntryRec) -> stem.model.Id {
+    let entry = s.session.replica.new_entry(move rec)
+    let id = entry.entity() ?? stem.model.SETTINGS
+    s.session.edit(move entry)
+    s.history.made(id)
+    s.history.refresh(s.session.replica.project)
+    touch(mut s)
+    id
+}
+
+/// Turns the edits made by the message being handled into one line of the ledger.
+priv fn record(mut s: State) {
+    let line = std.mem.take(mut s.pending_line)
+    if s.pending.len() == 0 { return }
+    let changes = std.mem.take(mut s.pending)
+    let text = if line.is_empty() { ledger_line(s.session.replica.project, changes) } else { line }
+    let _ = write_line(mut s, stem.model.EntryRec {
+        number: 0, by: s.session.replica.client, name: s.session.name.clone(), line: text, changes: move changes,
+    })
+}
+
+/// What the agent did for one request, beside the edits themselves.
+pub struct AgentRun {
+    /// What was asked, as typed.
+    pub request: str
+    /// The script that ran.
+    pub script: str = ""
+    /// How long it took, from the request to the edits.
+    pub ms: u32 = 0
+    /// The ledger line. Left empty, it is worked out from the edits, as a person's is.
+    pub line: str = ""
+    /// Who asked. Left empty, it is the person at this machine.
+    pub asker: str = ""
+}
+
+/// Makes the agent's edits and writes them to the ledger as one line that anyone can undo.
+/// `edits` are applied in order; new things in them take their ids from
+/// `s.session.replica.fresh_id()`. A run that changes nothing still gets its line. Returns
+/// the line's id.
+pub fn record_agent_run(mut s: State, move edits: Vec<stem.model.Body>, run: AgentRun, player: std.sync.Mutex<stem.engine.Player>) -> stem.model.Id {
+    // Whatever we were in the middle of is a line of its own, before the agent's.
+    record(mut s)
+    let changes = s.session.replica.project.changes_for(edits)
+    s.session.edit_all(move edits)
+    let line = if run.line.is_empty() { ledger_line(s.session.replica.project, changes) } else { run.line.clone() }
+    let id = write_line(mut s, stem.model.EntryRec {
+        number: 0, by: s.session.replica.client,
+        name: if run.asker.is_empty() { s.session.name.clone() } else { run.asker.clone() },
+        agent: true, line, request: run.request.clone(), script: run.script.clone(), ms: run.ms, changes: move changes,
+    })
+    settle(mut s)
+    resync(s, player)
+    id
+}
+
+/// Undoes a line of the ledger, whoever made it.
+priv fn undo_line(mut s: State, id: stem.model.Id, player: std.sync.Mutex<stem.engine.Player>) {
+    let bodies = s.session.replica.project.undo_edits(id, s.session.name)
+    if bodies.len() > 0 {
+        s.session.edit_all(move bodies)
+        s.history.undid(id)
+        touch(mut s)
+    }
+    settle(mut s)
+    resync(s, player)
+}
+
+/// Brings an undone line back.
+priv fn bring_back(mut s: State, id: stem.model.Id, player: std.sync.Mutex<stem.engine.Player>) {
+    let bodies = s.session.replica.project.redo_edits(id, s.session.name)
+    if bodies.len() > 0 {
+        s.session.edit_all(move bodies)
+        touch(mut s)
+    }
+    settle(mut s)
+    resync(s, player)
+}
+
+priv fn ledger_move(mut s: State, down: bool) {
+    let lines = s.session.replica.project.ledger_lines()
+    if lines.len() == 0 { return }
+    let at: Option<u64> = match s.ledger_sel {
+        .Some(id) => lines.find_index { l => l.id == id },
+        .None => .None,
+    }
+    let next: u64 = match at {
+        .Some(i) => if down { std.num.min(i + 1, lines.len() - 1) } else if i > 0 { i - 1 } else { 0 },
+        .None => 0,
+    }
+    s.ledger_sel = .Some(lines[next].id)
 }
 
 /// Brings the clock that never stops up to now and returns it, in ticks.
@@ -593,6 +713,7 @@ priv fn keep(mut s: State, bars: u64, player: std.sync.Mutex<stem.engine.Player>
     }
     let count = taken.len()
     edit_many(mut s, move bodies)
+    s.pending_line = words_kept(count, name, start.0 + 1)
     select(mut s, .Some(start.1))
     s.status = "kept $count notes on $name from bar ${start.0 + 1}"
     resync(s, player)
@@ -625,6 +746,7 @@ priv fn duplicate(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
         bodies.push(.Note { id, rec: stem.model.NoteRec { clip: copy, ..n } })
     }
     edit_many(mut s, move bodies)
+    s.pending_line = words_duplicated(track_name(s.session.replica.project, track), dest + 1)
     select(mut s, .Some(copy))
     resync(s, player)
 }
@@ -735,7 +857,7 @@ priv fn end_drag(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
     s.drag = .None
     let d = if held.unsent { send_drag(mut s, held, player) } else { held }
     if d.now != d.before {
-        s.pending.push(Change { before: .Mix { id: d.track, rec: d.before }, after: .Mix { id: d.track, rec: d.now } })
+        s.pending.push(stem.model.Change { before: .Mix { id: d.track, rec: d.before }, after: .Mix { id: d.track, rec: d.now } })
     }
 }
 
@@ -768,7 +890,7 @@ priv fn end_swing(mut s: State, player: std.sync.Mutex<stem.engine.Player>) {
     s.swing_drag = .None
     let d = if held.unsent { send_swing(mut s, held, player) } else { held }
     // Said outright, not read back with `slot_now`: swing that was never set has no slot.
-    if d.now != d.before { s.pending.push(Change { before: stem.model.swing_edit(d.before), after: stem.model.swing_edit(d.now) }) }
+    if d.now != d.before { s.pending.push(stem.model.Change { before: stem.model.swing_edit(d.before), after: stem.model.swing_edit(d.now) }) }
 }
 
 priv fn swing(mut s: State, value: u32, done: bool, player: std.sync.Mutex<stem.engine.Player>) {
@@ -855,7 +977,7 @@ priv fn end_note_drag(mut s: State, cancel: bool, player: std.sync.Mutex<stem.en
     }
     let d = if held.unsent { send_note(mut s, held, player) } else { held }
     if d.now != d.before {
-        s.pending.push(Change { before: .Note { id: d.id, rec: d.before }, after: .Note { id: d.id, rec: d.now } })
+        s.pending.push(stem.model.Change { before: .Note { id: d.id, rec: d.before }, after: .Note { id: d.id, rec: d.now } })
     }
 }
 
@@ -1149,10 +1271,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         if !(msg is Msg.Knob { .. }) { end_drag(mut s, player) }
         if !(msg is Msg.Swing { .. }) { end_swing(mut s, player) }
         if !(msg is Msg.StepDrag { .. }) { end_note_drag(mut s, false, player) }
-        if s.pending.len() > 0 { s.history.record(std.mem.take(mut s.pending)) }
+        record(mut s)
     }
     apply(mut s, move msg, mut cmds, player, tick, clock)
-    if s.pending.len() > 0 { s.history.record(std.mem.take(mut s.pending)) }
+    record(mut s)
 }
 
 priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.sync.Mutex<stem.engine.Player>, tick: std.sync.Atomic<u64>, clock: std.sync.Atomic<u64>) needs { std.sys.Net } {
@@ -1346,22 +1468,22 @@ priv fn apply(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>, player: std.s
         Msg.StepDrag { clip, pitch, step, to, up, done, cancel } => step_drag(mut s, clip, pitch, step, to, up, done, cancel, mut cmds, player),
         Msg.Keep { bars } => keep(mut s, bars, player, clock),
         Msg.Undo => {
-            let bodies = s.history.undo(s.session.replica.project)
-            if bodies.len() > 0 {
-                s.session.edit_all(move bodies)
-                touch(mut s)
-            }
-            settle(mut s)
-            resync(s, player)
+            if s.history.to_undo() is .Some(id) { undo_line(mut s, id, player) }
         }
         Msg.Redo => {
-            let bodies = s.history.redo(s.session.replica.project)
-            if bodies.len() > 0 {
-                s.session.edit_all(move bodies)
-                touch(mut s)
-            }
-            settle(mut s)
-            resync(s, player)
+            if s.history.to_redo() is .Some(id) { bring_back(mut s, id, player) }
+        }
+        Msg.LedgerMove { down } => ledger_move(mut s, down),
+        Msg.LedgerPick { id } => {
+            if s.session.replica.project.ledger.contains(id) { s.ledger_sel = .Some(id) }
+        }
+        Msg.LedgerOpen => s.ledger_open = s.ledger_sel is .Some(_),
+        Msg.LedgerClose => s.ledger_open = false,
+        Msg.LedgerUndo => {
+            if s.ledger_sel is .Some(id) { undo_line(mut s, id, player) }
+        }
+        Msg.LedgerBringBack => {
+            if s.ledger_sel is .Some(id) { bring_back(mut s, id, player) }
         }
         Msg.ServerText { text } => s.server = move text,
         Msg.Connect => {
