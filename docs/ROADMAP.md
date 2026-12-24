@@ -6,7 +6,19 @@ Add it under the milestone it blocks.
 
 ## In progress
 
-(nothing claimed)
+**Milestone L: Ledger and the shared agent** (concept C in `docs/design/agent.html`; decisions
+of 2026-12-23). Four branches run in parallel, then get joined.
+
+- L1. Ledger in the model: every action by anyone is a shared, numbered line that anyone
+  can undo or bring back. `l1-ledger`
+- L2. The look: black and amber Console and Phosphor restyle of the existing screen, keys
+  printed beside controls, all strings in `app/words.blood`. `l2-look`
+- L3. `script` package: PsychoScript embedded, a `song` API whose calls become model edits. `l3-script`
+- L4. `llm` package: provider settings (Claude, OpenAI, OpenAI subscription, OpenAI-compatible)
+  and a Claude client. `l4-llm`
+- L5. Join them (unclaimed until L1 to L4 land): the ledger column and ask box in the
+  window, the agent run (prompt, model call off the UI thread, script, ledger line), and a
+  settings page.
 
 ## Next
 

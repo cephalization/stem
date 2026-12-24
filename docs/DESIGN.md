@@ -146,3 +146,22 @@ Known gaps:
 
 - Editor rows share the available height (synth 22 to 44 points, drums 32 to 44),
   so at the default window size synth cells are about 22 points tall, under `TOUCH`.
+
+## Words
+
+Tony reads every string. Keep all user-facing text in `app/words*.blood`, never inline in
+`view.blood` or `state.blood`, so it can be reviewed in one place.
+
+- A label names the thing or the action in one to three words: `Play`, `Keep 4 bars`, `Undo`.
+- Never explain the interface in a sentence. `words are a request, a leading : is a key
+  command` is the kind of line that must not ship. If a control needs explaining, change
+  the control.
+- No constructions of the form "X are Y, Z is W", no chatty lines (`You just played
+  something good`), no exclamation marks, no "please", no ellipsis for effect.
+- Placeholder text is a short imperative for what to type: `Ask for a change`.
+- A ledger line says what happened in the past tense, verb first, then where:
+  `Added 6 notes · Bass bar 7`, `Moved clip · Bass bar 4`, `Pad volume −3 dB`.
+  The agent's lines read the same way as a person's.
+- Errors say what failed and what to do: `No API key. Add one in Settings.`
+- Sentence case. No full stop on a label. Numbers carry their unit.
+- When unsure of a string, use the shortest plain one and list it in the hand-off for Tony.

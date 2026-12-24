@@ -58,3 +58,18 @@ What Tony has decided, newest last. Each entry: the decision, then why or what i
 - **Look: a cross of Console and Phosphor** (`docs/design/directions.html`). Everything stays
   usable with the mouse; the keyboard is the fast path. This replaces "Slate, for now" once a
   concept from `docs/design/agent.html` is chosen. Light or dark is not yet decided.
+
+## 2026-12-23: Ledger, and how the agent is configured
+
+- **Build concept C, "Ledger"** (`docs/design/agent.html`): one numbered list of everything
+  anyone did, people and agent alike, newest first; any line can be opened and undone by
+  anyone. The look is C as drawn: black, amber monospaced text, labelled hardware controls.
+- **Tony is very particular about user-facing text.** The rules are in `docs/DESIGN.md`
+  under Words, and every string the app shows lives in `app/words*.blood` so it can be read
+  and edited in one place. The ask box takes plain language only: no command syntax.
+- **Model providers:** Claude, OpenAI, an OpenAI subscription sign-in, and any
+  OpenAI-compatible endpoint. A settings page will hold the model configuration and other
+  settings. The first spike goes through Claude only.
+- *Assumed, not yet confirmed by Tony:* the agent's model call runs on the machine of the
+  person who asked, with their own key; the result is shared through the ledger. Keys never
+  leave that machine and are never written to the project or the repo.
