@@ -147,6 +147,7 @@ cat <<'HTML'
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>stem preview</title>
+<script>if (!location.pathname.endsWith("/")) location.replace(location.pathname + "/" + location.search);</script>
 <style>
 :root { color-scheme: dark; }
 body { margin: 0 auto; max-width: 900px; padding: 16px; background: #141518; color: #e8e6e3; font: 16px/1.45 -apple-system, system-ui, sans-serif; }
