@@ -158,11 +158,21 @@ a { color: #4cc2ff; }
 figure { margin: 14px 0 0; } figcaption { color: #8a8f98; font-size: 13px; margin-bottom: 4px; }
 img { max-width: 100%; height: auto; border-radius: 8px; display: block; }
 audio { width: 100%; }
+details { border-top: 1px solid #2a2d34; } summary { padding: 12px 0; color: #8a8f98; font-size: 14px; cursor: pointer; } details article { border-top: 0; padding-top: 0; }
 </style></head><body>
 <h1>stem preview</h1>
 <p class="meta"><a href="design/">Visual directions and design mockups</a></p>
 HTML
-for d in $(ls -1 "$ROOT/build/preview/runs" | sort -r); do cat "$ROOT/build/preview/runs/$d/entry.html" 2>/dev/null; done
+# The newest run is shown in full. Older ones are folded, so a phone loads thirty pictures,
+# not hundreds: with every run open, Safari drops pictures from a page that long.
+first=1
+for d in $(ls -1 "$ROOT/build/preview/runs" | sort -r); do
+    e="$ROOT/build/preview/runs/$d/entry.html"
+    [ -f "$e" ] || continue
+    if [ "$first" = 1 ]; then first=0; cat "$e"; continue; fi
+    title=$(sed -n 's:^<h2>\(.*\)</h2>$:\1:p' "$e" | head -n 1)
+    echo "<details><summary>$d · ${title:-Preview}</summary>"; cat "$e"; echo "</details>"
+done
 echo "</body></html>"
 } > "$ROOT/build/preview/index.html"
 
